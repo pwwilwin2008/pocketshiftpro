@@ -1,0 +1,8 @@
+{
+  "name": "PocketShift Merchant",
+  "short_name": "PS Merchant",
+  "start_url": "/shopkeeper/",
+  "display": "standalone",
+  "background_color": "#e5ebf7",
+  "theme_color": "#1e1b4b"
+}

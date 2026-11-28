@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>PocketShift — Verified Student Shifts, Work Progress Reports &amp; Dual UPI</title>
+  <meta name="description" content="Production student shift hiring, D3 30-day work progress reports, real Aadhaar/PAN/DL KYC with photo proof, PocketShift AI chat, and Student + Merchant UPI. ₹100/year for students; Year 1 Free then ₹100/year for merchants." />
+  <meta property="og:title" content="PocketShift — Verified Student Shifts &amp; Dual UPI" />
+  <meta property="og:description" content="₹100/year annual student membership. Year 1 Free for merchants (₹100/year from Year 2). Real KYC verification with photo proof, D3 work progress reports, Dual UPI, PocketShift AI, plus iOS &amp; Android apps." />
+  <link rel="stylesheet" href="/shared/theme.css" />
+  <style>
+    .hero-section {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: clamp(32px, 5vw, 64px) clamp(16px, 4vw, 48px) 56px;
+      display: grid;
+      grid-template-columns: 1.02fr 0.98fr;
+      gap: clamp(28px, 4vw, 52px);
+      align-items: center;
+    }
+    .hero-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    /* Strictly H1 in attractive blue as requested */
+    .hero-title {
+      font-size: clamp(2.25rem, 4.3vw, 3.45rem);
+      font-weight: 800;
+      line-height: 1.08;
+      margin-bottom: 18px;
+      color: var(--h1-blue);
+    }
+    .hero-title .accent {
+      color: var(--h1-blue-accent);
+    }
+    .hero-lead {
+      font-size: 1.02rem;
+      color: var(--text-secondary);
+      max-width: 560px;
+      margin-bottom: 26px;
+    }
+    .hero-cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 28px;
+    }
+    .hero-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      padding-top: 22px;
+      border-top: 1px solid var(--border-strong);
+    }
+    .hero-metric-num {
+      font-family: var(--font-display);
+      font-size: 1.32rem;
+      font-weight: 800;
+      color: #f8fafc;
+    }
+    .hero-metric-lbl {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    .hero-visual-frame {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      padding: 10px;
+      box-shadow: var(--shadow-md);
+    }
+    .hero-visual-frame img {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+      border-radius: 12px;
+      display: block;
+    }
+    .hero-visual-caption {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 8px 4px;
+      font-size: 0.83rem;
+      color: var(--text-secondary);
+      flex-wrap: wrap;
+    }
+    .section-band {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 64px clamp(16px, 4vw, 48px);
+    }
+    /* Alternating Darker Dual-Colour Band */
+    .section-band-alt {
+      background: linear-gradient(180deg, #0f172a 0%, #16223b 100%);
+      border-top: 1px solid var(--border-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .section-head {
+      max-width: 720px;
+      margin-bottom: 36px;
+    }
+    .section-head h2 {
+      font-size: clamp(1.75rem, 3vw, 2.35rem);
+      font-weight: 800;
+      margin-top: 8px;
+      margin-bottom: 10px;
+      color: #f8fafc;
+    }
+    .section-head p {
+      color: var(--text-secondary);
+      font-size: 0.97rem;
+    }
+    .showcase-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+    }
+    .showcase-card {
+      background: var(--bg-canvas-alt);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: var(--shadow-sm);
+    }
+    .showcase-card img {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+      display: block;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .showcase-body {
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+      background: var(--bg-surface);
+    }
+    .pricing-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+    }
+    .price-figure {
+      font-family: var(--font-display);
+      font-size: 2.7rem;
+      font-weight: 800;
+      line-height: 1.05;
+      margin: 12px 0 6px;
+    }
+    .check-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin: 18px 0 24px;
+      font-size: 0.91rem;
+      color: var(--text-secondary);
+    }
+    .check-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .check-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      display: inline-grid;
+      place-items: center;
+      font-size: 0.72rem;
+      font-weight: 800;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .panel-dark .check-dot {
+      background: rgba(16, 185, 129, 0.22);
+      color: #34d399;
+    }
+    .concierge-box {
+      display: grid;
+      grid-template-columns: 0.9fr 1.25fr;
+      gap: 28px;
+      align-items: stretch;
+    }
+    .mini-chat-shell {
+      background: #0b1222;
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      min-height: 330px;
+      max-height: 440px;
+      overflow: hidden;
+    }
+    .mini-chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .mini-chat-bar {
+      display: flex;
+      gap: 8px;
+      padding: 10px;
+      border-top: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      align-items: center;
+    }
+    .site-footer {
+      border-top: 1px solid var(--border-subtle);
+      background: #080d1a;
+      padding: 34px clamp(16px, 4vw, 48px);
+    }
+    .footer-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      color: var(--text-secondary);
+      font-size: 0.85rem;
+    }
+    @media (max-width: 960px) {
+      .hero-section,
+      .showcase-grid,
+      .pricing-grid,
+      .concierge-box {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="aiNeuralCanvas" aria-hidden="true"></canvas>
+
+  <div class="page-layer">
+    <!-- Strict 3-Zone Top Bar -->
+    <header class="site-header">
+      <a href="/" class="brand-link" data-no-i18n="true">
+        <span class="brand-mark">PS</span>
+        <span>Pocket<span class="brand-accent">Shift</span></span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary Navigation">
+        <a href="#platform">Platform</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#reports">Work Reports</a>
+        <a href="/ai/">PocketShift AI</a>
+      </nav>
+
+      <div class="header-actions">
+        <a href="/student/" class="btn btn-primary">Student Portal</a>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero Section with Photorealistic Real-World Storefront Photograph -->
+      <section class="hero-section">
+        <div>
+          <div class="hero-toolbar">
+            <span class="eyebrow">Workforce · Dual UPI · Web, iOS &amp; Android</span>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span id="i18nStatusIndicator" style="font-size:0.78rem; color:var(--emerald); font-weight:600;"></span>
+              <select id="landingLangSelect" class="lang-select" aria-label="Select Language"></select>
+            </div>
+          </div>
+
+          <h1 class="hero-title">
+            Verified Student Shifts, <span class="accent">Trusted Hiring</span> &amp; Instant Dual UPI.
+          </h1>
+          <p class="hero-lead">
+            Connect KYC-verified college students with local shops, cafes, and remote teams. Students unlock 365 days of verified access for <strong>₹100 / year</strong> with Auto-Pay support, while merchants enjoy <strong>Year 1 Free</strong> (₹100/year from Year 2).
+          </p>
+
+          <div class="hero-cta-row">
+            <a href="/student/" class="btn btn-primary btn-lg">Start as Student (₹100/yr)</a>
+            <a href="/shopkeeper/" class="btn btn-indigo btn-lg">Merchant Console (Year 1 Free)</a>
+            <a href="/ai/" class="btn btn-outline btn-lg">Open PocketShift AI</a>
+          </div>
+
+          <div class="hero-metrics">
+            <div>
+              <div class="hero-metric-num mono" style="color:var(--emerald);">₹100 / yr</div>
+              <div class="hero-metric-lbl">Annual 365-day Student Pass</div>
+            </div>
+            <div>
+              <div class="hero-metric-num mono" style="color:var(--amber);">Year 1 Free</div>
+              <div class="hero-metric-lbl">Merchant Console · ₹100/yr after</div>
+            </div>
+            <div>
+              <div class="hero-metric-num mono" id="liveOpenCount">Live</div>
+              <div class="hero-metric-lbl">Active Open Vacancies</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-visual-frame">
+          <img
+            src="/assets/images/hero_real_campus_storefront_1795861425636.jpg"
+            alt="Local Indian cafe and bookstore owner onboarding two college students at the shop counter"
+            referrerpolicy="no-referrer"
+            onerror="this.style.background='#1e293b'"
+          />
+          <div class="hero-visual-caption">
+            <span><strong>Direct Call &amp; WhatsApp · Arrival OTP · 26 Languages</strong></span>
+            <span class="verified-shield-badge">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span>Aadhaar / PAN / DL Verified</span>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Platform Showcase -->
+      <div id="platform" class="section-band-alt">
+        <section class="section-band">
+          <div class="section-head">
+            <span class="eyebrow">Built for Real-World Operations</span>
+            <h2>Student &amp; Merchant UPI + D3 Work Progress Analytics</h2>
+            <p>Both students and merchants get real NPCI UPI QR wallets, live camera/image QR scanning, direct calling &amp; WhatsApp coordination, and one-click CSV full audit exports.</p>
+          </div>
+
+          <div class="showcase-grid">
+            <article class="showcase-card">
+              <img
+                src="/assets/images/ai_qr_payments_v2_1795854220312.jpg"
+                alt="Smartphone scanning a live PocketShift UPI QR code for real payment verification"
+                referrerpolicy="no-referrer"
+                onerror="this.style.background='#1e293b'"
+              />
+              <div class="showcase-body">
+                <span class="eyebrow">Student + Merchant UPI Payment System</span>
+                <h3>Live Camera &amp; Image QR Scanner + Instant UPI Wallets</h3>
+                <p style="color:var(--text-secondary); font-size:0.92rem;">
+                  Both Student and Merchant consoles feature scannable Receive UPI QRs, live camera and gallery QR scanning, Razorpay Checkout, UPI Auto-Pay annual renewals, and 12-digit UTR verified settlements.
+                </p>
+              </div>
+            </article>
+
+            <article id="reports" class="showcase-card">
+              <img
+                src="/assets/images/ai_progress_analytics_v2_1795854220210.jpg"
+                alt="Work progress report analytics dashboard showing D3 completion trend line chart, hours logged, and verified milestones"
+                referrerpolicy="no-referrer"
+                onerror="this.style.background='#1e293b'"
+              />
+              <div class="showcase-body">
+                <span class="eyebrow eyebrow-emerald">D3 Work Progress Report Model</span>
+                <h3>30-Day D3 Completion Trend &amp; Full Audit CSV</h3>
+                <p style="color:var(--text-secondary); font-size:0.92rem;">
+                  Students visualize their <strong>Average Completion % trend over the last 30 days</strong> in an interactive D3 line chart, submit milestone checklists &amp; hours, while merchants review deliverables, approve milestones, and download formatted Full Audit CSV files.
+                </p>
+              </div>
+            </article>
+          </div>
+        </section>
+      </div>
+
+      <!-- Transparent Pricing Section -->
+      <section id="pricing" class="section-band">
+        <div class="section-head">
+          <span class="eyebrow">Transparent Startup Pricing</span>
+          <h2>₹100/Year for Students. Year 1 Free for Merchants.</h2>
+          <p>Annual 365-day memberships with seamless UPI Auto-Pay renewal — never a monthly subscription.</p>
+        </div>
+
+        <div class="pricing-grid">
+          <div class="panel-dark">
+            <span class="eyebrow eyebrow-emerald">Student Plan</span>
+            <h3 style="font-size:1.45rem; margin-top:6px;">Student Annual Membership</h3>
+            <div class="price-figure mono" style="color:#ffffff;">
+              ₹100 <span style="font-size:1rem; font-weight:500; color:var(--emerald);">/ year</span>
+            </div>
+            <p style="font-size:0.88rem;">Renewable 365-day annual pass with UPI Auto-Pay, Razorpay Checkout, or NPCI UPI QR + 12-digit UTR.</p>
+
+            <ul class="check-list" style="color:#e2e8f0;">
+              <li><span class="check-dot">✓</span><span>Apply to unlimited verified offline shifts &amp; remote online jobs for 365 days</span></li>
+              <li><span class="check-dot">✓</span><span>Integrated Pocket UPI Wallet with Receive QR &amp; live camera QR scanner</span></li>
+              <li><span class="check-dot">✓</span><span>Interactive D3 30-Day Completion Trend Chart &amp; Download Full Audit CSV</span></li>
+              <li><span class="check-dot">✓</span><span>Direct Call &amp; WhatsApp with confirmed merchants + Verified KYC Shield Badge</span></li>
+              <li><span class="check-dot">✓</span><span>Web + Native iOS &amp; Android mobile apps + 26-language AI translation</span></li>
+            </ul>
+
+            <a href="/student/" class="btn btn-primary btn-lg" style="width:100%;">Open Student Portal</a>
+          </div>
+
+          <div class="panel">
+            <span class="eyebrow eyebrow-amber">Merchant &amp; Business Plan</span>
+            <h3 style="font-size:1.45rem; margin-top:6px;">Merchant Hiring &amp; UPI Console</h3>
+            <div class="price-figure mono" style="color:#f8fafc;">
+              Year 1 Free <span style="font-size:0.95rem; font-weight:600; color:var(--amber);">· ₹100 / yr after</span>
+            </div>
+            <p style="font-size:0.88rem; color:var(--text-secondary);">Full Merchant Console free for your first 365 days, then ₹100/year from Year 2 with optional UPI Auto-Pay.</p>
+
+            <ul class="check-list">
+              <li><span class="check-dot">✓</span><span>Publish unlimited on-site offline shifts and remote online tasks</span></li>
+              <li><span class="check-dot">✓</span><span>Built-in Merchant UPI Wallet: Receive QR, QR Scanner &amp; Instant Student Payouts</span></li>
+              <li><span class="check-dot">✓</span><span>Direct Phone Call, WhatsApp chat, Masked Call Bridge &amp; Private Merchant-Only Arrival OTP</span></li>
+              <li><span class="check-dot">✓</span><span>Review Work Progress Reports, approve milestones &amp; Download Full Audit CSV</span></li>
+              <li><span class="check-dot">✓</span><span>AI Vacancy Writer, Merchant Verified Badge &amp; iOS/Android Mobile App</span></li>
+            </ul>
+
+            <a href="/shopkeeper/" class="btn btn-indigo btn-lg" style="width:100%;">Open Merchant Console</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Mobile iOS & Android + KYC Safety Section -->
+      <div id="mobile" class="section-band-alt">
+        <section class="section-band">
+          <div class="section-head">
+            <span class="eyebrow eyebrow-emerald">Cross-Platform Native Mobile &amp; Compliance</span>
+            <h2>Built for Web, iOS &amp; Android with Hardened Security</h2>
+            <p>Both Student and Merchant apps ship with Capacitor iOS &amp; Android mobile packaging, password-protected accounts, interactive KYC verification, and permanent cloud-backed records.</p>
+          </div>
+
+          <div class="grid-3">
+            <div class="panel">
+              <span class="eyebrow">01 / iOS &amp; Android Apps</span>
+              <h3 style="margin:8px 0 8px;">Native Capacitor Mobile Bundles</h3>
+              <p style="color:var(--text-secondary); font-size:0.9rem;">
+                Dedicated <strong>com.pocketshift.student</strong> and <strong>com.pocketshift.merchant</strong> Capacitor apps for iOS (Xcode) and Android (Android Studio) with bottom tab bars, D3 charts, and QR camera access.
+              </p>
+            </div>
+            <div class="panel">
+              <span class="eyebrow eyebrow-emerald">02 / Step-by-Step KYC</span>
+              <h3 style="margin:8px 0 8px;">Interactive Document &amp; Photo Proof</h3>
+              <p style="color:var(--text-secondary); font-size:0.9rem;">
+                Tap to choose Aadhaar, PAN, or Driving Licence, enter your original ID number, and upload a photo proof. Verified accounts display the Emerald Verified Shield Badge across all dashboards.
+              </p>
+            </div>
+            <div class="panel">
+              <span class="eyebrow eyebrow-amber">03 / Password + Role Isolation</span>
+              <h3 style="margin:8px 0 8px;">Protected Accounts &amp; Arrival OTP</h3>
+              <p style="color:var(--text-secondary); font-size:0.9rem;">
+                Salted password protection on every account, Terms &amp; Conditions consent, strict existing-account Google Sign-In, and merchant-only Arrival OTPs verified on-site.
+              </p>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- PocketShift AI ChatGPT-Style Interactive Section -->
+      <section id="ai-chat" class="section-band">
+        <div class="panel concierge-box">
+          <div style="display:flex; flex-direction:column; justify-content:space-between; gap:16px;">
+            <div>
+              <span class="eyebrow eyebrow-emerald">Real-Time Streaming Chat</span>
+              <h2 style="font-size:1.78rem; margin:8px 0 10px;">PocketShift AI — ChatGPT-Style Assistant</h2>
+              <p style="color:var(--text-secondary); font-size:0.92rem; margin-bottom:16px;">
+                Ask anything in real time with multi-turn memory, markdown formatting, code blocks, shift guidance, or 26-language answers. Launch the full workspace for saved chat threads and Student/Merchant modes.
+              </p>
+              <div class="preset-group">
+                <button type="button" class="preset-btn concierge-preset" data-q="How does the ₹100/year annual student membership work?">₹100/year Annual Pass</button>
+                <button type="button" class="preset-btn concierge-preset" data-q="How does the Merchant Year 1 Free plan and Year 2 renewal work?">Merchant Year 1 Free</button>
+                <button type="button" class="preset-btn concierge-preset" data-q="Write a 3-line shift intro message for a student applying to a cafe job.">Draft Shift Intro</button>
+                <button type="button" class="preset-btn concierge-preset" data-q="How does KYC verification with photo proof work?">KYC &amp; Photo Proof</button>
+              </div>
+            </div>
+
+            <div>
+              <a href="/ai/" class="btn btn-indigo btn-lg" style="width:100%;">
+                Launch Full-Screen PocketShift AI ↗
+              </a>
+            </div>
+          </div>
+
+          <div class="mini-chat-shell" aria-label="PocketShift AI Live Chat">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 14px; background:var(--bg-surface); border-bottom:1px solid var(--border-subtle);">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="gpt-avatar" style="width:24px; height:24px; font-size:0.68rem;">PS</span>
+                <strong style="font-size:0.88rem; color:#f8fafc;">PocketShift AI</strong>
+                <span class="status-label verified" style="padding:2px 7px; font-size:0.66rem;">Live Streaming</span>
+              </div>
+              <button id="miniChatClearBtn" type="button" class="btn btn-ghost btn-sm" style="padding:4px 9px; font-size:0.74rem;">Clear</button>
+            </div>
+
+            <div id="miniChatMessages" class="mini-chat-messages" aria-live="polite">
+              <div class="gpt-msg-row assistant">
+                <div class="gpt-avatar" style="width:26px; height:26px; font-size:0.68rem;">PS</div>
+                <div class="gpt-msg-assistant" style="padding:10px 13px; font-size:0.86rem;">
+                  Hi! I’m <strong>PocketShift AI</strong>. Ask me anything about student shifts, merchant hiring, work reports, or general questions — responses stream live just like ChatGPT.
+                </div>
+              </div>
+            </div>
+
+            <div class="mini-chat-bar">
+              <input id="conciergeInput" type="text" placeholder="Message PocketShift AI..." aria-label="Message PocketShift AI" style="flex:1;" />
+              <button id="conciergeStopBtn" type="button" class="btn btn-danger btn-sm hidden">Stop</button>
+              <button id="conciergeBtn" type="button" class="btn btn-primary btn-sm">Send ↑</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <strong style="color:#f8fafc;" data-no-i18n="true">PocketShift India</strong>
+        <span>₹100/Year Student Pass · Merchant Year 1 Free (₹100/yr after) · Dual UPI · Web, iOS &amp; Android</span>
+        <div style="display:flex; gap:16px; flex-wrap:wrap;">
+          <a href="/student/" style="color:var(--emerald); text-decoration:none; font-weight:600;">Student Portal</a>
+          <a href="/shopkeeper/" style="color:var(--indigo-accent); text-decoration:none; font-weight:600;">Merchant Console</a>
+          <a href="/ai/" style="color:var(--amber); text-decoration:none; font-weight:600;">PocketShift AI</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/shared/mobile.js"></script>
+  <script src="/shared/ui.js"></script>
+  <script src="/shared/i18n.js"></script>
+  <script src="/shared/ai_fx.js"></script>
+  <script>
+    (async function () {
+      await window.psI18n.initLanguageSelector("landingLangSelect", "ps_landing_lang");
+
+      async function refreshLiveOpenVacancies() {
+        try {
+          const feedRes = await fetch("/api/shifts/live-feed?t=" + Date.now(), { cache: "no-store" });
+          const feed = await feedRes.json();
+          const el = document.getElementById("liveOpenCount");
+          if (el && typeof feed.open_count === "number") {
+            el.textContent = feed.open_count + " Open";
+          }
+        } catch {}
+      }
+
+      await refreshLiveOpenVacancies();
+      setInterval(refreshLiveOpenVacancies, 10000);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) refreshLiveOpenVacancies();
+      });
+
+      // Multi-turn ChatGPT-style Streaming Mini-Chat
+      let miniHistory = [];
+      let miniController = null;
+      const msgBox = document.getElementById("miniChatMessages");
+      const inputEl = document.getElementById("conciergeInput");
+      const sendBtn = document.getElementById("conciergeBtn");
+      const stopBtn = document.getElementById("conciergeStopBtn");
+
+      function formatSimpleMd(raw) {
+        const safe = window.escapeHtml(raw || "");
+        return safe
+          .replace(/`([^`]+)`/g, "<code>$1</code>")
+          .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+          .replace(/\n/g, "<br>");
+      }
+
+      function setStreaming(active) {
+        sendBtn.classList.toggle("hidden", active);
+        stopBtn.classList.toggle("hidden", !active);
+        inputEl.disabled = active;
+      }
+
+      async function sendMiniMessage(text) {
+        const question = String(text || "").trim();
+        if (!question || miniController) return;
+        inputEl.value = "";
+        miniHistory.push({ role: "user", content: question });
+
+        const uRow = document.createElement("div");
+        uRow.className = "gpt-msg-row user";
+        uRow.innerHTML = `<div class="gpt-msg-user" style="padding:9px 13px; font-size:0.86rem;">${window.escapeHtml(question)}</div>`;
+        msgBox.appendChild(uRow);
+
+        const aRow = document.createElement("div");
+        aRow.className = "gpt-msg-row assistant";
+        aRow.innerHTML = `<div class="gpt-avatar" style="width:26px; height:26px; font-size:0.68rem;">PS</div><div class="gpt-msg-assistant" style="padding:10px 13px; font-size:0.86rem;"><div class="gpt-prose"><span class="gpt-cursor"></span></div></div>`;
+        msgBox.appendChild(aRow);
+        const proseEl = aRow.querySelector(".gpt-prose");
+        msgBox.scrollTop = msgBox.scrollHeight;
+
+        miniController = new AbortController();
+        setStreaming(true);
+        let acc = "";
+
+        try {
+          const res = await fetch("/api/ai/chat/stream", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: miniController.signal,
+            body: JSON.stringify({
+              messages: miniHistory,
+              language: window.psI18n.getCurrentLang(),
+              mode: "general",
+            }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || "PocketShift AI unavailable.");
+          }
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const parts = buf.split("\n\n");
+            buf = parts.pop() || "";
+            for (const part of parts) {
+              const line = part.split("\n").find((l) => l.startsWith("data: "));
+              if (!line) continue;
+              let payload = null;
+              try {
+                payload = JSON.parse(line.slice(6));
+              } catch {
+                continue;
+              }
+              if (payload.error) throw new Error(payload.error);
+              if (payload.delta) {
+                acc += payload.delta;
+                proseEl.innerHTML = formatSimpleMd(acc) + '<span class="gpt-cursor"></span>';
+                msgBox.scrollTop = msgBox.scrollHeight;
+              }
+            }
+          }
+          proseEl.innerHTML = formatSimpleMd(acc || "No response returned.");
+          if (acc.trim()) miniHistory.push({ role: "assistant", content: acc });
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            proseEl.innerHTML = formatSimpleMd(acc || "_Generation stopped._");
+          } else {
+            proseEl.innerHTML = `<span style="color:var(--danger);">${window.escapeHtml(err.message || "Error contacting PocketShift AI.")}</span>`;
+          }
+        } finally {
+          miniController = null;
+          setStreaming(false);
+          msgBox.scrollTop = msgBox.scrollHeight;
+        }
+      }
+
+      document.querySelectorAll(".concierge-preset").forEach((btn) => {
+        btn.addEventListener("click", () => sendMiniMessage(btn.dataset.q || ""));
+      });
+
+      sendBtn.addEventListener("click", () => sendMiniMessage(inputEl.value));
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          sendMiniMessage(inputEl.value);
+        }
+      });
+      stopBtn.addEventListener("click", () => {
+        if (miniController) miniController.abort();
+      });
+      document.getElementById("miniChatClearBtn").addEventListener("click", () => {
+        if (miniController) miniController.abort();
+        miniHistory = [];
+        msgBox.innerHTML = `<div class="gpt-msg-row assistant"><div class="gpt-avatar" style="width:26px; height:26px; font-size:0.68rem;">PS</div><div class="gpt-msg-assistant" style="padding:10px 13px; font-size:0.86rem;">Chat cleared. Ask me anything about PocketShift!</div></div>`;
+      });
+    })();
+  </script>
+</body>
+</html>

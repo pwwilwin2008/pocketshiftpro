@@ -1,0 +1,8 @@
+{
+  "name": "PocketShift Student",
+  "short_name": "PocketShift",
+  "start_url": "/student/",
+  "display": "standalone",
+  "background_color": "#e5ebf7",
+  "theme_color": "#1e1b4b"
+}

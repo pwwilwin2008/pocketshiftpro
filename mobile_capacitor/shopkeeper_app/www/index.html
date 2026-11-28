@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <link rel="manifest" href="manifest.json" />
+  <title>PocketShift — Merchant Hiring &amp; UPI Console (Year 1 Free)</title>
+  <link rel="stylesheet" href="./shared/theme.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="https://checkout.razorpay.com/v1/checkout.js" async defer></script>
+  <script src="./vendor/jsQR.js"></script>
+</head>
+<body class="portal-bright">
+  <canvas id="aiNeuralCanvas" aria-hidden="true"></canvas>
+
+  <div class="page-layer">
+    <div id="drawerOverlay" class="drawer-overlay"></div>
+
+    <header class="site-header">
+      <div style="display:flex; align-items:center; gap:12px;">
+        <button id="mobileMenuBtn" class="mobile-menu-btn hidden" type="button" aria-label="Toggle Menu">☰</button>
+        <a href="/" class="brand-link" data-no-i18n="true">
+          <span class="brand-mark">PS</span>
+          <span>Pocket<span class="brand-accent">Shift</span></span>
+        </a>
+        <span class="status-label verified">Merchant · Year 1 Free</span>
+      </div>
+
+      <div class="header-actions">
+        <span id="i18nStatusIndicator" style="font-size:0.78rem; color:var(--brand-primary); font-weight:600;"></span>
+        <select id="headerLangSelect" class="lang-select" aria-label="Select Language"></select>
+        <span id="headerVerifiedBadge" class="hidden"></span>
+        <button id="logoutBtn" class="btn btn-ghost btn-sm hidden" type="button">Logout</button>
+      </div>
+    </header>
+
+    <!-- AUTH SCREEN -->
+    <div id="authSection" class="auth-wrapper">
+      <div class="panel-dark" style="display:flex; flex-direction:column; justify-content:space-between; gap:20px;">
+        <div>
+          <span class="eyebrow eyebrow-amber">Merchant Console · Year 1 Free · ₹100 / Year After</span>
+          <h1 style="font-size:2rem; line-height:1.12; margin:10px 0 12px;">
+            Hire Verified Students &amp; Audit Work Progress.
+          </h1>
+          <p style="font-size:0.93rem;">
+            Start free for your entire first year (365 days), then renew seamlessly at just ₹100/year. Screen KYC-verified candidates, verify attendance via private 4-digit OTP, and review structured Work Progress Reports.
+          </p>
+        </div>
+
+        <img
+          src="./assets/images/hero_real_campus_storefront_1795861425636.jpg"
+          alt="Local business owner onboarding verified college students with PocketShift"
+          referrerpolicy="no-referrer"
+          style="width:100%; border-radius:14px; aspect-ratio:16/10; object-fit:cover; border:1px solid rgba(255,255,255,0.16);"
+        />
+
+        <div style="display:flex; flex-direction:column; gap:8px; font-size:0.84rem; color:var(--text-secondary);">
+          <div>✓ <strong>Year 1 Free (365 days)</strong>, then ₹100/year annual console plan with UPI Auto-Pay</div>
+          <div>✓ Built-in Call, WhatsApp &amp; Private Arrival OTP for every accepted student</div>
+          <div>✓ Review Work Progress Reports, rate students 1–5 ★ &amp; Download Full Audit CSV</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="tab-bar" role="tablist">
+          <button id="tabMerchantRegisterBtn" class="tab-btn active" type="button" role="tab">New Merchant Registration</button>
+          <button id="tabMerchantLoginBtn" class="tab-btn" type="button" role="tab">Returning Merchant Login</button>
+        </div>
+
+        <div id="merchantRegisterBox">
+          <div class="grid-2">
+            <div class="form-group">
+              <label for="shopBizName">Business / Shop Name *</label>
+              <input id="shopBizName" type="text" placeholder="e.g., Metro Electronics &amp; Cafe" />
+            </div>
+            <div class="form-group">
+              <label for="shopOwnerName">Owner / Manager Name *</label>
+              <input id="shopOwnerName" type="text" placeholder="Enter full name" autocomplete="name" />
+            </div>
+            <div class="form-group">
+              <label for="shopPhone">Business Phone *</label>
+              <input id="shopPhone" type="tel" placeholder="10-digit mobile number" autocomplete="tel" />
+            </div>
+            <div class="form-group">
+              <label for="shopEmail">Business Email (for Google Sign-In)</label>
+              <input id="shopEmail" type="email" placeholder="owner@business.com" autocomplete="email" />
+            </div>
+            <div class="form-group">
+              <label for="shopLocation">Town / City *</label>
+              <input id="shopLocation" type="text" placeholder="e.g., Thrissur, Kochi, Kozhikode" />
+            </div>
+            <div class="form-group">
+              <label for="shopPassword">Create Password *</label>
+              <div class="password-wrap">
+                <input id="shopPassword" type="password" placeholder="Min 8 chars, letters &amp; numbers" autocomplete="new-password" />
+                <button type="button" class="password-toggle-btn" data-target="shopPassword">Show</button>
+              </div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="shopConfirmPassword">Confirm Password *</label>
+            <div class="password-wrap">
+              <input id="shopConfirmPassword" type="password" placeholder="Re-enter business password" autocomplete="new-password" />
+              <button type="button" class="password-toggle-btn" data-target="shopConfirmPassword">Show</button>
+            </div>
+          </div>
+          <p style="font-size:0.76rem; color:var(--text-muted); margin-bottom:12px;">
+            Password must be at least 8 characters with letters and numbers. Stored with salted encryption.
+          </p>
+
+          <!-- Merchant Year 2 Auto-Pay Setup (Year 1 Free, ₹100/yr after) -->
+          <div class="autopay-card" style="margin-bottom:12px;">
+            <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.84rem; font-weight:700; color:var(--text-primary);">
+              <input id="shopAutopayCheck" type="checkbox" checked style="width:17px; height:17px; margin-top:2px; accent-color:var(--brand-primary);" />
+              <span>Year 1 Free (365 days) · Enable ₹100/Year Auto-Pay starting Year 2</span>
+            </label>
+            <p style="font-size:0.77rem; color:var(--text-secondary); margin:4px 0 0 27px;">
+              ₹0 charged today. Link your business UPI ID so your ₹100/year annual renewal activates automatically after Year 1. Pause anytime.
+            </p>
+            <div id="shopAutopayFields" class="grid-2" style="margin-top:10px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="shopAutopayUpi">Business Auto-Pay UPI ID *</label>
+                <input id="shopAutopayUpi" type="text" placeholder="business@okicici" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="shopAutopayApp">Preferred UPI App</label>
+                <select id="shopAutopayApp" class="input">
+                  <option value="GPay">Google Pay (GPay)</option>
+                  <option value="PhonePe">PhonePe</option>
+                  <option value="Paytm">Paytm UPI</option>
+                  <option value="BHIM">BHIM / Bank UPI</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Professional Terms & Conditions Box -->
+          <div class="tc-box" style="margin-bottom:14px;">
+            <input id="shopTermsCheck" type="checkbox" />
+            <label for="shopTermsCheck" style="cursor:pointer;">
+              I have read and agree to the PocketShift
+              <button id="openMerchantTermsBtn" type="button" class="tc-link-btn">Terms &amp; Conditions</button>,
+              including Year 1 Free / ₹100 per year renewal from Year 2, mandatory business KYC with photo proof, and fair student payout terms.
+            </label>
+          </div>
+
+          <button id="merchantRegisterBtn" type="button" class="btn btn-indigo btn-lg" style="width:100%;">
+            Create Merchant Account (Year 1 Free)
+          </button>
+        </div>
+
+        <div id="merchantLoginBox" class="hidden">
+          <div class="form-group">
+            <label for="merchantLoginIdentifier">Registered Business Phone or Email *</label>
+            <input id="merchantLoginIdentifier" type="text" placeholder="10-digit business phone or email" autocomplete="username" />
+          </div>
+          <div class="form-group">
+            <label for="merchantLoginPassword">Password *</label>
+            <div class="password-wrap">
+              <input id="merchantLoginPassword" type="password" placeholder="Enter your merchant password" autocomplete="current-password" />
+              <button type="button" class="password-toggle-btn" data-target="merchantLoginPassword">Show</button>
+            </div>
+          </div>
+          <button id="merchantLoginBtn" type="button" class="btn btn-indigo btn-lg" style="width:100%;">
+            Sign In to Merchant Console
+          </button>
+        </div>
+
+        <div style="margin-top:20px; padding-top:18px; border-top:1px solid var(--border-subtle);">
+          <div style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); margin-bottom:8px;">
+            Google Sign-In (Existing Merchant Accounts Only)
+          </div>
+          <div id="g_id_onload_slot" style="display:flex; justify-content:center; margin-bottom:8px;"></div>
+          <div style="display:flex; gap:8px;">
+            <input id="googleMerchantEmailInput" type="email" placeholder="Enter registered merchant Google email" aria-label="Registered merchant Google email" />
+            <button id="googleMerchantBtn" type="button" class="btn btn-google">Google Sign-In</button>
+          </div>
+          <p style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;">
+            Verifies Merchant role strictly. Never auto-creates accounts.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- DASHBOARD WORKSPACE -->
+    <div id="dashboardSection" class="workspace-shell hidden">
+      <aside id="workspaceSidebar" class="workspace-sidebar">
+        <div class="sidebar-section-label">Hiring Console</div>
+        <button type="button" class="sidebar-btn active" data-view="viewOfflinePost">
+          <span>Post Offline Vacancy</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewOnlinePost">
+          <span>Post Online Vacancy</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewApplicants">
+          <span>Applicants &amp; Shifts</span>
+          <span class="mono" id="badgePostedCount" style="font-size:0.75rem;">0</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewProgress">
+          <span>Work Progress Reports</span>
+          <span class="mono" id="badgeMerchantReportsCount" style="font-size:0.75rem;">0</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewMerchantWallet">
+          <span>Merchant UPI Pay</span>
+          <span class="mono" id="sidebarMerchantBalance" style="font-size:0.74rem; color:var(--emerald);">₹0</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewKyc">
+          <span>KYC Verification</span>
+          <span id="sidebarKycState" class="mono" style="font-size:0.72rem;"></span>
+        </button>
+
+        <div class="sidebar-section-label" style="margin-top:12px;">Switch Portal</div>
+        <a href="/ai/" class="sidebar-btn"><span>PocketShift AI (ChatGPT)</span></a>
+        <a href="/" class="sidebar-btn"><span>Home Page</span></a>
+        <a href="/student/" class="sidebar-btn"><span>Student Portal</span></a>
+      </aside>
+
+      <main class="workspace-main">
+        <!-- Merchant Header Strip -->
+        <div class="panel" style="margin-bottom:20px;">
+          <div class="item-header" style="margin-bottom:16px;">
+            <div>
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <h2 id="shopWelcomeName" style="font-size:1.45rem;">Merchant Workspace</h2>
+                <span id="profileVerifiedBadge"></span>
+              </div>
+              <p id="shopMetaLine" style="font-size:0.86rem; color:var(--text-secondary); margin-top:4px;"></p>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm" id="quickOfflineBtn">+ Offline Shift</button>
+              <button type="button" class="btn btn-emerald btn-sm" id="quickMerchantUpiBtn">Merchant UPI Pay</button>
+              <button type="button" class="btn btn-indigo btn-sm" id="renewMerchantPlanBtn">Renew ₹100/yr</button>
+              <button type="button" class="btn btn-outline btn-sm" id="quickReportsBtn">Review Progress Reports</button>
+            </div>
+          </div>
+
+          <div class="grid-4">
+            <div class="kpi-card">
+              <span class="kpi-label">Merchant UPI Balance</span>
+              <span id="kpiMerchantBalance" class="kpi-value mono" style="color:var(--emerald);">₹0</span>
+              <span id="kpiMerchantUpiHandle" class="kpi-sub mono" data-no-i18n="true">Merchant UPI Handle</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">KYC Identity Status</span>
+              <span id="kpiKycStatus" class="kpi-value" style="font-size:1.2rem;">Not Submitted</span>
+              <span id="kpiKycSub" class="kpi-sub">Aadhaar / PAN / DL</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Posted Vacancies</span>
+              <span id="kpiShiftCount" class="kpi-value mono">0</span>
+              <span id="kpiMerchantPlanSub" class="kpi-sub">Year 1 Free · ₹100/yr after</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Work Reports</span>
+              <span id="kpiReportCount" class="kpi-value mono">0</span>
+              <span id="kpiReportPending" class="kpi-sub">Pending review</span>
+            </div>
+          </div>
+
+          <div id="merchantKycBanner" class="notice notice-amber hidden" style="margin-top:16px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+            <span id="merchantKycBannerText"></span>
+            <button id="merchantKycBannerBtn" type="button" class="btn btn-indigo btn-sm">Resolve Now</button>
+          </div>
+        </div>
+
+        <!-- VIEW 1: POST OFFLINE VACANCY -->
+        <section id="viewOfflinePost" class="merchant-view">
+          <div class="panel">
+            <div class="item-header" style="margin-bottom:14px;">
+              <div>
+                <span class="eyebrow">On-Site Local Shift</span>
+                <h3 style="font-size:1.22rem; margin-top:4px;">Publish Offline Job Vacancy</h3>
+              </div>
+              <button id="aiDraftOfflineBtn" type="button" class="btn btn-indigo btn-sm">AI Draft Vacancy</button>
+            </div>
+
+            <div class="form-group">
+              <label>Quick Role Presets</label>
+              <div class="preset-group" id="offRolePresets">
+                <button type="button" class="preset-btn" data-val="Retail Store & Billing Staff">Retail &amp; Billing</button>
+                <button type="button" class="preset-btn" data-val="Cafe Barista & Counter Helper">Cafe Helper</button>
+                <button type="button" class="preset-btn" data-val="Local Delivery & Pickup">Local Delivery</button>
+                <button type="button" class="preset-btn" data-val="Event & Catering Crew">Event Crew</button>
+                <button type="button" class="preset-btn" data-val="Supermarket Inventory Helper">Inventory Helper</button>
+                <button type="button" class="preset-btn" data-val="Mobile Shop Assistant">Mobile Shop</button>
+              </div>
+            </div>
+
+            <div class="grid-3">
+              <div class="form-group">
+                <label for="offTitle">Job Title *</label>
+                <input id="offTitle" type="text" placeholder="e.g., Retail Store & Billing Staff" />
+              </div>
+              <div class="form-group">
+                <label for="offPay">Pay (₹ INR) *</label>
+                <input id="offPay" type="number" min="50" placeholder="e.g., 600" />
+              </div>
+              <div class="form-group">
+                <label for="offDate">Shift Date *</label>
+                <input id="offDate" type="date" />
+              </div>
+              <div class="form-group">
+                <label for="offTime">Shift Timing</label>
+                <input id="offTime" type="text" value="10:00 AM - 5:00 PM" />
+              </div>
+              <div class="form-group">
+                <label for="offLocation">Work Location</label>
+                <input id="offLocation" type="text" placeholder="Shop area / town" />
+              </div>
+              <div class="form-group" style="justify-content:center;">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-top:18px;">
+                  <input id="offUrgent" type="checkbox" style="width:16px; height:16px;" />
+                  <span>Mark as Urgent SOS Shift</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="offDesc">Role Responsibilities</label>
+              <textarea id="offDesc" placeholder="Describe shift expectations, dress code, or billing software needed..."></textarea>
+            </div>
+
+            <button id="publishOfflineBtn" type="button" class="btn btn-primary btn-lg">
+              Publish Offline Vacancy
+            </button>
+          </div>
+        </section>
+
+        <!-- VIEW 2: POST ONLINE VACANCY -->
+        <section id="viewOnlinePost" class="merchant-view hidden">
+          <div class="panel">
+            <div class="item-header" style="margin-bottom:14px;">
+              <div>
+                <span class="eyebrow">Remote Student Project</span>
+                <h3 style="font-size:1.22rem; margin-top:4px;">Publish Online Job Vacancy</h3>
+              </div>
+              <button id="aiDraftOnlineBtn" type="button" class="btn btn-indigo btn-sm">AI Draft Vacancy</button>
+            </div>
+
+            <div class="form-group">
+              <label>Quick Remote Presets</label>
+              <div class="preset-group" id="onRolePresets">
+                <button type="button" class="preset-btn" data-val="Social Media Reels & Canva Designer">Canva &amp; Reels</button>
+                <button type="button" class="preset-btn" data-val="Excel Data Entry & Catalog Upload">Data Entry</button>
+                <button type="button" class="preset-btn" data-val="Customer WhatsApp Support Executive">WhatsApp Support</button>
+                <button type="button" class="preset-btn" data-val="Website & Landing Page Developer">Web Developer</button>
+              </div>
+            </div>
+
+            <div class="grid-3">
+              <div class="form-group">
+                <label for="onTitle">Online Job Title *</label>
+                <input id="onTitle" type="text" placeholder="e.g., Social Media Canva Designer" />
+              </div>
+              <div class="form-group">
+                <label for="onPay">Task / Milestone Pay (₹ INR) *</label>
+                <input id="onPay" type="number" min="50" placeholder="e.g., 850" />
+              </div>
+              <div class="form-group">
+                <label for="onTime">Delivery Timeline</label>
+                <input id="onTime" type="text" value="Flexible 48-Hour Delivery" />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="onDesc">Deliverables &amp; Milestone Requirements</label>
+              <textarea id="onDesc" placeholder="Specify expected outputs and progress report milestones..."></textarea>
+            </div>
+
+            <button id="publishOnlineBtn" type="button" class="btn btn-primary btn-lg">
+              Publish Online Vacancy
+            </button>
+          </div>
+        </section>
+
+        <!-- VIEW 3: APPLICANTS & SCREENING -->
+        <section id="viewApplicants" class="merchant-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <span class="eyebrow">Candidate Screening &amp; Payouts</span>
+            <h3 style="font-size:1.22rem; margin-top:4px;">Posted Vacancies &amp; Verified Student Applicants</h3>
+            <p style="font-size:0.86rem; color:var(--text-secondary); margin-top:4px;">
+              Call or WhatsApp applicants directly, approve one candidate to generate a private 4-digit Arrival OTP (visible only to you — share when the student arrives), and release Pocket UPI payout upon completion.
+            </p>
+          </div>
+          <div id="postedShiftsList" style="display:flex; flex-direction:column; gap:16px;"></div>
+        </section>
+
+        <!-- VIEW 4: WORK PROGRESS REPORTS REVIEW -->
+        <section id="viewProgress" class="merchant-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:16px;">
+              <div>
+                <span class="eyebrow eyebrow-emerald">Work Progress Report Model</span>
+                <h3 style="font-size:1.25rem; margin-top:4px;">Student Progress Audits, Ratings &amp; CSV Export</h3>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="downloadMerchantFullAuditBtn" type="button" class="btn btn-indigo btn-sm">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span>Download Full Audit</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="grid-4">
+              <div class="kpi-card">
+                <span class="kpi-label">Total Reports</span>
+                <span id="mRepTotal" class="kpi-value mono">0</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Total Hours Logged</span>
+                <span id="mRepHours" class="kpi-value mono">0.0h</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Avg Completion</span>
+                <span id="mRepAvgProg" class="kpi-value mono">0%</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Approved Milestones</span>
+                <span id="mRepApproved" class="kpi-value mono" style="color:var(--emerald);">0</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="merchantReportsList" style="display:flex; flex-direction:column; gap:14px;"></div>
+        </section>
+
+        <!-- VIEW 5: MERCHANT UPI PAYMENT SYSTEM -->
+        <section id="viewMerchantWallet" class="merchant-view hidden">
+          <div class="grid-2" style="margin-bottom:18px;">
+            <!-- Merchant Receive UPI QR -->
+            <div class="panel">
+              <span class="eyebrow eyebrow-emerald">Merchant UPI Settlement</span>
+              <h3 style="font-size:1.2rem; margin:4px 0 8px;">Business Receive UPI QR</h3>
+              <p style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:14px;">
+                Display this scannable NPCI UPI QR at your shop counter or add payout funds via Razorpay / UPI QR.
+              </p>
+              <div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap;">
+                <div class="qr-display-box">
+                  <img id="merchantReceiveQrImg" src="" alt="Merchant PocketShift Receive UPI QR Code" />
+                  <span id="merchantReceiveUpiLabel" class="mono" style="font-size:0.78rem; color:var(--text-secondary);" data-no-i18n="true"></span>
+                </div>
+                <div style="flex:1; min-width:190px; display:flex; flex-direction:column; gap:10px;">
+                  <button id="downloadMerchantQrBtn" type="button" class="btn btn-outline btn-sm">Download Counter QR PNG</button>
+                  <button id="openMerchantTopupBtn" type="button" class="btn btn-primary btn-sm">Add Funds via UPI QR / Razorpay</button>
+                  <div class="notice notice-brand" style="font-size:0.78rem; padding:10px 12px;">
+                    <strong>Instant Payouts:</strong> Transfer shift earnings directly to verified students or suppliers from your Merchant UPI Wallet.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Merchant Send UPI / Scan QR -->
+            <div class="panel">
+              <div class="item-header" style="margin-bottom:12px;">
+                <div>
+                  <span class="eyebrow">Instant Payouts &amp; Transfers</span>
+                  <h3 style="font-size:1.2rem; margin-top:4px;">Scan QR or Pay UPI ID</h3>
+                </div>
+                <button id="openMerchantQrScannerBtn" type="button" class="btn btn-indigo btn-sm">Open QR Scanner</button>
+              </div>
+
+              <div class="form-group">
+                <label for="mPayRecipientUpi">Student or Supplier UPI ID *</label>
+                <input id="mPayRecipientUpi" type="text" placeholder="Scan QR or enter student@pocketshift" />
+              </div>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="mPayAmount">Amount (₹) *</label>
+                  <input id="mPayAmount" type="number" min="1" placeholder="e.g., 600" />
+                </div>
+                <div class="form-group">
+                  <label for="mPayNote">Payout Note</label>
+                  <input id="mPayNote" type="text" placeholder="Shift payout, bonus, invoice" />
+                </div>
+              </div>
+              <button id="sendMerchantUpiBtn" type="button" class="btn btn-emerald" style="width:100%;">
+                Send Instant UPI Payment
+              </button>
+              <p style="font-size:0.76rem; color:var(--text-muted); margin-top:8px;">
+                Transfers to PocketShift student UPI handles credit their wallet immediately. Requires verified KYC.
+              </p>
+            </div>
+          </div>
+
+          <!-- Merchant Annual Plan & Auto-Pay Mandate Card -->
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:12px;">
+              <div>
+                <span class="eyebrow">Merchant Annual Plan · Year 1 Free · ₹100 / Year After</span>
+                <h3 style="font-size:1.14rem; margin-top:2px;">Console Subscription &amp; Year 2 Auto-Pay Mandate</h3>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span id="merchantPlanBadge" class="status-label verified">Year 1 Free</span>
+                <button id="renewMerchantPlanCardBtn" type="button" class="btn btn-indigo btn-sm">Renew ₹100 / Year (+365d)</button>
+              </div>
+            </div>
+            <p id="merchantPlanSummary" style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:12px;">
+              Your Merchant Console is free for Year 1 (365 days), and ₹100/year thereafter. Link a UPI Auto-Pay mandate for uninterrupted annual renewal.
+            </p>
+            <div class="grid-3" style="align-items:end;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="mWalletAutopayUpi">Business Auto-Pay UPI ID</label>
+                <input id="mWalletAutopayUpi" type="text" placeholder="business@okicici" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="mWalletAutopayApp">UPI App</label>
+                <select id="mWalletAutopayApp" class="input">
+                  <option value="GPay">Google Pay (GPay)</option>
+                  <option value="PhonePe">PhonePe</option>
+                  <option value="Paytm">Paytm UPI</option>
+                  <option value="BHIM">BHIM / Bank UPI</option>
+                </select>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="saveMerchantAutopayBtn" type="button" class="btn btn-primary btn-sm" style="flex:1;">Save Auto-Pay</button>
+                <button id="toggleMerchantAutopayBtn" type="button" class="btn btn-outline btn-sm hidden">Pause</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Merchant UPI Transaction Ledger -->
+          <div class="panel">
+            <h3 style="font-size:1.12rem; margin-bottom:14px;">Merchant UPI Wallet Ledger</h3>
+            <div id="merchantWalletTxList" style="display:flex; flex-direction:column; gap:10px;"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 6: INTERACTIVE MERCHANT KYC FLOWCHART -->
+        <section id="viewKyc" class="merchant-view hidden">
+          <div class="panel">
+            <div class="item-header" style="margin-bottom:14px;">
+              <div>
+                <span class="eyebrow eyebrow-emerald">Mandatory Identity Compliance</span>
+                <div style="display:flex; align-items:center; gap:10px; margin-top:4px; flex-wrap:wrap;">
+                  <h3 style="font-size:1.25rem;">Merchant KYC Verification Flowchart</h3>
+                  <span id="kycHeaderVerifiedBadge"></span>
+                </div>
+              </div>
+              <span id="kycStatusPill" class="status-label">Not Submitted</span>
+            </div>
+
+            <div id="kycStatusBanner" class="notice" style="margin-bottom:18px;"></div>
+
+            <!-- Interactive Tap-to-Open KYC Flowchart -->
+            <div class="kyc-flowchart-shell">
+              <div class="kyc-flow-steps" aria-label="Merchant KYC Steps">
+                <span id="kycStep1Pill" class="kyc-flow-step active">1. Tap to Open ID Options</span>
+                <span class="kyc-flow-arrow">→</span>
+                <span id="kycStep2Pill" class="kyc-flow-step">2. Choose 1 Document</span>
+                <span class="kyc-flow-arrow">→</span>
+                <span id="kycStep3Pill" class="kyc-flow-step">3. Original Number &amp; Photo Proof</span>
+                <span class="kyc-flow-arrow">→</span>
+                <span id="kycStep4Pill" class="kyc-flow-step">4. Admin / Provider Approval</span>
+              </div>
+
+              <button id="kycFlowOpenBtn" type="button" class="kyc-flow-trigger" aria-expanded="false">
+                <div>
+                  <div style="font-weight:700; font-size:0.98rem; color:var(--text-primary);">
+                    Tap Here to Select Your Government ID Document
+                  </div>
+                  <div id="kycFlowTriggerSub" style="font-size:0.82rem; color:var(--text-secondary); margin-top:2px;">
+                    Choose one original ID (Aadhaar, PAN, or Driving Licence), enter its number, and upload photo proof
+                  </div>
+                </div>
+                <span id="kycFlowChevron" class="mono" style="font-size:0.95rem; font-weight:700; color:var(--brand-primary);">Open ▾</span>
+              </button>
+
+              <div id="kycFlowOptions" class="kyc-flow-options hidden">
+                <button type="button" class="kyc-doc-tile" data-doc-type="aadhaar">
+                  <span class="eyebrow">Option A · UIDAI</span>
+                  <strong style="font-size:1rem; color:var(--text-primary);">Aadhaar Card</strong>
+                  <span style="font-size:0.78rem; color:var(--text-secondary);">12-digit original UIDAI number + Photo</span>
+                  <span id="tileAadhaarStatus" class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">Tap to select</span>
+                </button>
+                <button type="button" class="kyc-doc-tile" data-doc-type="pan">
+                  <span class="eyebrow">Option B · Income Tax</span>
+                  <strong style="font-size:1rem; color:var(--text-primary);">PAN Card</strong>
+                  <span style="font-size:0.78rem; color:var(--text-secondary);">10-character original PAN + Photo</span>
+                  <span id="tilePanStatus" class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">Tap to select</span>
+                </button>
+                <button type="button" class="kyc-doc-tile" data-doc-type="driving_license">
+                  <span class="eyebrow">Option C · Parivahan RTO</span>
+                  <strong style="font-size:1rem; color:var(--text-primary);">Driving Licence</strong>
+                  <span style="font-size:0.78rem; color:var(--text-secondary);">Original RTO Licence number + Photo</span>
+                  <span id="tileDlStatus" class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">Tap to select</span>
+                </button>
+              </div>
+
+              <div id="kycFlowInputDrawer" class="kyc-input-drawer hidden">
+                <div class="item-header" style="margin-bottom:10px;">
+                  <div>
+                    <span class="eyebrow eyebrow-emerald" id="kycSelectedBadge">Selected Document</span>
+                    <h4 id="kycSelectedTitle" style="font-size:1.05rem; margin-top:2px;">Enter Original Number &amp; Upload Photo Proof</h4>
+                  </div>
+                  <button id="kycChangeDocBtn" type="button" class="btn btn-ghost btn-sm">Change ID</button>
+                </div>
+
+                <div class="form-group">
+                  <label id="kycOriginalNumberLabel" for="kycOriginalNumberInput">Original Document Number *</label>
+                  <input id="kycOriginalNumberInput" type="text" class="mono" placeholder="" autocomplete="off" />
+                  <span id="kycOriginalNumberHint" style="font-size:0.78rem; color:var(--text-muted);"></span>
+                </div>
+
+                <div class="form-group">
+                  <label for="kycPhotoProofInput">Upload Clear Photo Proof of Selected ID (JPEG / PNG / WEBP) *</label>
+                  <div class="kyc-photo-upload-box">
+                    <input id="kycPhotoProofInput" type="file" accept="image/jpeg,image/png,image/webp" />
+                    <div id="kycPhotoProofName" style="font-size:0.79rem; color:var(--text-secondary); margin-top:6px;">
+                      Upload a clear photo of your original government ID card for Owner Admin review.
+                    </div>
+                    <div id="kycPhotoPreviewWrap" class="kyc-photo-preview-wrap hidden">
+                      <img id="kycPhotoPreviewImg" class="kyc-photo-preview-img" src="" alt="Selected Merchant KYC Photo Preview" />
+                      <div style="font-size:0.78rem; color:var(--text-secondary);">
+                        <strong style="color:var(--brand-primary); display:block;">Photo Proof Ready ✓</strong>
+                        <span>Compressed securely for Owner Admin verification.</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <button id="submitKycBtn" type="button" class="btn btn-primary">
+                  Submit Original Number &amp; Photo Proof
+                </button>
+              </div>
+            </div>
+
+            <div id="kycLinkedSummary" class="notice hidden" style="margin-top:16px;"></div>
+
+            <div id="kycPendingBox" class="notice notice-amber hidden" style="margin-top:16px;">
+              <div style="font-weight:700; margin-bottom:6px;">KYC Status: Pending Approval</div>
+              <p id="kycPendingHint" style="font-size:0.86rem; margin-bottom:10px;"></p>
+              <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+                <input id="kycConfirmCodeInput" type="text" maxlength="6" placeholder="Optional 6-digit provider code" style="max-width:240px;" />
+                <button id="confirmKycBtn" type="button" class="btn btn-emerald">Confirm Provider Code</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- WORK PROGRESS REVIEW MODAL -->
+  <div id="reviewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reviewModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Milestone Review</span>
+          <h3 id="reviewModalTitle" style="font-size:1.2rem; margin-top:4px;">Review Work Progress Report</h3>
+        </div>
+        <button id="closeReviewModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close review modal">✕</button>
+      </div>
+
+      <p id="reviewModalMeta" style="font-size:0.86rem; color:var(--text-secondary); margin-bottom:14px;"></p>
+
+      <div class="form-group">
+        <label for="reviewDecision">Decision</label>
+        <select id="reviewDecision" class="input">
+          <option value="approved">Approve Milestone</option>
+          <option value="revision_requested">Request Revision</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="reviewRating">Student Rating (1–5 Stars)</label>
+        <select id="reviewRating" class="input">
+          <option value="5">5 ★ — Excellent</option>
+          <option value="4">4 ★ — Good</option>
+          <option value="3">3 ★ — Satisfactory</option>
+          <option value="2">2 ★ — Needs Improvement</option>
+          <option value="1">1 ★ — Incomplete</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="reviewFeedback">Merchant Feedback</label>
+        <textarea id="reviewFeedback" placeholder="Share feedback on deliverables, quality, or requested revisions..."></textarea>
+      </div>
+
+      <button id="submitReviewBtn" type="button" class="btn btn-emerald" style="width:100%;">
+        Submit Milestone Review
+      </button>
+    </div>
+  </div>
+
+  <!-- MERCHANT ADD FUNDS CHECKOUT MODAL (Razorpay + NPCI UPI QR + 12-Digit UTR) -->
+  <div id="merchantPaymentModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mPayModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Production Payment Gateway</span>
+          <h3 id="mPayModalTitle" style="font-size:1.25rem; margin-top:4px;">Add Funds to Merchant UPI Wallet</h3>
+        </div>
+        <button id="closeMerchantPayModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close payment checkout">✕</button>
+      </div>
+
+      <div id="mTopupAmountWrap" class="form-group">
+        <label for="mTopupAmountInput">Enter Top-Up Amount (₹ INR)</label>
+        <div style="display:flex; gap:8px;">
+          <input id="mTopupAmountInput" type="number" min="10" max="50000" value="1000" />
+          <button id="createMerchantTopupBtn" type="button" class="btn btn-primary">Generate UPI QR</button>
+        </div>
+      </div>
+
+      <div id="mPayCheckoutBody" class="hidden">
+        <div class="notice notice-brand" style="margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <span>Order: <strong id="mCheckoutOrderId" class="mono"></strong></span>
+          <span>Amount: <strong id="mCheckoutAmount" class="mono">₹1000</strong></span>
+        </div>
+
+        <div style="text-align:center; margin-bottom:14px;">
+          <div class="qr-display-box">
+            <img id="mCheckoutQrImg" src="" alt="Scan to complete PocketShift UPI payment" />
+            <span style="font-size:0.78rem; color:var(--text-secondary);">Merchant UPI: <strong id="mCheckoutMerchantUpi" class="mono" data-no-i18n="true"></strong></span>
+          </div>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <div style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); margin-bottom:8px;">Or open directly in your UPI App (Mobile):</div>
+          <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:8px;">
+            <a id="mLinkGpay" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">GPay</a>
+            <a id="mLinkPhonepe" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">PhonePe</a>
+            <a id="mLinkPaytm" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">Paytm</a>
+            <a id="mLinkBhim" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">BHIM</a>
+          </div>
+        </div>
+
+        <div style="border-top:1px solid var(--border-subtle); padding-top:14px;">
+          <div class="grid-2">
+            <div class="form-group">
+              <label for="mCheckoutUtrInput">12-Digit UPI UTR / Reference No. *</label>
+              <input id="mCheckoutUtrInput" type="text" maxlength="16" placeholder="e.g., 516273849506" class="mono" />
+            </div>
+            <div class="form-group">
+              <label for="mCheckoutUpiApp">UPI App Used</label>
+              <select id="mCheckoutUpiApp" class="input">
+                <option value="GPay">Google Pay (GPay)</option>
+                <option value="PhonePe">PhonePe</option>
+                <option value="Paytm">Paytm UPI</option>
+                <option value="BHIM">BHIM / Bank UPI</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="mCheckoutSenderUpi">Your Sender UPI ID (Optional)</label>
+            <input id="mCheckoutSenderUpi" type="text" placeholder="business@okaxis" />
+          </div>
+          <label id="mGwAutopayWrap" class="hidden" style="display:flex; align-items:center; gap:8px; margin-bottom:12px; font-size:0.82rem; font-weight:600; color:var(--text-primary); cursor:pointer;">
+            <input id="mGwEnableAutopayCheck" type="checkbox" checked style="width:16px; height:16px; accent-color:var(--brand-primary);" />
+            <span>Keep ₹100/year Merchant UPI Auto-Pay Mandate active for annual renewal</span>
+          </label>
+          <button id="verifyMerchantUtrBtn" type="button" class="btn btn-emerald btn-lg" style="width:100%;">
+            Verify 12-Digit UTR &amp; Complete Settlement
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MERCHANT UNIVERSAL QR SCANNER MODAL (jsQR Camera + Gallery Upload) -->
+  <div id="merchantQrScannerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mQrModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Universal jsQR Engine</span>
+          <h3 id="mQrModalTitle" style="font-size:1.2rem; margin-top:4px;">Scan Student or Supplier UPI QR</h3>
+        </div>
+        <button id="closeMerchantQrBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close QR scanner">✕</button>
+      </div>
+
+      <div class="qr-frame" style="margin-bottom:14px;">
+        <video id="mQrVideo" playsinline muted></video>
+        <div class="qr-scan-reticle">
+          <div class="qr-scan-line"></div>
+        </div>
+      </div>
+      <canvas id="mQrDecodeCanvas" class="hidden"></canvas>
+
+      <div id="mQrScannerStatus" class="notice notice-brand" style="margin-bottom:14px; font-size:0.84rem;">
+        Starting camera... Point at any student PocketShift QR or bank UPI QR code.
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; border-top:1px solid var(--border-subtle); padding-top:14px;">
+        <div>
+          <label for="mQrFileUpload" class="btn btn-outline btn-sm" style="cursor:pointer;">
+            Upload QR Image from Device
+          </label>
+          <input id="mQrFileUpload" type="file" accept="image/*" class="hidden" />
+        </div>
+        <button id="mRetryCameraBtn" type="button" class="btn btn-ghost btn-sm">Restart Camera</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile iOS & Android Bottom Navigation Bar -->
+  <nav id="merchantMobileNav" class="mobile-bottom-nav hidden" aria-label="Mobile Navigation">
+    <button type="button" class="mobile-nav-btn active" data-view="viewOfflinePost">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+      <span>Post</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="viewApplicants">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/></svg>
+      <span>Shifts</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="viewProgress">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>Reports</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="viewMerchantWallet">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+      <span>UPI Pay</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="viewKyc">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <span>KYC</span>
+    </button>
+  </nav>
+
+  <script src="./shared/mobile.js"></script>
+  <script src="./shared/ui.js"></script>
+  <script src="./shared/i18n.js"></script>
+  <script src="./shared/ai_fx.js"></script>
+  <script src="js/shopkeeper.js"></script>
+</body>
+</html>

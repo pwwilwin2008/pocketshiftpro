@@ -1,0 +1,1801 @@
+(function () {
+  const TOKEN_KEY = "ps_student_token";
+  let token = localStorage.getItem(TOKEN_KEY) || "";
+  let currentUser = null;
+  let activeOrder = null;
+  let qrStream = null;
+  let qrRafId = null;
+  let latestTrendPoints = [];
+  let selectedKycDocType = "";
+  let kycFlowOpen = false;
+  let kycPhotoProofDataUrl = "";
+
+  const KYC_DOC_META = {
+    aadhaar: {
+      title: "Aadhaar Card (UIDAI)",
+      label: "Original 12-Digit Aadhaar Number *",
+      placeholder: "e.g., 2341 2341 2346",
+      hint: "Enter your original 12-digit Aadhaar number (validated with UIDAI Verhoeff checksum and encrypted at rest).",
+      maxlength: 14,
+    },
+    pan: {
+      title: "PAN Card (Income Tax Dept.)",
+      label: "Original 10-Character PAN Number *",
+      placeholder: "e.g., ABCPE1234F",
+      hint: "Format: 5 uppercase letters + 4 digits + 1 letter (e.g., ABCPE1234F).",
+      maxlength: 10,
+    },
+    driving_license: {
+      title: "Driving Licence (Parivahan RTO)",
+      label: "Original Driving Licence Number *",
+      placeholder: "e.g., KL0820220012345",
+      hint: "Format: 2-letter State code + 2-digit RTO + 4-digit year + 7-digit serial (e.g., KL0820220012345).",
+      maxlength: 20,
+    },
+  };
+
+  function authHeaders() {
+    return {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    };
+  }
+
+  async function apiFetch(url, options) {
+    const res = await fetch(url, options);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function switchView(viewId) {
+    document.querySelectorAll(".student-view").forEach((el) => el.classList.add("hidden"));
+    const target = document.getElementById(viewId);
+    if (target) target.classList.remove("hidden");
+
+    document.querySelectorAll(".sidebar-btn[data-view], .mobile-nav-btn[data-view]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.view === viewId);
+    });
+
+    closeMobileDrawer();
+    if (viewId === "viewOffline") loadShifts("offline");
+    if (viewId === "viewOnline") loadShifts("online");
+    if (viewId === "viewProgress") loadStudentReports();
+    if (viewId === "viewWallet") loadWallet();
+    if (viewId === "viewApps") loadMyApplications();
+    if (viewId === "viewKyc") loadKycStatus();
+  }
+
+  function closeMobileDrawer() {
+    document.getElementById("workspaceSidebar")?.classList.remove("open");
+    document.getElementById("drawerOverlay")?.classList.remove("open");
+  }
+
+  function renderUserChrome() {
+    if (!currentUser) return;
+    const isVerified = Boolean(currentUser.kyc_verified && currentUser.kyc_status === "verified");
+    const badgeHtml = window.psVerifiedBadgeHtml(isVerified, { label: "KYC Verified" });
+
+    document.getElementById("studentWelcomeName").textContent = currentUser.name;
+    document.getElementById("profileVerifiedBadge").innerHTML = badgeHtml;
+
+    const headerBadge = document.getElementById("headerVerifiedBadge");
+    if (isVerified) {
+      headerBadge.innerHTML = window.psVerifiedBadgeHtml(true, { label: "Verified" });
+      headerBadge.classList.remove("hidden");
+    } else {
+      headerBadge.innerHTML = "";
+      headerBadge.classList.add("hidden");
+    }
+
+    document.getElementById("studentMetaLine").textContent = `${
+      currentUser.institution_type || "College Student"
+    } · ${currentUser.location || ""} · Skills: ${currentUser.skills || "General"}`;
+
+    document.getElementById("kpiBalance").textContent = `₹${Number(
+      currentUser.wallet_balance || 0
+    ).toFixed(0)}`;
+    document.getElementById("kpiUpiHandle").textContent = currentUser.upi_id || "";
+
+    const subStatusEl = document.getElementById("kpiSubStatus");
+    const subSubEl = document.getElementById("kpiSubSub");
+    const subBtn = document.getElementById("openSubscriptionModalBtn");
+    if (currentUser.subscription_status === "active") {
+      subStatusEl.textContent = "Active";
+      subStatusEl.style.color = "var(--emerald)";
+      subSubEl.textContent = `${currentUser.subscription_days_remaining} days left (₹100/yr)`;
+      subBtn.textContent = "Renew ₹100/yr (+365d)";
+    } else if (currentUser.subscription_status === "expired") {
+      subStatusEl.textContent = "Expired";
+      subStatusEl.style.color = "var(--danger)";
+      subSubEl.textContent = "Renew ₹100/year to apply";
+      subBtn.textContent = "Renew ₹100/yr Plan";
+    } else {
+      subStatusEl.textContent = "Inactive";
+      subStatusEl.style.color = "var(--amber)";
+      subSubEl.textContent = "₹100 / 365-day year";
+      subBtn.textContent = "Activate ₹100/yr Plan";
+    }
+
+    const kycEl = document.getElementById("kpiKycStatus");
+    const kycSub = document.getElementById("kpiKycSub");
+    const sidebarKyc = document.getElementById("sidebarKycState");
+    if (isVerified) {
+      kycEl.textContent = "Verified";
+      kycEl.style.color = "var(--emerald)";
+      kycSub.textContent = "Shield badge active";
+      sidebarKyc.textContent = "✓";
+      sidebarKyc.style.color = "var(--emerald)";
+    } else if (currentUser.kyc_status === "pending") {
+      kycEl.textContent = "Pending";
+      kycEl.style.color = "var(--amber)";
+      kycSub.textContent = "Awaiting provider check";
+      sidebarKyc.textContent = "Pending";
+      sidebarKyc.style.color = "var(--amber)";
+    } else {
+      kycEl.textContent = "Not Submitted";
+      kycEl.style.color = "var(--danger)";
+      kycSub.textContent = "Required before applying/UPI";
+      sidebarKyc.textContent = "Req";
+      sidebarKyc.style.color = "var(--danger)";
+    }
+
+    document.getElementById("kpiRating").textContent = `${Number(currentUser.rating || 5).toFixed(
+      1
+    )} ★`;
+    document.getElementById("kpiRatingCount").textContent =
+      currentUser.rating_count > 0
+        ? `${currentUser.rating_count} merchant review(s)`
+        : "No reviews yet";
+
+    // Actionable gating banner
+    const banner = document.getElementById("gatingBanner");
+    const bannerText = document.getElementById("gatingBannerText");
+    const bannerBtn = document.getElementById("gatingBannerAction");
+    if (currentUser.subscription_status !== "active") {
+      banner.classList.remove("hidden");
+      bannerText.textContent =
+        "Your ₹100/year Student Annual Membership is inactive. Activate your 365-day pass via Razorpay or NPCI UPI QR to apply for shifts.";
+      bannerBtn.textContent = "Activate ₹100/yr Plan";
+      bannerBtn.onclick = () => openPaymentModal("student_annual_100");
+    } else if (!isVerified) {
+      banner.classList.remove("hidden");
+      bannerText.textContent =
+        currentUser.kyc_status === "pending"
+          ? "KYC Verification Pending: Confirm your provider verification code to unlock your Verified Shield Badge, shift applications, and UPI payments."
+          : "Mandatory KYC Required: Submit your Aadhaar, PAN, or Driving Licence to earn your Verified Shield Badge and unlock all activities.";
+      bannerBtn.textContent = "Complete KYC";
+      bannerBtn.onclick = () => switchView("viewKyc");
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
+  function showDashboard() {
+    document.getElementById("authSection").classList.add("hidden");
+    document.getElementById("dashboardSection").classList.remove("hidden");
+    document.getElementById("logoutBtn").classList.remove("hidden");
+    document.getElementById("mobileMenuBtn").classList.remove("hidden");
+    document.getElementById("studentMobileNav")?.classList.remove("hidden");
+    renderUserChrome();
+    loadShifts("offline");
+    loadShifts("online");
+    loadStudentReports();
+    loadWallet();
+    loadKycStatus();
+  }
+
+  function showAuth() {
+    document.getElementById("authSection").classList.remove("hidden");
+    document.getElementById("dashboardSection").classList.add("hidden");
+    document.getElementById("logoutBtn").classList.add("hidden");
+    document.getElementById("mobileMenuBtn").classList.add("hidden");
+    document.getElementById("headerVerifiedBadge").classList.add("hidden");
+    document.getElementById("studentMobileNav")?.classList.add("hidden");
+  }
+
+  async function restoreSession() {
+    if (!token) {
+      showAuth();
+      return;
+    }
+    try {
+      const data = await apiFetch("/api/auth/me", { headers: authHeaders() });
+      if (data.user?.role !== "student") {
+        localStorage.removeItem(TOKEN_KEY);
+        token = "";
+        showAuth();
+        return;
+      }
+      currentUser = data.user;
+      showDashboard();
+    } catch {
+      localStorage.removeItem(TOKEN_KEY);
+      token = "";
+      showAuth();
+    }
+  }
+
+  // --- SHIFTS ---
+  async function loadShifts(mode) {
+    const loc = encodeURIComponent((document.getElementById("searchLocation")?.value || "").trim());
+    const need = encodeURIComponent((document.getElementById("searchNeeded")?.value || "").trim());
+    try {
+      const data = await apiFetch(
+        `/api/shifts/open?job_mode=${mode}&q_location=${loc}&q_needed=${need}`
+      );
+      const list = data.shifts || [];
+      if (mode === "offline") {
+        document.getElementById("badgeOfflineCount").textContent = String(list.length);
+        renderShiftCards("offlineShiftsList", list, mode);
+      } else {
+        document.getElementById("badgeOnlineCount").textContent = String(list.length);
+        renderShiftCards("onlineShiftsList", list, mode);
+      }
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  function renderShiftCards(containerId, shifts, mode) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    if (!shifts.length) {
+      container.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No open ${mode} vacancies right now. Check back soon or switch to the other mode.</p></div>`;
+      return;
+    }
+
+    container.innerHTML = shifts
+      .map((s) => {
+        const merchantBadge = window.psVerifiedBadgeHtml(Boolean(s.shopkeeper_kyc_verified), {
+          label: "Verified Merchant",
+        });
+        return `
+        <article class="item-card">
+          <div class="item-header">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <h4 style="font-size:1.08rem;">${window.escapeHtml(s.title)}</h4>
+                ${s.is_urgent_sos ? `<span class="status-label blocked">Urgent</span>` : ""}
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; margin-top:4px; flex-wrap:wrap; font-size:0.84rem; color:var(--text-secondary);">
+                <span>${window.escapeHtml(s.shopkeeper_name)}</span>
+                ${merchantBadge}
+                <span class="mono">${Number(s.shopkeeper_rating || 5).toFixed(1)} ★</span>
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div class="mono" style="font-size:1.3rem; font-weight:800; color:var(--emerald);">₹${Number(
+                s.pay_amount
+              ).toFixed(0)}</div>
+              <div style="font-size:0.75rem; color:var(--text-muted);">${s.applicant_count} applied</div>
+            </div>
+          </div>
+          <p style="font-size:0.89rem; color:var(--text-secondary);">${window.escapeHtml(
+            s.description
+          )}</p>
+          <div class="item-meta-line">
+            <span>Location: <strong>${window.escapeHtml(s.location)}</strong></span>
+            <span>Date: <strong>${window.escapeHtml(s.shift_date)}</strong></span>
+            <span>Timing: <strong>${window.escapeHtml(s.shift_time)}</strong></span>
+          </div>
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-top:1px solid var(--border-subtle); padding-top:12px;">
+            <input type="text" id="applyNote_${s.id}" placeholder="Short intro note for merchant (optional)" style="flex:1; min-width:200px;" />
+            <button type="button" class="btn btn-primary btn-sm apply-shift-btn" data-shift-id="${s.id}">Apply Now</button>
+          </div>
+        </article>`;
+      })
+      .join("");
+
+    container.querySelectorAll(".apply-shift-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.shiftId;
+        const note = (document.getElementById(`applyNote_${id}`)?.value || "").trim();
+        btn.disabled = true;
+        try {
+          const resp = await apiFetch(`/api/shifts/${id}/apply`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ note }),
+          });
+          window.psToast(resp.message, "success");
+          loadShifts(mode);
+          loadMyApplications();
+        } catch (err) {
+          window.psToast(err.message, "error");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    window.psI18n.translateDynamic(container);
+  }
+
+  // --- D3.js 30-DAY AVERAGE COMPLETION TREND LINE CHART ---
+  function renderCompletionTrendChart(points) {
+    latestTrendPoints = Array.isArray(points) ? points : [];
+    const container = document.getElementById("studentTrendChartContainer");
+    const tooltip = document.getElementById("studentTrendTooltip");
+    const wrap = document.getElementById("studentTrendChartWrap");
+    if (!container || !window.d3) return;
+
+    const d3 = window.d3;
+    container.innerHTML = "";
+
+    const data = latestTrendPoints.map((pt, idx) => ({
+      idx,
+      date: pt.date,
+      label: pt.label,
+      daily_avg: pt.daily_avg === null || pt.daily_avg === undefined ? null : Number(pt.daily_avg),
+      rolling_avg: Number(pt.rolling_avg || 0),
+      report_count: Number(pt.report_count || 0),
+    }));
+
+    if (!data.length) {
+      container.innerHTML = `<p style="color:var(--text-muted); font-size:0.86rem; padding:24px 0; text-align:center;">Submit your first work progress report to populate the 30-day completion trend.</p>`;
+      return;
+    }
+
+    const totalWidth = Math.max(320, Math.round(wrap?.clientWidth || container.clientWidth || 680));
+    const totalHeight = 240;
+    const margin = { top: 16, right: 18, bottom: 32, left: 42 };
+    const width = totalWidth - margin.left - margin.right;
+    const height = totalHeight - margin.top - margin.bottom;
+
+    const svg = d3
+      .select(container)
+      .append("svg")
+      .attr("class", "d3-chart-svg")
+      .attr("viewBox", `0 0 ${totalWidth} ${totalHeight}`)
+      .attr("preserveAspectRatio", "xMidYMid meet");
+
+    const defs = svg.append("defs");
+    const gradId = "psCompletionAreaGrad";
+    const grad = defs
+      .append("linearGradient")
+      .attr("id", gradId)
+      .attr("x1", "0%")
+      .attr("y1", "0%")
+      .attr("x2", "0%")
+      .attr("y2", "100%");
+    grad.append("stop").attr("offset", "0%").attr("stop-color", "#10B981").attr("stop-opacity", 0.32);
+    grad.append("stop").attr("offset", "100%").attr("stop-color", "#34D399").attr("stop-opacity", 0.02);
+
+    const g = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
+
+    const x = d3
+      .scaleLinear()
+      .domain([0, Math.max(1, data.length - 1)])
+      .range([0, width]);
+
+    const y = d3.scaleLinear().domain([0, 100]).range([height, 0]);
+
+    // Horizontal gridlines (0, 25, 50, 75, 100)
+    const yTicks = [0, 25, 50, 75, 100];
+    g.selectAll(".grid-line")
+      .data(yTicks)
+      .enter()
+      .append("line")
+      .attr("x1", 0)
+      .attr("x2", width)
+      .attr("y1", (d) => y(d))
+      .attr("y2", (d) => y(d))
+      .attr("stroke", document.body.classList.contains("portal-bright") ? "rgba(30, 41, 59, 0.14)" : "rgba(148, 163, 184, 0.2)")
+      .attr("stroke-dasharray", (d) => (d === 0 ? "none" : "3,4"))
+      .attr("stroke-width", 1);
+
+    const axisLabelColor = document.body.classList.contains("portal-bright") ? "#475569" : "#94a3b8";
+    const dotStrokeColor = document.body.classList.contains("portal-bright") ? "#ffffff" : "#0b1222";
+
+    // Y axis labels
+    g.selectAll(".y-label")
+      .data(yTicks)
+      .enter()
+      .append("text")
+      .attr("x", -10)
+      .attr("y", (d) => y(d) + 4)
+      .attr("text-anchor", "end")
+      .attr("fill", axisLabelColor)
+      .attr("font-family", "JetBrains Mono, monospace")
+      .attr("font-size", "11px")
+      .text((d) => `${d}%`);
+
+    // X axis labels (every 5 days + last day)
+    const tickIndices = data
+      .map((_, i) => i)
+      .filter((i) => i === 0 || i === data.length - 1 || i % 5 === 0);
+    g.selectAll(".x-label")
+      .data(tickIndices)
+      .enter()
+      .append("text")
+      .attr("x", (i) => x(i))
+      .attr("y", height + 22)
+      .attr("text-anchor", (i) => (i === 0 ? "start" : i === data.length - 1 ? "end" : "middle"))
+      .attr("fill", axisLabelColor)
+      .attr("font-family", "JetBrains Mono, monospace")
+      .attr("font-size", "10.5px")
+      .text((i) => data[i].label);
+
+    // Area under Rolling Avg line
+    const areaGen = d3
+      .area()
+      .x((d) => x(d.idx))
+      .y0(height)
+      .y1((d) => y(d.rolling_avg))
+      .curve(d3.curveMonotoneX);
+
+    g.append("path")
+      .datum(data)
+      .attr("fill", `url(#${gradId})`)
+      .attr("d", areaGen);
+
+    // Smooth Rolling Avg Line (Classic Emerald Green)
+    const lineGen = d3
+      .line()
+      .x((d) => x(d.idx))
+      .y((d) => y(d.rolling_avg))
+      .curve(d3.curveMonotoneX);
+
+    g.append("path")
+      .datum(data)
+      .attr("fill", "none")
+      .attr("stroke", "#059669")
+      .attr("stroke-width", 2.8)
+      .attr("stroke-linecap", "round")
+      .attr("d", lineGen);
+
+    // Warm Amber dots for days that have submitted reports
+    const activeDays = data.filter((d) => d.report_count > 0 && d.daily_avg !== null);
+    g.selectAll(".daily-dot")
+      .data(activeDays)
+      .enter()
+      .append("circle")
+      .attr("cx", (d) => x(d.idx))
+      .attr("cy", (d) => y(d.daily_avg))
+      .attr("r", 4.6)
+      .attr("fill", "#D97706")
+      .attr("stroke", dotStrokeColor)
+      .attr("stroke-width", 2);
+
+    // Interactive focus crosshair & hover dot
+    const focusLine = g
+      .append("line")
+      .attr("y1", 0)
+      .attr("y2", height)
+      .attr("stroke", axisLabelColor)
+      .attr("stroke-width", 1.2)
+      .attr("stroke-dasharray", "3,3")
+      .style("opacity", 0);
+
+    const focusDot = g
+      .append("circle")
+      .attr("r", 5.5)
+      .attr("fill", "#10B981")
+      .attr("stroke", dotStrokeColor)
+      .attr("stroke-width", 2.2)
+      .style("opacity", 0);
+
+    const showTipForIndex = (idx) => {
+      const pt = data[Math.max(0, Math.min(data.length - 1, idx))];
+      if (!pt) return;
+      const cx = x(pt.idx);
+      const cy = y(pt.rolling_avg);
+      focusLine.attr("x1", cx).attr("x2", cx).style("opacity", 0.65);
+      focusDot.attr("cx", cx).attr("cy", cy).style("opacity", 1);
+
+      if (tooltip) {
+        const dailyText =
+          pt.daily_avg !== null ? `${pt.daily_avg}% (${pt.report_count} report${pt.report_count === 1 ? "" : "s"})` : "No new report";
+        tooltip.innerHTML = `<div style="font-weight:700; margin-bottom:2px;">${window.escapeHtml(pt.label)} (${window.escapeHtml(pt.date)})</div>
+          <div>Rolling Avg: <strong class="mono" style="color:#34D399;">${pt.rolling_avg}%</strong></div>
+          <div>Daily Avg: <strong class="mono" style="color:#FBBF24;">${window.escapeHtml(dailyText)}</strong></div>`;
+        const leftPx = Math.min(totalWidth - 195, Math.max(8, margin.left + cx - 70));
+        const topPx = Math.max(4, margin.top + cy - 72);
+        tooltip.style.left = `${leftPx}px`;
+        tooltip.style.top = `${topPx}px`;
+        tooltip.style.opacity = "1";
+      }
+    };
+
+    g.append("rect")
+      .attr("width", width)
+      .attr("height", height)
+      .attr("fill", "transparent")
+      .style("cursor", "crosshair")
+      .on("mousemove touchmove", function (event) {
+        const [mx] = d3.pointer(event, this);
+        const idx = Math.round(x.invert(mx));
+        showTipForIndex(idx);
+      })
+      .on("mouseleave", function () {
+        focusLine.style("opacity", 0);
+        focusDot.style("opacity", 0);
+        if (tooltip) tooltip.style.opacity = "0";
+      });
+  }
+
+  // --- WORK PROGRESS REPORTS ---
+  async function loadStudentReports() {
+    try {
+      const data = await apiFetch("/api/reports/my-student", { headers: authHeaders() });
+      const stats = data.analytics || {};
+      const shifts = data.eligible_shifts || [];
+      const reports = data.reports || [];
+      const trend = data.completion_trend_30d || [];
+
+      document.getElementById("badgeReportsCount").textContent = String(stats.total_reports || 0);
+      document.getElementById("repStatTotal").textContent = String(stats.total_reports || 0);
+      document.getElementById("repStatHours").textContent = `${Number(
+        stats.total_hours || 0
+      ).toFixed(1)}h`;
+      document.getElementById("repStatAvgProg").textContent = `${stats.avg_progress || 0}%`;
+      document.getElementById("repStatApproved").textContent = String(stats.approved_count || 0);
+
+      renderCompletionTrendChart(trend);
+
+      const sel = document.getElementById("repShiftSelect");
+      if (!shifts.length) {
+        sel.innerHTML = `<option value="">No assigned shifts yet (get approved on a shift first)</option>`;
+        document.getElementById("submitProgressReportBtn").disabled = true;
+      } else {
+        sel.innerHTML = shifts
+          .map(
+            (s) =>
+              `<option value="${s.id}">#${s.id} · ${window.escapeHtml(s.title)} (${s.job_mode} · ${s.status})</option>`
+          )
+          .join("");
+        document.getElementById("submitProgressReportBtn").disabled = false;
+      }
+
+      const listEl = document.getElementById("studentReportsList");
+      if (!reports.length) {
+        listEl.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No work progress reports submitted yet. Once a merchant approves your shift application, log milestones and hours here.</p></div>`;
+        return;
+      }
+
+      listEl.innerHTML = reports
+        .map((r) => {
+          const statusClass = r.status;
+          const checklistHtml =
+            r.checklist_items && r.checklist_items.length
+              ? `<div style="display:flex; flex-wrap:wrap; gap:8px; font-size:0.8rem; color:var(--text-secondary);">
+                  ${r.checklist_items
+                    .map(
+                      (c) =>
+                        `<span style="background:var(--bg-subtle); border:1px solid var(--border-subtle); padding:3px 8px; border-radius:6px;">✓ ${window.escapeHtml(
+                          c.label
+                        )}</span>`
+                    )
+                    .join("")}
+                </div>`
+              : "";
+          const feedbackHtml = r.merchant_feedback
+            ? `<div class="notice ${
+                r.status === "approved" ? "notice-emerald" : "notice-amber"
+              }" style="margin-top:4px;">
+                  <strong>Merchant Review${
+                    r.merchant_rating ? ` (${r.merchant_rating}/5 ★)` : ""
+                  }:</strong> ${window.escapeHtml(r.merchant_feedback)}
+                </div>`
+            : "";
+          const proofHtml = r.deliverables_url
+            ? `<a href="${window.escapeHtml(
+                r.deliverables_url
+              )}" target="_blank" rel="noopener noreferrer" style="color:var(--brand-primary); font-size:0.82rem; font-weight:600;">View Deliverable Proof ↗</a>`
+            : "";
+
+          return `
+          <article class="item-card">
+            <div class="item-header">
+              <div>
+                <div style="font-size:0.78rem; color:var(--text-muted);">${window.escapeHtml(
+                  r.shift_title
+                )} · ${window.escapeHtml(r.merchant_name)}</div>
+                <h4 style="font-size:1.05rem; margin-top:2px;">${window.escapeHtml(
+                  r.milestone_title
+                )}</h4>
+              </div>
+              <span class="status-label ${statusClass}">${window.escapeHtml(
+            r.status.replace(/_/g, " ")
+          )}</span>
+            </div>
+
+            <div>
+              <div style="display:flex; justify-content:space-between; font-size:0.82rem; margin-bottom:6px;">
+                <span>Completion Progress</span>
+                <strong class="mono">${r.progress_percent}% · ${r.hours_logged} hrs logged</strong>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" style="width:${r.progress_percent}%;"></div>
+              </div>
+            </div>
+
+            <p style="font-size:0.88rem; color:var(--text-secondary);">${window.escapeHtml(
+              r.work_summary
+            )}</p>
+            ${checklistHtml}
+            ${proofHtml}
+            ${feedbackHtml}
+            <div style="font-size:0.75rem; color:var(--text-muted);">Report #${r.id} · Submitted ${window.escapeHtml(
+            r.created_at
+          )} UTC</div>
+          </article>`;
+        })
+        .join("");
+
+      window.psI18n.translateDynamic(listEl);
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  function renderStudentAutopayCard() {
+    if (!currentUser) return;
+    const badge = document.getElementById("studentAutopayBadge");
+    const summary = document.getElementById("studentAutopaySummary");
+    const upiInput = document.getElementById("walletAutopayUpi");
+    const appSelect = document.getElementById("walletAutopayApp");
+    const toggleBtn = document.getElementById("toggleStudentAutopayBtn");
+    if (!badge || !summary) return;
+
+    if (upiInput && currentUser.autopay_upi_id && !upiInput.value) {
+      upiInput.value = currentUser.autopay_upi_id;
+    }
+    if (appSelect && currentUser.autopay_upi_app) {
+      appSelect.value = currentUser.autopay_upi_app;
+    }
+
+    if (currentUser.autopay_enabled) {
+      badge.textContent = "Auto-Pay Active";
+      badge.className = "status-label verified";
+      const nextDate = currentUser.autopay_next_charge_at
+        ? new Date(currentUser.autopay_next_charge_at).toLocaleDateString()
+        : "Next 365-day renewal";
+      summary.innerHTML = `Mandate <strong class="mono">${window.escapeHtml(
+        currentUser.autopay_mandate_id || "ACTIVE"
+      )}</strong> linked to <strong class="mono">${window.escapeHtml(
+        currentUser.autopay_upi_id || ""
+      )}</strong> (${window.escapeHtml(
+        currentUser.autopay_upi_app || "UPI"
+      )}) · Next ₹100/year renewal: <strong>${window.escapeHtml(nextDate)}</strong>.`;
+      if (toggleBtn) {
+        toggleBtn.classList.remove("hidden");
+        toggleBtn.textContent = "Pause Auto-Pay";
+      }
+    } else if (currentUser.autopay_upi_id) {
+      badge.textContent = "Paused";
+      badge.className = "status-label pending";
+      summary.innerHTML = `Auto-Pay mandate on <strong class="mono">${window.escapeHtml(
+        currentUser.autopay_upi_id
+      )}</strong> is paused. Resume anytime for automatic ₹100/year renewal.`;
+      if (toggleBtn) {
+        toggleBtn.classList.remove("hidden");
+        toggleBtn.textContent = "Resume Auto-Pay";
+      }
+    } else {
+      badge.textContent = "Not Configured";
+      badge.className = "status-label";
+      summary.textContent =
+        "Set up UPI Auto-Pay so your ₹100/year (365-day) student annual membership renews automatically.";
+      toggleBtn?.classList.add("hidden");
+    }
+  }
+
+  // --- WALLET & RECEIVE QR ---
+  async function loadWallet() {
+    try {
+      const [walletData, qrData] = await Promise.all([
+        apiFetch("/api/payments/wallet", { headers: authHeaders() }),
+        apiFetch("/api/payments/wallet/receive-qr", { headers: authHeaders() }),
+      ]);
+      currentUser = walletData.user;
+      renderUserChrome();
+      renderStudentAutopayCard();
+
+      const qrImg = document.getElementById("studentReceiveQrImg");
+      if (qrImg && qrData.qr_data_url) {
+        qrImg.src = qrData.qr_data_url;
+        qrImg.dataset.downloadHref = qrData.qr_data_url;
+      }
+      document.getElementById("studentReceiveUpiLabel").textContent = qrData.upi_id || "";
+
+      const goal = Number(currentUser.pocket_goal || 3000);
+      const bal = Number(currentUser.wallet_balance || 0);
+      const pct = Math.min(100, Math.round((bal / Math.max(1, goal)) * 100));
+      document.getElementById("goalInput").value = String(goal);
+      document.getElementById("goalProgressFill").style.width = `${pct}%`;
+      document.getElementById(
+        "goalProgressLabel"
+      ).textContent = `₹${bal.toFixed(0)} of ₹${goal.toFixed(0)} (${pct}%)`;
+
+      const txs = walletData.transactions || [];
+      const txEl = document.getElementById("walletTxList");
+      if (!txs.length) {
+        txEl.innerHTML = `<p style="color:var(--text-secondary); font-size:0.88rem;">No wallet transactions yet.</p>`;
+        return;
+      }
+
+      txEl.innerHTML = txs
+        .map((t) => {
+          const isCredit = t.tx_type === "credit";
+          return `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px 14px; border:1px solid var(--border-subtle); border-radius:10px; flex-wrap:wrap;">
+            <div>
+              <div style="font-weight:600; font-size:0.9rem;">${window.escapeHtml(t.title)}</div>
+              <div class="mono" style="font-size:0.75rem; color:var(--text-muted);">
+                ${window.escapeHtml(t.tx_ref)}${
+            t.utr_number ? ` · UTR: ${window.escapeHtml(t.utr_number)}` : ""
+          } · ${window.escapeHtml(t.created_at)}
+              </div>
+            </div>
+            <div class="mono" style="font-weight:800; font-size:1rem; color:${
+              isCredit ? "var(--emerald)" : "var(--text-primary)"
+            };">
+              ${isCredit ? "+" : "-"}₹${Number(t.amount).toFixed(0)}
+            </div>
+          </div>`;
+        })
+        .join("");
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  // --- APPLICATIONS ---
+  async function loadMyApplications() {
+    try {
+      const data = await apiFetch("/api/shifts/my-student-shifts", { headers: authHeaders() });
+      const items = data.my_shifts || [];
+      const el = document.getElementById("myAppsList");
+      if (!items.length) {
+        el.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">You haven't applied to any vacancies yet.</p></div>`;
+        return;
+      }
+
+      el.innerHTML = items
+        .map((s) => {
+          // Security: NEVER display start_otp in Student UI — only the Merchant holds the Arrival OTP
+          const otpSection =
+            s.application_status === "accepted" && s.status === "assigned"
+              ? `<div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-top:1px solid var(--border-subtle); padding-top:12px;">
+                  <span style="font-size:0.82rem; color:var(--text-secondary);">Ask the shop owner for your 4-digit Arrival OTP when you reach the workplace:</span>
+                  <input type="text" id="otpInput_${s.id}" maxlength="4" placeholder="Enter 4-digit OTP" style="max-width:160px;" class="mono" />
+                  <button type="button" class="btn btn-emerald btn-sm verify-otp-btn" data-shift-id="${s.id}">Verify Check-In</button>
+                </div>`
+              : "";
+
+          const contactBtns =
+            s.application_status === "accepted" && s.shopkeeper_phone
+              ? window.psCallWhatsappButtonsHtml(
+                  s.shopkeeper_phone,
+                  "Merchant",
+                  `Hi ${s.shopkeeper_name || "Merchant"}, I am ${
+                    currentUser?.name || "your PocketShift student"
+                  } assigned to "${s.title}" on PocketShift.`
+                )
+              : "";
+
+          const progressShortcut =
+            s.application_status === "accepted"
+              ? `<button type="button" class="btn btn-outline btn-sm goto-progress-btn" data-shift-id="${s.id}">Submit Work Progress Report</button>`
+              : "";
+
+          return `
+          <article class="item-card">
+            <div class="item-header">
+              <div>
+                <h4 style="font-size:1.05rem;">${window.escapeHtml(s.title)}</h4>
+                <div style="font-size:0.84rem; color:var(--text-secondary);">${window.escapeHtml(
+                  s.shopkeeper_name
+                )} · ${window.escapeHtml(s.location)} · ₹${Number(s.pay_amount).toFixed(0)}</div>
+              </div>
+              <span class="status-label ${
+                s.application_status === "accepted"
+                  ? "approved"
+                  : s.application_status === "rejected"
+                  ? "rejected"
+                  : "pending"
+              }">${window.escapeHtml(s.application_status)} · ${window.escapeHtml(s.status)}</span>
+            </div>
+            ${
+              s.screening_note
+                ? `<div class="notice notice-brand">Merchant Screening Note: ${window.escapeHtml(
+                    s.screening_note
+                  )}</div>`
+                : ""
+            }
+            ${otpSection}
+            ${
+              contactBtns || progressShortcut
+                ? `<div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">${contactBtns}${progressShortcut}</div>`
+                : ""
+            }
+          </article>`;
+        })
+        .join("");
+
+      el.querySelectorAll(".verify-otp-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const id = btn.dataset.shiftId;
+          const otp = (document.getElementById(`otpInput_${id}`)?.value || "").trim();
+          try {
+            const resp = await apiFetch(`/api/shifts/${id}/verify-arrival-otp`, {
+              method: "POST",
+              headers: authHeaders(),
+              body: JSON.stringify({ otp }),
+            });
+            window.psToast(resp.message, "success");
+            loadMyApplications();
+            loadStudentReports();
+          } catch (err) {
+            window.psToast(err.message, "error");
+          }
+        });
+      });
+
+      el.querySelectorAll(".goto-progress-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          switchView("viewProgress");
+        });
+      });
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  // --- INTERACTIVE KYC FLOWCHART ---
+  function updateKycFlowSteps() {
+    const s1 = document.getElementById("kycStep1Pill");
+    const s2 = document.getElementById("kycStep2Pill");
+    const s3 = document.getElementById("kycStep3Pill");
+    const s4 = document.getElementById("kycStep4Pill");
+    const isVerified = Boolean(currentUser?.kyc_verified && currentUser?.kyc_status === "verified");
+    const isPending = currentUser?.kyc_status === "pending";
+
+    [s1, s2, s3, s4].forEach((el) => el?.classList.remove("active", "done"));
+    if (isVerified) {
+      [s1, s2, s3, s4].forEach((el) => el?.classList.add("done"));
+      return;
+    }
+    if (isPending) {
+      [s1, s2, s3].forEach((el) => el?.classList.add("done"));
+      s4?.classList.add("active");
+      return;
+    }
+    if (selectedKycDocType) {
+      s1?.classList.add("done");
+      s2?.classList.add("done");
+      s3?.classList.add("active");
+    } else if (kycFlowOpen) {
+      s1?.classList.add("done");
+      s2?.classList.add("active");
+    } else {
+      s1?.classList.add("active");
+    }
+  }
+
+  function selectKycDocument(docType) {
+    const meta = KYC_DOC_META[docType];
+    if (!meta) return;
+    selectedKycDocType = docType;
+    kycFlowOpen = true;
+
+    document.getElementById("kycFlowOptions")?.classList.remove("hidden");
+    document.getElementById("kycFlowOpenBtn")?.setAttribute("aria-expanded", "true");
+    const chev = document.getElementById("kycFlowChevron");
+    if (chev) chev.textContent = "Opened ▴";
+
+    document.querySelectorAll("#kycFlowOptions .kyc-doc-tile").forEach((tile) => {
+      tile.classList.toggle("selected", tile.dataset.docType === docType);
+    });
+
+    const drawer = document.getElementById("kycFlowInputDrawer");
+    drawer?.classList.remove("hidden");
+    document.getElementById("kycSelectedBadge").textContent = "Chosen Government ID";
+    document.getElementById("kycSelectedTitle").textContent = meta.title;
+    document.getElementById("kycOriginalNumberLabel").textContent = meta.label;
+    const input = document.getElementById("kycOriginalNumberInput");
+    input.placeholder = meta.placeholder;
+    input.maxLength = meta.maxlength;
+    input.value = "";
+    document.getElementById("kycOriginalNumberHint").textContent = meta.hint;
+    input.focus();
+    updateKycFlowSteps();
+  }
+
+  async function loadKycStatus() {
+    try {
+      const data = await apiFetch("/api/auth/kyc-status", { headers: authHeaders() });
+      currentUser = data.user;
+      renderUserChrome();
+
+      const isVerified = Boolean(data.kyc_verified && data.kyc_status === "verified");
+      document.getElementById("kycHeaderVerifiedBadge").innerHTML = window.psVerifiedBadgeHtml(
+        isVerified,
+        { label: "Verified Identity" }
+      );
+
+      const pill = document.getElementById("kycStatusPill");
+      pill.textContent = data.kyc_status.replace(/_/g, " ");
+      pill.className = `status-label ${
+        isVerified ? "verified" : data.kyc_status === "pending" ? "pending" : "blocked"
+      }`;
+
+      const banner = document.getElementById("kycStatusBanner");
+      banner.className = `notice ${
+        isVerified ? "notice-emerald" : data.kyc_status === "pending" ? "notice-amber" : "notice-brand"
+      }`;
+      banner.textContent =
+        data.kyc_provider_message ||
+        "Tap the flowchart below, choose one government ID (Aadhaar, PAN, or Driving Licence), and enter its original number.";
+
+      const docs = data.kyc_documents || {};
+      const tileMap = [
+        ["aadhaar", "tileAadhaarStatus", docs.aadhaar],
+        ["pan", "tilePanStatus", docs.pan],
+        ["driving_license", "tileDlStatus", docs.driving_license],
+      ];
+      tileMap.forEach(([_key, elId, doc]) => {
+        const el = document.getElementById(elId);
+        if (!el) return;
+        if (doc && doc.status && doc.status !== "not_submitted") {
+          el.textContent = `${String(doc.status).toUpperCase()} · ${doc.masked_number || ""}`;
+          el.style.color = doc.status === "verified" ? "var(--emerald)" : "var(--amber)";
+        } else {
+          el.textContent = "Tap to select";
+          el.style.color = "var(--text-muted)";
+        }
+      });
+
+      const linkedBox = document.getElementById("kycLinkedSummary");
+      const chosenKey = data.user?.kyc_selected_doc_type;
+      const chosenDoc = chosenKey ? docs[chosenKey] : null;
+      if (linkedBox) {
+        if (chosenDoc && chosenDoc.masked_number) {
+          linkedBox.classList.remove("hidden");
+          linkedBox.className = `notice ${isVerified ? "notice-emerald" : "notice-brand"}`;
+          const proofText = data.has_kyc_photo_proof ? " · Photo Proof: <strong>Uploaded ✓</strong>" : "";
+          linkedBox.innerHTML = `<strong>Submitted ID:</strong> ${window.escapeHtml(
+            KYC_DOC_META[chosenKey]?.title || chosenKey
+          )} (<span class="mono">${window.escapeHtml(chosenDoc.masked_number)}</span>)${proofText} · Ref: <span class="mono">${window.escapeHtml(
+            data.kyc_provider_ref || "N/A"
+          )}</span>`;
+        } else {
+          linkedBox.classList.add("hidden");
+        }
+      }
+
+      const pendingBox = document.getElementById("kycPendingBox");
+      if (data.kyc_status === "pending") {
+        pendingBox.classList.remove("hidden");
+        document.getElementById("kycPendingHint").textContent = data.pending_confirmation_code
+          ? `Your ID is queued for Admin Approval (Ref: ${data.kyc_provider_ref || ""}). You can wait for Owner Admin approval or confirm immediately with provider code ${data.pending_confirmation_code}.`
+          : `Your ID is queued for Admin Approval (Ref: ${data.kyc_provider_ref || ""}).`;
+      } else {
+        pendingBox.classList.add("hidden");
+      }
+
+      updateKycFlowSteps();
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  // --- REAL PRODUCTION PAYMENT CHECKOUT MODAL ---
+  async function openPaymentModal(purpose) {
+    const modal = document.getElementById("paymentModal");
+    const title = document.getElementById("payModalTitle");
+    const amtWrap = document.getElementById("payAmountInputWrap");
+    const body = document.getElementById("payCheckoutBody");
+
+    modal.classList.remove("hidden");
+    body.classList.add("hidden");
+    activeOrder = null;
+
+    const gwAutopayWrap = document.getElementById("gwAutopayWrap");
+    if (purpose === "student_annual_100" || purpose === "student_monthly_100") {
+      title.textContent = "Student Annual Membership — ₹100 / year";
+      amtWrap.classList.add("hidden");
+      gwAutopayWrap?.classList.remove("hidden");
+      const senderInput = document.getElementById("checkoutSenderUpi");
+      if (senderInput && currentUser?.autopay_upi_id) {
+        senderInput.value = currentUser.autopay_upi_id;
+      }
+      await createCheckoutOrder("student_annual_100", 100);
+    } else {
+      title.textContent = "Add Money to Pocket UPI Wallet";
+      amtWrap.classList.remove("hidden");
+      gwAutopayWrap?.classList.add("hidden");
+    }
+  }
+
+  async function createCheckoutOrder(purpose, amount) {
+    try {
+      const order = await apiFetch("/api/payments/gateway/create-order", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ purpose, amount }),
+      });
+      activeOrder = order;
+
+      if (order.mode === "live_razorpay" && typeof window.Razorpay === "function") {
+        const rzp = new window.Razorpay({
+          key: order.key_id,
+          amount: order.amount_paise,
+          currency: order.currency,
+          name: "PocketShift India",
+          description:
+            purpose === "student_annual_100"
+              ? "₹100/Year Annual Student Membership (365 Days)"
+              : "Pocket UPI Wallet Top-Up",
+          order_id: order.order_id,
+          prefill: order.customer,
+          theme: { color: "#10B981" },
+          handler: async function (response) {
+            try {
+              const verified = await apiFetch("/api/payments/gateway/verify", {
+                method: "POST",
+                headers: authHeaders(),
+                body: JSON.stringify({
+                  order_id: response.razorpay_order_id,
+                  payment_id: response.razorpay_payment_id,
+                  signature: response.razorpay_signature,
+                  upi_app: "Razorpay",
+                }),
+              });
+              currentUser = verified.user;
+              renderUserChrome();
+              loadWallet();
+              document.getElementById("paymentModal").classList.add("hidden");
+              window.psToast(verified.message, "success");
+            } catch (err) {
+              window.psToast(err.message, "error");
+            }
+          },
+        });
+        rzp.open();
+        return;
+      }
+
+      document.getElementById("checkoutOrderId").textContent = order.order_id;
+      document.getElementById("checkoutAmount").textContent = `₹${Number(order.amount).toFixed(0)}`;
+      document.getElementById("checkoutQrImg").src = order.upi_qr_data_url || "";
+      document.getElementById("checkoutMerchantUpi").textContent = order.merchant_upi_id || "";
+      document.getElementById("linkGpay").href = order.app_links?.gpay || order.upi_intent_url;
+      document.getElementById("linkPhonepe").href = order.app_links?.phonepe || order.upi_intent_url;
+      document.getElementById("linkPaytm").href = order.app_links?.paytm || order.upi_intent_url;
+      document.getElementById("linkBhim").href = order.app_links?.bhim || order.upi_intent_url;
+      document.getElementById("checkoutUtrInput").value = "";
+      document.getElementById("payCheckoutBody").classList.remove("hidden");
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  // --- REAL UNIVERSAL QR SCANNER (jsQR: Camera + Image Upload) ---
+  function parseScannedUpi(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return null;
+    if (text.toLowerCase().startsWith("upi://")) {
+      try {
+        const q = text.split("?")[1] || "";
+        const params = new URLSearchParams(q);
+        const pa = (params.get("pa") || "").trim();
+        const am = params.get("am");
+        const tn = (params.get("tn") || "").trim();
+        const pn = (params.get("pn") || "").trim();
+        if (pa.includes("@")) {
+          return {
+            upiId: pa,
+            amount: am && Number(am) > 0 ? Number(am) : null,
+            note: tn || (pn ? `UPI to ${pn}` : "QR Payment"),
+          };
+        }
+      } catch {}
+    }
+    const match = text.match(/[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}/);
+    if (match) {
+      return { upiId: match[0], amount: null, note: "QR Payment" };
+    }
+    return null;
+  }
+
+  function applyDecodedQr(rawData) {
+    const parsed = parseScannedUpi(rawData);
+    if (!parsed) {
+      document.getElementById("qrScannerStatus").textContent =
+        "QR code detected, but it does not contain a valid UPI ID (pa=...@...). Try a UPI QR.";
+      return false;
+    }
+    stopQrCamera();
+    document.getElementById("qrScannerModal").classList.add("hidden");
+    switchView("viewWallet");
+    document.getElementById("payRecipientUpi").value = parsed.upiId;
+    if (parsed.amount) document.getElementById("payAmount").value = String(parsed.amount);
+    if (parsed.note) document.getElementById("payNote").value = parsed.note;
+    window.psToast(`QR Scanned! Recipient UPI: ${parsed.upiId}`, "success");
+    return true;
+  }
+
+  function stopQrCamera() {
+    if (qrRafId) {
+      cancelAnimationFrame(qrRafId);
+      qrRafId = null;
+    }
+    if (qrStream) {
+      qrStream.getTracks().forEach((t) => t.stop());
+      qrStream = null;
+    }
+    const video = document.getElementById("qrVideo");
+    if (video) video.srcObject = null;
+  }
+
+  async function startQrCamera() {
+    stopQrCamera();
+    const statusEl = document.getElementById("qrScannerStatus");
+    const video = document.getElementById("qrVideo");
+    const canvas = document.getElementById("qrDecodeCanvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    if (typeof window.jsQR !== "function") {
+      statusEl.textContent = "QR decoding library did not load. Please reload the page.";
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      statusEl.textContent =
+        "Camera access is unavailable in this browser. Use 'Upload QR Image from Device' below.";
+      return;
+    }
+
+    try {
+      statusEl.textContent = "Requesting camera access...";
+      qrStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      video.srcObject = qrStream;
+      await video.play();
+      statusEl.textContent = "Camera live — align any UPI QR code inside the frame.";
+
+      const tickScan = () => {
+        if (!qrStream) return;
+        if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const code = window.jsQR(imageData.data, imageData.width, imageData.height, {
+            inversionAttempts: "attemptBoth",
+          });
+          if (code && code.data) {
+            if (applyDecodedQr(code.data)) return;
+          }
+        }
+        qrRafId = requestAnimationFrame(tickScan);
+      };
+      qrRafId = requestAnimationFrame(tickScan);
+    } catch {
+      statusEl.textContent =
+        "Camera permission blocked or no camera detected. Use 'Upload QR Image from Device' below to scan any QR screenshot.";
+    }
+  }
+
+  function decodeQrFromFile(file) {
+    if (!file) return;
+    const statusEl = document.getElementById("qrScannerStatus");
+    if (typeof window.jsQR !== "function") {
+      statusEl.textContent = "QR engine unavailable.";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.getElementById("qrDecodeCanvas");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        const maxDim = 900;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = window.jsQR(imageData.data, imageData.width, imageData.height, {
+          inversionAttempts: "attemptBoth",
+        });
+        if (code && code.data) {
+          applyDecodedQr(code.data);
+        } else {
+          statusEl.textContent =
+            "Could not detect a QR code in that image. Upload a clearer UPI QR screenshot.";
+          window.psToast("No QR code found in the selected image.", "warning");
+        }
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  }
+
+  // --- EVENT WIRING ---
+  async function init() {
+    await window.psI18n.initLanguageSelector("headerLangSelect", "ps_student_lang", async (lang) => {
+      if (token) {
+        try {
+          await apiFetch("/api/auth/set-language", {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ preferred_lang: lang }),
+          });
+        } catch {}
+      }
+    });
+
+    // Auth Tabs
+    document.getElementById("tabRegisterBtn").addEventListener("click", () => {
+      document.getElementById("tabRegisterBtn").classList.add("active");
+      document.getElementById("tabLoginBtn").classList.remove("active");
+      document.getElementById("registerFormBox").classList.remove("hidden");
+      document.getElementById("loginFormBox").classList.add("hidden");
+    });
+
+    document.getElementById("tabLoginBtn").addEventListener("click", () => {
+      document.getElementById("tabLoginBtn").classList.add("active");
+      document.getElementById("tabRegisterBtn").classList.remove("active");
+      document.getElementById("loginFormBox").classList.remove("hidden");
+      document.getElementById("registerFormBox").classList.add("hidden");
+    });
+
+    window.psWirePasswordToggles();
+
+    // Terms & Conditions modal + Auto-Pay toggle on registration
+    document.getElementById("openStudentTermsBtn")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      window.psOpenTermsModal("Student");
+    });
+
+    const regAutopayCheck = document.getElementById("regAutopayCheck");
+    const regAutopayFields = document.getElementById("regAutopayFields");
+    regAutopayCheck?.addEventListener("change", () => {
+      regAutopayFields?.classList.toggle("hidden", !regAutopayCheck.checked);
+    });
+
+    // Student Register (with Password Model + Mandatory T&C + Auto-Pay + Admin Free Pass / Test Mode)
+    document.getElementById("studentRegisterBtn").addEventListener("click", async () => {
+      const password = document.getElementById("regPassword").value;
+      const confirmPassword = document.getElementById("regConfirmPassword").value;
+      const termsAccepted = Boolean(document.getElementById("regTermsCheck")?.checked);
+      const freePassCode = (document.getElementById("regFreeCode")?.value || "").trim().toUpperCase();
+      const autopayEnabled = Boolean(document.getElementById("regAutopayCheck")?.checked);
+      const autopayUpiId = (document.getElementById("regAutopayUpi")?.value || "").trim();
+      const autopayUpiApp = document.getElementById("regAutopayApp")?.value || "GPay";
+
+      if (!termsAccepted) {
+        window.psToast("Please read and accept the PocketShift Terms & Conditions before registering.", "warning");
+        return;
+      }
+      if (autopayEnabled && !freePassCode && (!autopayUpiId.includes("@") || autopayUpiId.length < 5)) {
+        window.psToast("Enter a valid Auto-Pay UPI ID (e.g., yourname@okaxis) or uncheck Auto-Pay.", "warning");
+        return;
+      }
+      if (!password || password.length < 8) {
+        window.psToast("Please create a password of at least 8 characters with letters and numbers.", "warning");
+        return;
+      }
+      if (password !== confirmPassword) {
+        window.psToast("Password and Confirm Password do not match.", "error");
+        return;
+      }
+      const sendAutopay = autopayEnabled && autopayUpiId.includes("@") && autopayUpiId.length >= 5;
+      try {
+        const data = await apiFetch("/api/auth/student-register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: document.getElementById("regName").value,
+            phone: document.getElementById("regPhone").value,
+            email: document.getElementById("regEmail").value,
+            institution_type: document.getElementById("regInst").value,
+            location: document.getElementById("regLocation").value,
+            skills: document.getElementById("regSkills").value,
+            password,
+            terms_accepted: true,
+            autopay_enabled: sendAutopay,
+            autopay_upi_id: sendAutopay ? autopayUpiId : "",
+            autopay_upi_app: autopayUpiApp,
+            free_pass_code: freePassCode,
+            preferred_lang: window.psI18n.getCurrentLang(),
+          }),
+        });
+        token = data.access_token;
+        localStorage.setItem(TOKEN_KEY, token);
+        currentUser = data.user;
+        document.getElementById("regPassword").value = "";
+        document.getElementById("regConfirmPassword").value = "";
+        if (document.getElementById("regFreeCode")) {
+          document.getElementById("regFreeCode").value = "";
+        }
+        showDashboard();
+        if (data.free_registration_applied) {
+          window.psToast(
+            data.free_registration_message ||
+              "Free 365-day annual student pass activated (₹0 paid)!",
+            "success"
+          );
+        } else {
+          window.psToast(
+            "Student account created! Complete your ₹100/year annual registration payment below.",
+            "success"
+          );
+          // Automatically launch ₹100/year registration fee checkout modal right after signup
+          openPaymentModal("student_annual_100");
+        }
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Student Login (Mobile/Email + Password)
+    document.getElementById("studentLoginBtn").addEventListener("click", async () => {
+      const identifier = (document.getElementById("loginIdentifier").value || "").trim();
+      const password = document.getElementById("loginPassword").value;
+      if (!identifier || !password) {
+        window.psToast("Enter your registered mobile number/email and password.", "warning");
+        return;
+      }
+      try {
+        const data = await apiFetch("/api/auth/student-login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            identifier,
+            password,
+            preferred_lang: window.psI18n.getCurrentLang(),
+          }),
+        });
+        token = data.access_token;
+        localStorage.setItem(TOKEN_KEY, token);
+        currentUser = data.user;
+        document.getElementById("loginPassword").value = "";
+        window.psToast("Welcome back!", "success");
+        showDashboard();
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Strict Google Sign-In (Existing Student Accounts Only)
+    document.getElementById("googleStudentBtn").addEventListener("click", async () => {
+      const email = (document.getElementById("googleEmailInput").value || "").trim();
+      if (!email) {
+        window.psToast("Enter your registered student Google email first.", "warning");
+        return;
+      }
+      try {
+        const data = await apiFetch("/api/auth/google-signin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            role: "student",
+            email,
+            preferred_lang: window.psI18n.getCurrentLang(),
+          }),
+        });
+        token = data.access_token;
+        localStorage.setItem(TOKEN_KEY, token);
+        currentUser = data.user;
+        window.psToast("Signed in via Google (Role verified: Student).", "success");
+        showDashboard();
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Google GSI Button if GOOGLE_CLIENT_ID configured
+    try {
+      const gCfg = await apiFetch("/api/auth/google-config");
+      if (gCfg.google_client_id && window.google?.accounts?.id) {
+        window.google.accounts.id.initialize({
+          client_id: gCfg.google_client_id,
+          callback: async (resp) => {
+            try {
+              const data = await apiFetch("/api/auth/google-signin", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  role: "student",
+                  id_token: resp.credential,
+                  preferred_lang: window.psI18n.getCurrentLang(),
+                }),
+              });
+              token = data.access_token;
+              localStorage.setItem(TOKEN_KEY, token);
+              currentUser = data.user;
+              window.psToast("Google Sign-In verified!", "success");
+              showDashboard();
+            } catch (err) {
+              window.psToast(err.message, "error");
+            }
+          },
+        });
+        window.google.accounts.id.renderButton(document.getElementById("g_id_onload_slot"), {
+          theme: "outline",
+          size: "large",
+          width: 320,
+        });
+      }
+    } catch {}
+
+    // Logout & Mobile Drawer
+    document.getElementById("logoutBtn").addEventListener("click", () => {
+      localStorage.removeItem(TOKEN_KEY);
+      token = "";
+      currentUser = null;
+      showAuth();
+      window.psToast("Logged out.", "info");
+    });
+
+    document.getElementById("mobileMenuBtn").addEventListener("click", () => {
+      document.getElementById("workspaceSidebar").classList.toggle("open");
+      document.getElementById("drawerOverlay").classList.toggle("open");
+    });
+    document.getElementById("drawerOverlay").addEventListener("click", closeMobileDrawer);
+
+    document.querySelectorAll(".sidebar-btn[data-view], .mobile-nav-btn[data-view]").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.view));
+    });
+
+    window.addEventListener("resize", () => {
+      if (latestTrendPoints.length && !document.getElementById("viewProgress")?.classList.contains("hidden")) {
+        renderCompletionTrendChart(latestTrendPoints);
+      }
+    });
+
+    // Filters & AI Match
+    document.getElementById("applyFilterBtn").addEventListener("click", () => loadShifts("offline"));
+    document.getElementById("runAiMatchBtn").addEventListener("click", async () => {
+      const box = document.getElementById("aiMatchOutput");
+      box.classList.remove("hidden");
+      box.textContent = "Analyzing open shifts against your profile...";
+      try {
+        const res = await apiFetch("/api/ai/match-shifts", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ language: window.psI18n.getCurrentLang() }),
+        });
+        const recs = (res.recommendations || [])
+          .map((r) => `• Shift #${r.shift_id}: ${r.match_reason} (${r.tip})`)
+          .join("\n");
+        box.textContent = `${res.summary}${recs ? "\n" + recs : ""}`;
+        box.style.whiteSpace = "pre-line";
+      } catch (err) {
+        box.textContent = err.message;
+      }
+    });
+
+    // Work Progress Report Slider & Submission
+    const slider = document.getElementById("repProgressSlider");
+    slider.addEventListener("input", () => {
+      document.getElementById("repProgressValue").textContent = `${slider.value}%`;
+    });
+
+    document.getElementById("submitProgressReportBtn").addEventListener("click", async () => {
+      const shiftId = document.getElementById("repShiftSelect").value;
+      const rawChecklist = (document.getElementById("repChecklistInput").value || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((label) => ({ label, done: true }));
+
+      try {
+        const resp = await apiFetch("/api/reports/create", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            shift_id: Number(shiftId),
+            milestone_title: document.getElementById("repMilestoneTitle").value,
+            progress_percent: Number(slider.value),
+            hours_logged: Number(document.getElementById("repHoursLogged").value),
+            work_summary: document.getElementById("repWorkSummary").value,
+            deliverables_url: document.getElementById("repDeliverablesUrl").value,
+            checklist_items: rawChecklist,
+          }),
+        });
+        window.psToast(resp.message, "success");
+        document.getElementById("repMilestoneTitle").value = "";
+        document.getElementById("repWorkSummary").value = "";
+        document.getElementById("repDeliverablesUrl").value = "";
+        document.getElementById("repChecklistInput").value = "";
+        loadStudentReports();
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    document.getElementById("downloadStudentFullAuditBtn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const labelSpan = btn.querySelector("span");
+      const origText = labelSpan ? labelSpan.textContent : "Download Full Audit";
+      btn.disabled = true;
+      if (labelSpan) labelSpan.textContent = "Generating Audit...";
+      try {
+        const res = await fetch("/api/reports/export/full-audit", { headers: authHeaders() });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || "Unable to generate full audit CSV.");
+        }
+        const blob = await res.blob();
+        const disposition = res.headers.get("Content-Disposition") || "";
+        const nameMatch = disposition.match(/filename="([^"]+)"/);
+        const fileName =
+          nameMatch?.[1] ||
+          `pocketshift_full_audit_student_${new Date().toISOString().split("T")[0]}.csv`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        window.psToast(`Full audit downloaded (${fileName})`, "success");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        if (labelSpan) labelSpan.textContent = origText;
+      }
+    });
+
+    // Payment Modal Events
+    document.getElementById("openSubscriptionModalBtn").addEventListener("click", () => {
+      openPaymentModal("student_annual_100");
+    });
+    document.getElementById("openTopupModalBtn").addEventListener("click", () => {
+      openPaymentModal("wallet_topup");
+    });
+    document.getElementById("closePaymentModalBtn").addEventListener("click", () => {
+      document.getElementById("paymentModal").classList.add("hidden");
+    });
+    document.getElementById("createTopupOrderBtn").addEventListener("click", () => {
+      const amt = Number(document.getElementById("topupAmountInput").value);
+      createCheckoutOrder("wallet_topup", amt);
+    });
+    document.getElementById("verifyUtrPaymentBtn").addEventListener("click", async () => {
+      if (!activeOrder) return;
+      try {
+        const resp = await apiFetch("/api/payments/gateway/verify", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            order_id: activeOrder.order_id,
+            utr_number: document.getElementById("checkoutUtrInput").value,
+            upi_app: document.getElementById("checkoutUpiApp").value,
+            sender_upi_id: document.getElementById("checkoutSenderUpi").value,
+            enable_autopay: Boolean(document.getElementById("gwEnableAutopayCheck")?.checked),
+          }),
+        });
+        currentUser = resp.user;
+        renderUserChrome();
+        loadWallet();
+        document.getElementById("paymentModal").classList.add("hidden");
+        window.psToast(resp.message, "success");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Wallet Auto-Pay Management Controls
+    document.getElementById("saveStudentAutopayBtn")?.addEventListener("click", async () => {
+      const autopay_upi_id = (document.getElementById("walletAutopayUpi")?.value || "").trim();
+      const upi_app = document.getElementById("walletAutopayApp")?.value || "GPay";
+      try {
+        const resp = await apiFetch("/api/payments/autopay/setup", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ autopay_upi_id, upi_app }),
+        });
+        currentUser = resp.user;
+        renderStudentAutopayCard();
+        window.psToast(resp.message, "success");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    document.getElementById("toggleStudentAutopayBtn")?.addEventListener("click", async () => {
+      try {
+        const resp = await apiFetch("/api/payments/autopay/toggle", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ enabled: !currentUser?.autopay_enabled }),
+        });
+        currentUser = resp.user;
+        renderStudentAutopayCard();
+        window.psToast(resp.message, "info");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Download Student Receive QR
+    document.getElementById("downloadReceiveQrBtn").addEventListener("click", () => {
+      const img = document.getElementById("studentReceiveQrImg");
+      if (!img?.dataset.downloadHref) return;
+      const a = document.createElement("a");
+      a.href = img.dataset.downloadHref;
+      a.download = `pocketshift_upi_qr_${currentUser?.phone || "student"}.png`;
+      a.click();
+    });
+
+    // Pocket Goal & Send UPI
+    document.getElementById("saveGoalBtn").addEventListener("click", async () => {
+      try {
+        const resp = await apiFetch("/api/payments/wallet/set-goal", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ pocket_goal: Number(document.getElementById("goalInput").value) }),
+        });
+        currentUser = resp.user;
+        loadWallet();
+        window.psToast(resp.message, "success");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    document.getElementById("sendUpiPayBtn").addEventListener("click", async () => {
+      try {
+        const resp = await apiFetch("/api/payments/wallet/send-upi", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            recipient_upi_id: document.getElementById("payRecipientUpi").value,
+            amount: Number(document.getElementById("payAmount").value),
+            note: document.getElementById("payNote").value,
+          }),
+        });
+        currentUser = resp.user;
+        document.getElementById("payAmount").value = "";
+        document.getElementById("payNote").value = "";
+        loadWallet();
+        window.psToast(resp.message, "success");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // QR Scanner Modal Events
+    const openScanner = () => {
+      document.getElementById("qrScannerModal").classList.remove("hidden");
+      startQrCamera();
+    };
+    document.getElementById("openQrScannerBtn").addEventListener("click", openScanner);
+    document.getElementById("quickOpenQrBtn").addEventListener("click", openScanner);
+    document.getElementById("retryCameraBtn").addEventListener("click", startQrCamera);
+    document.getElementById("closeQrScannerBtn").addEventListener("click", () => {
+      stopQrCamera();
+      document.getElementById("qrScannerModal").classList.add("hidden");
+    });
+    document.getElementById("qrFileUpload").addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) decodeQrFromFile(file);
+      e.target.value = "";
+    });
+
+    // Interactive KYC Tap-to-Open Flowchart Events
+    document.getElementById("kycFlowOpenBtn")?.addEventListener("click", () => {
+      kycFlowOpen = !kycFlowOpen;
+      const opts = document.getElementById("kycFlowOptions");
+      const btn = document.getElementById("kycFlowOpenBtn");
+      const chev = document.getElementById("kycFlowChevron");
+      if (kycFlowOpen) {
+        opts?.classList.remove("hidden");
+        btn?.setAttribute("aria-expanded", "true");
+        if (chev) chev.textContent = "Opened ▴";
+      } else {
+        opts?.classList.add("hidden");
+        document.getElementById("kycFlowInputDrawer")?.classList.add("hidden");
+        btn?.setAttribute("aria-expanded", "false");
+        if (chev) chev.textContent = "Open ▾";
+      }
+      updateKycFlowSteps();
+    });
+
+    document.querySelectorAll("#kycFlowOptions .kyc-doc-tile").forEach((tile) => {
+      tile.addEventListener("click", () => {
+        selectKycDocument(tile.dataset.docType);
+      });
+    });
+
+    document.getElementById("kycChangeDocBtn")?.addEventListener("click", () => {
+      selectedKycDocType = "";
+      document.getElementById("kycFlowInputDrawer")?.classList.add("hidden");
+      document.querySelectorAll("#kycFlowOptions .kyc-doc-tile").forEach((t) => t.classList.remove("selected"));
+      document.getElementById("kycFlowOptions")?.classList.remove("hidden");
+      updateKycFlowSteps();
+    });
+
+    // KYC Photo Proof File Upload & Client-Side Compression
+    document.getElementById("kycPhotoProofInput")?.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) {
+        kycPhotoProofDataUrl = "";
+        document.getElementById("kycPhotoPreviewWrap")?.classList.add("hidden");
+        return;
+      }
+      try {
+        const compressed = await window.psCompressImageToDataUrl(file, 1000, 0.78);
+        kycPhotoProofDataUrl = compressed;
+        const img = document.getElementById("kycPhotoPreviewImg");
+        if (img) img.src = compressed;
+        document.getElementById("kycPhotoPreviewWrap")?.classList.remove("hidden");
+        const nameEl = document.getElementById("kycPhotoProofName");
+        if (nameEl) nameEl.textContent = `Selected photo: ${file.name}`;
+      } catch (err) {
+        kycPhotoProofDataUrl = "";
+        document.getElementById("kycPhotoPreviewWrap")?.classList.add("hidden");
+        window.psToast(err.message || "Could not process photo proof image.", "error");
+      }
+    });
+
+    document.getElementById("submitKycBtn").addEventListener("click", async () => {
+      if (!selectedKycDocType) {
+        window.psToast("Please tap the flowchart and choose Aadhaar, PAN, or Driving Licence first.", "warning");
+        return;
+      }
+      const docNumber = (document.getElementById("kycOriginalNumberInput")?.value || "").trim();
+      if (!docNumber) {
+        window.psToast("Please enter the original number of your selected government ID.", "warning");
+        return;
+      }
+      if (!kycPhotoProofDataUrl) {
+        window.psToast("Please upload a clear photo proof of your selected ID document.", "warning");
+        return;
+      }
+      try {
+        const resp = await apiFetch("/api/auth/kyc-update", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            doc_type: selectedKycDocType,
+            doc_number: docNumber,
+            photo_proof_data_url: kycPhotoProofDataUrl,
+          }),
+        });
+        document.getElementById("kycOriginalNumberInput").value = "";
+        const fileIn = document.getElementById("kycPhotoProofInput");
+        if (fileIn) fileIn.value = "";
+        kycPhotoProofDataUrl = "";
+        document.getElementById("kycPhotoPreviewWrap")?.classList.add("hidden");
+        window.psToast(resp.message, "success");
+        loadKycStatus();
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    document.getElementById("confirmKycBtn").addEventListener("click", async () => {
+      try {
+        const resp = await apiFetch("/api/auth/kyc-check-status", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            confirmation_code: document.getElementById("kycConfirmCodeInput").value,
+          }),
+        });
+        window.psToast(resp.message, "success");
+        document.getElementById("kycConfirmCodeInput").value = "";
+        loadKycStatus();
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    await restoreSession();
+  }
+
+  init();
+})();

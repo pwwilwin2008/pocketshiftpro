@@ -1,0 +1,250 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        (
+          request.auth.token.email == 'wilwin2008pw@gmail.com' &&
+          request.auth.token.email_verified == true
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidUserSummary(data) {
+      return data.keys().hasOnly([
+        'userId',
+        'role',
+        'name',
+        'businessName',
+        'location',
+        'kycStatus',
+        'kycDocType',
+        'kycVerified',
+        'subscriptionPlan',
+        'subscriptionStatus',
+        'termsAcceptedAt',
+        'autopayEnabled',
+        'walletBalance',
+        'upiOutgoingVolume',
+        'accountSuspended',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.userId) &&
+      (data.role == 'student' || data.role == 'shopkeeper') &&
+      isValidNonEmptyString(data.name, 120) &&
+      isValidOptionalString(data.businessName, 140) &&
+      isValidOptionalString(data.location, 120) &&
+      (data.kycStatus in ['not_submitted', 'pending', 'verified', 'rejected']) &&
+      isValidOptionalString(data.kycDocType, 40) &&
+      data.kycVerified is bool &&
+      isValidOptionalString(data.subscriptionPlan, 40) &&
+      isValidOptionalString(data.subscriptionStatus, 40) &&
+      isValidOptionalString(data.termsAcceptedAt, 64) &&
+      data.autopayEnabled is bool &&
+      data.walletBalance is number && data.walletBalance >= 0 &&
+      data.upiOutgoingVolume is number && data.upiOutgoingVolume >= 0 &&
+      data.accountSuspended is bool &&
+      isValidNonEmptyString(data.createdAt, 64) &&
+      isValidNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasOnly([
+        'phone',
+        'email',
+        'upiId',
+        'kycDocType',
+        'kycMaskedNumber',
+        'kycProviderRef',
+        'updatedAt'
+      ]) &&
+      isValidNonEmptyString(data.phone, 32) &&
+      isValidOptionalString(data.email, 160) &&
+      isValidOptionalString(data.upiId, 120) &&
+      isValidOptionalString(data.kycDocType, 40) &&
+      isValidOptionalString(data.kycMaskedNumber, 64) &&
+      isValidOptionalString(data.kycProviderRef, 80) &&
+      isValidNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidKycSubmission(data) {
+      return data.keys().hasOnly([
+        'submissionId',
+        'userId',
+        'userName',
+        'role',
+        'docType',
+        'maskedNumber',
+        'hasPhotoProof',
+        'providerRef',
+        'status',
+        'reviewedBy',
+        'reviewNote',
+        'submittedAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.submissionId) &&
+      isValidId(data.userId) &&
+      isValidNonEmptyString(data.userName, 120) &&
+      (data.role == 'student' || data.role == 'shopkeeper') &&
+      (data.docType in ['aadhaar', 'pan', 'driving_license']) &&
+      isValidNonEmptyString(data.maskedNumber, 64) &&
+      data.hasPhotoProof is bool &&
+      isValidOptionalString(data.providerRef, 80) &&
+      (data.status in ['pending', 'verified', 'rejected']) &&
+      isValidOptionalString(data.reviewedBy, 120) &&
+      isValidOptionalString(data.reviewNote, 300) &&
+      isValidNonEmptyString(data.submittedAt, 64) &&
+      isValidNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidShift(data) {
+      return data.keys().hasOnly([
+        'shiftId',
+        'merchantId',
+        'merchantName',
+        'title',
+        'jobMode',
+        'location',
+        'payAmount',
+        'status',
+        'assignedStudentId',
+        'assignedStudentName',
+        'createdAt'
+      ]) &&
+      isValidId(data.shiftId) &&
+      isValidId(data.merchantId) &&
+      isValidNonEmptyString(data.merchantName, 140) &&
+      isValidNonEmptyString(data.title, 160) &&
+      (data.jobMode == 'offline' || data.jobMode == 'online') &&
+      isValidOptionalString(data.location, 120) &&
+      data.payAmount is number && data.payAmount >= 0 &&
+      (data.status in ['open', 'assigned', 'in_progress', 'completed', 'expired']) &&
+      isValidOptionalString(data.assignedStudentId, 64) &&
+      isValidOptionalString(data.assignedStudentName, 120) &&
+      isValidNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidWorkReport(data) {
+      return data.keys().hasOnly([
+        'reportId',
+        'shiftId',
+        'studentId',
+        'merchantId',
+        'milestoneTitle',
+        'progressPercent',
+        'hoursLogged',
+        'status',
+        'createdAt'
+      ]) &&
+      isValidId(data.reportId) &&
+      isValidId(data.shiftId) &&
+      isValidId(data.studentId) &&
+      isValidId(data.merchantId) &&
+      isValidNonEmptyString(data.milestoneTitle, 160) &&
+      data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+      data.hoursLogged is number && data.hoursLogged >= 0 && data.hoursLogged <= 200 &&
+      (data.status in ['in_progress', 'milestone_submitted', 'approved', 'revision_requested']) &&
+      isValidNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidLedgerEntry(data) {
+      return data.keys().hasOnly([
+        'txId',
+        'txRef',
+        'userId',
+        'userName',
+        'role',
+        'txType',
+        'title',
+        'amount',
+        'upiHandle',
+        'utrNumber',
+        'status',
+        'createdAt'
+      ]) &&
+      isValidId(data.txId) &&
+      isValidNonEmptyString(data.txRef, 64) &&
+      isValidId(data.userId) &&
+      isValidNonEmptyString(data.userName, 120) &&
+      (data.role == 'student' || data.role == 'shopkeeper') &&
+      (data.txType == 'credit' || data.txType == 'debit') &&
+      isValidNonEmptyString(data.title, 200) &&
+      data.amount is number && data.amount >= 0 &&
+      isValidOptionalString(data.upiHandle, 120) &&
+      isValidOptionalString(data.utrNumber, 64) &&
+      isValidNonEmptyString(data.status, 32) &&
+      isValidNonEmptyString(data.createdAt, 64);
+    }
+
+    match /users/{userId} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(userId) && isValidUserSummary(request.resource.data) && request.resource.data.userId == userId;
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow read: if isAdmin();
+        allow create, update: if isAdmin() && isValidId(docId) && isValidUserPrivate(request.resource.data);
+        allow delete: if false;
+      }
+    }
+
+    match /kyc_submissions/{submissionId} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(submissionId) && isValidKycSubmission(request.resource.data) && request.resource.data.submissionId == submissionId;
+      allow delete: if false;
+    }
+
+    match /shifts/{shiftId} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(shiftId) && isValidShift(request.resource.data) && request.resource.data.shiftId == shiftId;
+      allow delete: if false;
+    }
+
+    match /work_reports/{reportId} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(reportId) && isValidWorkReport(request.resource.data) && request.resource.data.reportId == reportId;
+      allow delete: if false;
+    }
+
+    match /financial_ledger/{txId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(txId) && isValidLedgerEntry(request.resource.data) && request.resource.data.txId == txId;
+      allow update, delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
+      allow write: if false;
+    }
+
+    match /test/{docId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

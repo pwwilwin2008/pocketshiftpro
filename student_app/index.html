@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <link rel="manifest" href="manifest.json" />
+  <title>PocketShift — Student Portal &amp; Pocket UPI Wallet</title>
+  <link rel="stylesheet" href="/shared/theme.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="https://checkout.razorpay.com/v1/checkout.js" async defer></script>
+  <script src="/vendor/jsQR.js"></script>
+  <script src="/vendor/d3.min.js"></script>
+</head>
+<body class="portal-bright">
+  <canvas id="aiNeuralCanvas" aria-hidden="true"></canvas>
+
+  <div class="page-layer">
+    <div id="drawerOverlay" class="drawer-overlay"></div>
+
+    <header class="site-header">
+      <div style="display:flex; align-items:center; gap:12px;">
+        <button id="mobileMenuBtn" class="mobile-menu-btn hidden" type="button" aria-label="Toggle Menu">☰</button>
+        <a href="/" class="brand-link" data-no-i18n="true">
+          <span class="brand-mark">PS</span>
+          <span>Pocket<span class="brand-accent">Shift</span></span>
+        </a>
+        <span class="status-label brand">Student</span>
+      </div>
+
+      <div class="header-actions">
+        <span id="i18nStatusIndicator" style="font-size:0.78rem; color:var(--brand-primary); font-weight:600;"></span>
+        <select id="headerLangSelect" class="lang-select" aria-label="Select Language"></select>
+        <span id="headerVerifiedBadge" class="hidden"></span>
+        <button id="logoutBtn" class="btn btn-ghost btn-sm hidden" type="button">Logout</button>
+      </div>
+    </header>
+
+    <!-- AUTH SCREEN -->
+    <div id="authSection" class="auth-wrapper">
+      <div class="panel-dark" style="display:flex; flex-direction:column; justify-content:space-between; gap:20px;">
+        <div>
+          <span class="eyebrow eyebrow-amber">Student Annual Pass · ₹100 / Year</span>
+          <h1 style="font-size:2rem; line-height:1.12; margin:10px 0 12px;">
+            Earn Verified Pocket Money &amp; Track Work Progress.
+          </h1>
+          <p style="font-size:0.93rem;">
+            Activate your ₹100/year annual membership (365 days) to apply to verified offline shifts and remote online tasks, visualize 30-day D3 Work Progress Reports, and use Pocket UPI Wallet.
+          </p>
+        </div>
+
+        <img
+          src="/assets/images/hero_real_campus_storefront_1795861425636.jpg"
+          alt="Students working at a verified local business with PocketShift"
+          referrerpolicy="no-referrer"
+          style="width:100%; border-radius:14px; aspect-ratio:16/10; object-fit:cover; border:1px solid rgba(255,255,255,0.16);"
+        />
+
+        <div style="display:flex; flex-direction:column; gap:8px; font-size:0.84rem; color:var(--text-secondary);">
+          <div>✓ <strong>₹100 / year</strong> renewable 365-day pass with UPI Auto-Pay or Razorpay</div>
+          <div>✓ Built-in Pocket UPI Wallet with universal camera &amp; gallery QR scanner</div>
+          <div>✓ Tap-to-open KYC Flowchart with Photo Proof + Real Call &amp; WhatsApp</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="tab-bar" role="tablist">
+          <button id="tabRegisterBtn" class="tab-btn active" type="button" role="tab">New Student Registration</button>
+          <button id="tabLoginBtn" class="tab-btn" type="button" role="tab">Returning Student Login</button>
+        </div>
+
+        <div id="registerFormBox">
+          <div class="grid-2">
+            <div class="form-group">
+              <label for="regName">Full Name *</label>
+              <input id="regName" type="text" placeholder="Enter your full name" autocomplete="name" />
+            </div>
+            <div class="form-group">
+              <label for="regPhone">Mobile Number *</label>
+              <input id="regPhone" type="tel" placeholder="10-digit mobile number" autocomplete="tel" />
+            </div>
+            <div class="form-group">
+              <label for="regEmail">Email (for Google Sign-In)</label>
+              <input id="regEmail" type="email" placeholder="student@gmail.com" autocomplete="email" />
+            </div>
+            <div class="form-group">
+              <label for="regInst">College / Institution *</label>
+              <input id="regInst" type="text" placeholder="e.g., St. Thomas College" />
+            </div>
+            <div class="form-group">
+              <label for="regLocation">Town / City *</label>
+              <input id="regLocation" type="text" placeholder="e.g., Thrissur, Kochi" />
+            </div>
+            <div class="form-group">
+              <label for="regSkills">Key Skills *</label>
+              <input id="regSkills" type="text" placeholder="Billing, Canva, Delivery, Coding" />
+            </div>
+            <div class="form-group">
+              <label for="regPassword">Create Password *</label>
+              <div class="password-wrap">
+                <input id="regPassword" type="password" placeholder="Min 8 chars, letters &amp; numbers" autocomplete="new-password" />
+                <button type="button" class="password-toggle-btn" data-target="regPassword">Show</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="regConfirmPassword">Confirm Password *</label>
+              <div class="password-wrap">
+                <input id="regConfirmPassword" type="password" placeholder="Re-enter password" autocomplete="new-password" />
+                <button type="button" class="password-toggle-btn" data-target="regConfirmPassword">Show</button>
+              </div>
+            </div>
+          </div>
+          <p style="font-size:0.76rem; color:var(--text-muted); margin-bottom:12px;">
+            Password must be at least 8 characters and include both letters and numbers. Stored with salted encryption.
+          </p>
+
+          <!-- Registration Auto-Pay Setup (₹100 / Year) -->
+          <div class="autopay-card" style="margin-bottom:12px;">
+            <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.84rem; font-weight:700; color:var(--text-primary);">
+              <input id="regAutopayCheck" type="checkbox" checked style="width:17px; height:17px; margin-top:2px; accent-color:var(--brand-primary);" />
+              <span>Enable Auto-Pay for ₹100/Year Registration &amp; Annual Renewal (Recommended)</span>
+            </label>
+            <p style="font-size:0.77rem; color:var(--text-secondary); margin:4px 0 0 27px;">
+              Link your UPI ID once so your ₹100/year (365-day) student pass activates seamlessly and renews automatically without interruption. You can pause anytime.
+            </p>
+            <div id="regAutopayFields" class="grid-2" style="margin-top:10px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="regAutopayUpi">Auto-Pay UPI ID *</label>
+                <input id="regAutopayUpi" type="text" placeholder="yourname@okaxis" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="regAutopayApp">Preferred UPI App</label>
+                <select id="regAutopayApp" class="input">
+                  <option value="GPay">Google Pay (GPay)</option>
+                  <option value="PhonePe">PhonePe</option>
+                  <option value="Paytm">Paytm UPI</option>
+                  <option value="BHIM">BHIM / Bank UPI</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Professional Terms & Conditions Box -->
+          <div class="tc-box" style="margin-bottom:14px;">
+            <input id="regTermsCheck" type="checkbox" />
+            <label for="regTermsCheck" style="cursor:pointer;">
+              I have read and agree to the PocketShift
+              <button id="openStudentTermsBtn" type="button" class="tc-link-btn">Terms &amp; Conditions</button>,
+              including the ₹100/year annual student membership terms, mandatory government ID + photo proof KYC verification, and workplace conduct policy.
+            </label>
+          </div>
+
+          <button id="studentRegisterBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
+            Create Student Account &amp; Proceed to ₹100/yr Payment
+          </button>
+        </div>
+
+        <div id="loginFormBox" class="hidden">
+          <div class="form-group">
+            <label for="loginIdentifier">Registered Mobile Number or Email *</label>
+            <input id="loginIdentifier" type="text" placeholder="10-digit mobile number or email" autocomplete="username" />
+          </div>
+          <div class="form-group">
+            <label for="loginPassword">Password *</label>
+            <div class="password-wrap">
+              <input id="loginPassword" type="password" placeholder="Enter your account password" autocomplete="current-password" />
+              <button type="button" class="password-toggle-btn" data-target="loginPassword">Show</button>
+            </div>
+          </div>
+          <button id="studentLoginBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
+            Sign In to Student Dashboard
+          </button>
+        </div>
+
+        <div style="margin-top:20px; padding-top:18px; border-top:1px solid var(--border-subtle);">
+          <div style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); margin-bottom:8px;">
+            Google Sign-In (Existing Student Accounts Only)
+          </div>
+          <div id="g_id_onload_slot" style="display:flex; justify-content:center; margin-bottom:8px;"></div>
+          <div style="display:flex; gap:8px;">
+            <input id="googleEmailInput" type="email" placeholder="Enter your registered student Google email" aria-label="Registered student Google email" />
+            <button id="googleStudentBtn" type="button" class="btn btn-google">Google Sign-In</button>
+          </div>
+          <p style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;">
+            Verifies Student role strictly. Never auto-creates accounts.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- DASHBOARD WORKSPACE -->
+    <div id="dashboardSection" class="workspace-shell hidden">
+      <aside id="workspaceSidebar" class="workspace-sidebar">
+        <div class="sidebar-section-label">Workspace</div>
+        <button type="button" class="sidebar-btn active" data-view="viewOffline">
+          <span>Offline Vacancies</span>
+          <span class="mono" id="badgeOfflineCount" style="font-size:0.75rem;">0</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewOnline">
+          <span>Online Vacancies</span>
+          <span class="mono" id="badgeOnlineCount" style="font-size:0.75rem;">0</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewProgress">
+          <span>Work Progress Reports</span>
+          <span class="mono" id="badgeReportsCount" style="font-size:0.75rem;">0</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewWallet">
+          <span>Pocket UPI Wallet</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewApps">
+          <span>My Applications</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewKyc">
+          <span>KYC Verification</span>
+          <span id="sidebarKycState" class="mono" style="font-size:0.72rem;"></span>
+        </button>
+
+        <div class="sidebar-section-label" style="margin-top:12px;">Switch Portal</div>
+        <a href="/ai/" class="sidebar-btn"><span>PocketShift AI (ChatGPT)</span></a>
+        <a href="/" class="sidebar-btn"><span>Home Page</span></a>
+        <a href="/shopkeeper/" class="sidebar-btn"><span>Merchant Console</span></a>
+      </aside>
+
+      <main class="workspace-main">
+        <!-- Student Profile & KPI Summary Strip -->
+        <div class="panel" style="margin-bottom:20px;">
+          <div class="item-header" style="margin-bottom:16px;">
+            <div>
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <h2 id="studentWelcomeName" style="font-size:1.45rem;">Student Workspace</h2>
+                <span id="profileVerifiedBadge"></span>
+              </div>
+              <p id="studentMetaLine" style="font-size:0.86rem; color:var(--text-secondary); margin-top:4px;"></p>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button id="openSubscriptionModalBtn" type="button" class="btn btn-primary btn-sm">
+                Activate / Renew ₹100/yr
+              </button>
+              <button id="quickOpenQrBtn" type="button" class="btn btn-outline btn-sm">
+                Scan QR &amp; Pay
+              </button>
+            </div>
+          </div>
+
+          <div class="grid-4">
+            <div class="kpi-card">
+              <span class="kpi-label">Pocket UPI Balance</span>
+              <span id="kpiBalance" class="kpi-value mono">₹0</span>
+              <span id="kpiUpiHandle" class="kpi-sub mono" data-no-i18n="true"></span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Annual Membership</span>
+              <span id="kpiSubStatus" class="kpi-value" style="font-size:1.2rem;">Inactive</span>
+              <span id="kpiSubSub" class="kpi-sub">₹100 / 365-day year</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">KYC Identity Status</span>
+              <span id="kpiKycStatus" class="kpi-value" style="font-size:1.2rem;">Not Submitted</span>
+              <span id="kpiKycSub" class="kpi-sub">Aadhaar / PAN / DL</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Approved Milestones</span>
+              <span id="kpiApprovedReports" class="kpi-value mono">0</span>
+              <span id="kpiApprovedSub" class="kpi-sub">Verified work progress</span>
+            </div>
+          </div>
+
+          <!-- Actionable Gating Banner -->
+          <div id="gatingBanner" class="notice notice-amber hidden" style="margin-top:16px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+            <span id="gatingBannerText"></span>
+            <button id="gatingBannerAction" type="button" class="btn btn-indigo btn-sm">Resolve Now</button>
+          </div>
+        </div>
+
+        <!-- VIEW 1: OFFLINE VACANCIES -->
+        <section id="viewOffline" class="student-view">
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:14px;">
+              <div>
+                <span class="eyebrow">Local On-Site Shifts</span>
+                <h3 style="font-size:1.2rem; margin-top:4px;">Browse Verified Offline Vacancies</h3>
+              </div>
+              <button id="runAiMatchBtn" type="button" class="btn btn-indigo btn-sm">Run AI Shift Matcher</button>
+            </div>
+
+            <div class="grid-3">
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="searchLocation">Filter by Town / Area</label>
+                <input id="searchLocation" type="text" placeholder="e.g., Kochi, Thrissur, Calicut" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="searchNeeded">Filter by Role or Skill</label>
+                <input id="searchNeeded" type="text" placeholder="e.g., Billing, Cafe, Delivery" />
+              </div>
+              <div class="form-group" style="margin-bottom:0; justify-content:flex-end;">
+                <button id="applyFilterBtn" type="button" class="btn btn-primary" style="width:100%;">Search Shifts</button>
+              </div>
+            </div>
+
+            <div id="aiMatchOutput" class="notice notice-brand hidden" style="margin-top:14px;"></div>
+          </div>
+
+          <div id="offlineShiftsList" style="display:flex; flex-direction:column; gap:14px;"></div>
+        </section>
+
+        <!-- VIEW 2: ONLINE VACANCIES -->
+        <section id="viewOnline" class="student-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <span class="eyebrow">Remote &amp; Flexible Tasks</span>
+            <h3 style="font-size:1.2rem; margin-top:4px;">Browse Verified Online Vacancies</h3>
+            <p style="font-size:0.86rem; color:var(--text-secondary); margin-top:4px;">
+              Work remotely from campus or home, log progress reports, and get paid into your Pocket UPI Wallet.
+            </p>
+          </div>
+          <div id="onlineShiftsList" style="display:flex; flex-direction:column; gap:14px;"></div>
+        </section>
+
+        <!-- VIEW 3: WORK PROGRESS REPORTS MODEL -->
+        <section id="viewProgress" class="student-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:16px;">
+              <div>
+                <span class="eyebrow eyebrow-emerald">Work Progress Report Model</span>
+                <h3 style="font-size:1.25rem; margin-top:4px;">Submit Milestones, Hours &amp; Deliverables</h3>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="downloadStudentFullAuditBtn" type="button" class="btn btn-indigo btn-sm">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span>Download Full Audit</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="grid-4" style="margin-bottom:20px;">
+              <div class="kpi-card">
+                <span class="kpi-label">Total Reports</span>
+                <span id="repStatTotal" class="kpi-value mono">0</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Hours Logged</span>
+                <span id="repStatHours" class="kpi-value mono">0.0h</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Avg Completion</span>
+                <span id="repStatAvgProg" class="kpi-value mono">0%</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Approved Milestones</span>
+                <span id="repStatApproved" class="kpi-value mono" style="color:var(--emerald);">0</span>
+              </div>
+            </div>
+
+            <!-- D3.js 30-Day Average Completion Trend Line Chart -->
+            <div class="d3-chart-card">
+              <div class="item-header" style="margin-bottom:12px;">
+                <div>
+                  <span class="eyebrow">D3.js 30-Day Analytics</span>
+                  <h4 style="font-size:1.06rem; margin-top:2px;">Average Completion % Trend (Last 30 Days)</h4>
+                </div>
+                <div class="d3-legend">
+                  <span class="d3-legend-item">
+                    <span class="d3-legend-swatch" style="background:#10B981;"></span>
+                    <span>Rolling Avg %</span>
+                  </span>
+                  <span class="d3-legend-item">
+                    <span class="d3-legend-swatch" style="background:#FBBF24; width:8px; height:8px; border-radius:50%;"></span>
+                    <span>Daily Report Submission</span>
+                  </span>
+                </div>
+              </div>
+              <div class="d3-chart-wrap" id="studentTrendChartWrap">
+                <div id="studentTrendChartContainer" aria-label="30-day average completion percentage trend chart"></div>
+                <div id="studentTrendTooltip" class="d3-tooltip"></div>
+              </div>
+            </div>
+
+            <div id="progressFormWrap" style="border-top:1px solid var(--border-subtle); padding-top:18px;">
+              <h4 style="font-size:1rem; margin-bottom:12px;">Submit New Work Progress Report</h4>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="repShiftSelect">Assigned Shift / Project *</label>
+                  <select id="repShiftSelect" class="input"></select>
+                </div>
+                <div class="form-group">
+                  <label for="repMilestoneTitle">Milestone Title *</label>
+                  <input id="repMilestoneTitle" type="text" placeholder="e.g., Day 1 Inventory Audit &amp; Billing Setup" />
+                </div>
+                <div class="form-group">
+                  <label for="repProgressSlider">Completion Progress: <strong id="repProgressValue" class="mono">75%</strong></label>
+                  <input id="repProgressSlider" type="range" min="0" max="100" step="5" value="75" style="accent-color:var(--brand-primary); margin-top:8px;" />
+                </div>
+                <div class="form-group">
+                  <label for="repHoursLogged">Hours Worked *</label>
+                  <input id="repHoursLogged" type="number" min="0.5" max="200" step="0.5" placeholder="e.g., 4.5" value="4" />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="repWorkSummary">Work Completed Summary *</label>
+                <textarea id="repWorkSummary" placeholder="Describe tasks completed, key outputs, and any blockers..."></textarea>
+              </div>
+
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="repDeliverablesUrl">Proof / Deliverable Link (Optional)</label>
+                  <input id="repDeliverablesUrl" type="url" placeholder="https://drive.google.com/..." />
+                </div>
+                <div class="form-group">
+                  <label for="repChecklistInput">Completed Tasks (comma-separated)</label>
+                  <input id="repChecklistInput" type="text" placeholder="Checked stock, Updated sheet, Shared receipt" />
+                </div>
+              </div>
+
+              <button id="submitProgressReportBtn" type="button" class="btn btn-primary">
+                Submit Work Progress Report
+              </button>
+            </div>
+          </div>
+
+          <div id="studentReportsList" style="display:flex; flex-direction:column; gap:14px;"></div>
+        </section>
+
+        <!-- VIEW 4: POCKET UPI WALLET & REAL QR SCANNER -->
+        <section id="viewWallet" class="student-view hidden">
+          <div class="grid-2" style="margin-bottom:18px;">
+            <!-- Receive Real UPI QR Card -->
+            <div class="panel">
+              <span class="eyebrow eyebrow-emerald">Receive Payments</span>
+              <h3 style="font-size:1.2rem; margin:4px 0 8px;">Your Scannable Pocket UPI QR</h3>
+              <p style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:14px;">
+                Share this standard NPCI UPI QR code with customers or peers, or download it to test the scanner.
+              </p>
+
+              <div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap;">
+                <div class="qr-display-box">
+                  <img id="studentReceiveQrImg" src="" alt="Your PocketShift Receive UPI QR Code" />
+                  <span id="studentReceiveUpiLabel" class="mono" style="font-size:0.78rem; color:var(--text-secondary);" data-no-i18n="true"></span>
+                </div>
+                <div style="flex:1; min-width:190px; display:flex; flex-direction:column; gap:10px;">
+                  <button id="downloadReceiveQrBtn" type="button" class="btn btn-outline btn-sm">Download QR PNG</button>
+                  <button id="openTopupModalBtn" type="button" class="btn btn-primary btn-sm">Add Funds via UPI QR / Razorpay</button>
+                  <div style="border-top:1px solid var(--border-subtle); padding-top:10px; margin-top:4px;">
+                    <label for="goalInput" style="font-size:0.78rem; font-weight:600; color:var(--text-secondary);">Monthly Savings Goal (₹)</label>
+                    <div style="display:flex; gap:8px; margin-top:6px;">
+                      <input id="goalInput" type="number" min="100" placeholder="3000" />
+                      <button id="saveGoalBtn" type="button" class="btn btn-ghost btn-sm">Save</button>
+                    </div>
+                    <div class="progress-track" style="margin-top:10px;">
+                      <div id="goalProgressFill" class="progress-fill" style="width:0%;"></div>
+                    </div>
+                    <span id="goalProgressLabel" style="font-size:0.76rem; color:var(--text-muted); margin-top:4px; display:block;"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Send UPI & Real QR Scanner Card -->
+            <div class="panel">
+              <div class="item-header" style="margin-bottom:12px;">
+                <div>
+                  <span class="eyebrow">Instant Outgoing Payment</span>
+                  <h3 style="font-size:1.2rem; margin-top:4px;">Scan QR or Pay UPI ID</h3>
+                </div>
+                <button id="openQrScannerBtn" type="button" class="btn btn-indigo btn-sm">Open QR Scanner</button>
+              </div>
+
+              <div class="form-group">
+                <label for="payRecipientUpi">Recipient UPI ID *</label>
+                <input id="payRecipientUpi" type="text" placeholder="Scan QR or enter merchant@okicici" />
+              </div>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="payAmount">Amount (₹) *</label>
+                  <input id="payAmount" type="number" min="1" placeholder="e.g., 150" />
+                </div>
+                <div class="form-group">
+                  <label for="payNote">Payment Note</label>
+                  <input id="payNote" type="text" placeholder="Books, Canteen, Bus Pass" />
+                </div>
+              </div>
+
+              <button id="sendUpiPayBtn" type="button" class="btn btn-emerald" style="width:100%;">
+                Pay from Pocket UPI Wallet
+              </button>
+              <p style="font-size:0.76rem; color:var(--text-muted); margin-top:8px;">
+                Outgoing UPI/QR transfers require completed KYC Verification.
+              </p>
+            </div>
+          </div>
+
+          <!-- Annual Membership & Auto-Pay Mandate Control -->
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:12px;">
+              <div>
+                <span class="eyebrow">Annual Membership · ₹100 / Year (365 Days)</span>
+                <h3 style="font-size:1.14rem; margin-top:2px;">Registration Auto-Pay Mandate</h3>
+              </div>
+              <span id="studentAutopayBadge" class="status-label">Not Configured</span>
+            </div>
+            <p id="studentAutopaySummary" style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:12px;">
+              Set up UPI Auto-Pay so your ₹100/year student annual membership renews automatically every 365 days.
+            </p>
+            <div class="grid-3" style="align-items:end;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="walletAutopayUpi">Auto-Pay UPI ID</label>
+                <input id="walletAutopayUpi" type="text" placeholder="yourname@okaxis" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="walletAutopayApp">UPI App</label>
+                <select id="walletAutopayApp" class="input">
+                  <option value="GPay">Google Pay (GPay)</option>
+                  <option value="PhonePe">PhonePe</option>
+                  <option value="Paytm">Paytm UPI</option>
+                  <option value="BHIM">BHIM / Bank UPI</option>
+                </select>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="saveStudentAutopayBtn" type="button" class="btn btn-primary btn-sm" style="flex:1;">Save Auto-Pay</button>
+                <button id="toggleStudentAutopayBtn" type="button" class="btn btn-outline btn-sm hidden">Pause</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Transaction Ledger -->
+          <div class="panel">
+            <h3 style="font-size:1.12rem; margin-bottom:14px;">Wallet &amp; Annual Subscription Ledger</h3>
+            <div id="walletTxList" style="display:flex; flex-direction:column; gap:10px;"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: MY APPLICATIONS -->
+        <section id="viewApps" class="student-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <span class="eyebrow">Shift Lifecycle</span>
+            <h3 style="font-size:1.2rem; margin-top:4px;">My Shift Applications &amp; Check-In Verification</h3>
+            <p style="font-size:0.86rem; color:var(--text-secondary); margin-top:4px;">
+              Once accepted by a shop owner, you can call or WhatsApp them directly. When you arrive on site, ask the shop owner for your 4-digit Arrival OTP and enter it below to start the shift.
+            </p>
+          </div>
+          <div id="myAppsList" style="display:flex; flex-direction:column; gap:14px;"></div>
+        </section>
+
+        <!-- VIEW 6: INTERACTIVE TAP-TO-OPEN KYC FLOWCHART -->
+        <section id="viewKyc" class="student-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:14px;">
+              <div>
+                <span class="eyebrow eyebrow-emerald">Mandatory Identity Compliance</span>
+                <div style="display:flex; align-items:center; gap:10px; margin-top:4px; flex-wrap:wrap;">
+                  <h3 style="font-size:1.25rem;">KYC Verification Flowchart</h3>
+                  <span id="kycHeaderVerifiedBadge"></span>
+                </div>
+              </div>
+              <span id="kycStatusPill" class="status-label">Not Submitted</span>
+            </div>
+
+            <div id="kycStatusBanner" class="notice" style="margin-bottom:18px;"></div>
+
+            <!-- Interactive Tap-to-Open KYC Flowchart -->
+            <div class="kyc-flowchart-shell">
+              <div class="kyc-flow-steps" aria-label="KYC Verification Steps">
+                <span id="kycStep1Pill" class="kyc-flow-step active">1. Tap to Open ID Options</span>
+                <span class="kyc-flow-arrow">→</span>
+                <span id="kycStep2Pill" class="kyc-flow-step">2. Choose 1 Document</span>
+                <span class="kyc-flow-arrow">→</span>
+                <span id="kycStep3Pill" class="kyc-flow-step">3. Original Number &amp; Photo Proof</span>
+                <span class="kyc-flow-arrow">→</span>
+                <span id="kycStep4Pill" class="kyc-flow-step">4. Admin Panel Approval</span>
+              </div>
+
+              <button id="kycFlowOpenBtn" type="button" class="kyc-flow-trigger" aria-expanded="false">
+                <div>
+                  <div style="font-weight:700; font-size:0.98rem; color:var(--text-primary);">
+                    Tap Here to Select Your Government ID Document
+                  </div>
+                  <div id="kycFlowTriggerSub" style="font-size:0.82rem; color:var(--text-secondary); margin-top:2px;">
+                    Choose one original ID (Aadhaar, PAN, or Driving Licence), enter its number, and upload photo proof
+                  </div>
+                </div>
+                <span id="kycFlowChevron" class="mono" style="font-size:0.95rem; font-weight:700; color:var(--brand-primary);">Open ▾</span>
+              </button>
+
+              <!-- Step 2: Document Type Flowchart Tiles (Hidden until tapped) -->
+              <div id="kycFlowOptions" class="kyc-flow-options hidden">
+                <button type="button" class="kyc-doc-tile" data-doc-type="aadhaar">
+                  <span class="eyebrow">Option A · UIDAI</span>
+                  <strong style="font-size:1rem; color:var(--text-primary);">Aadhaar Card</strong>
+                  <span style="font-size:0.78rem; color:var(--text-secondary);">12-digit original UIDAI number + Photo</span>
+                  <span id="tileAadhaarStatus" class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">Tap to select</span>
+                </button>
+                <button type="button" class="kyc-doc-tile" data-doc-type="pan">
+                  <span class="eyebrow">Option B · Income Tax</span>
+                  <strong style="font-size:1rem; color:var(--text-primary);">PAN Card</strong>
+                  <span style="font-size:0.78rem; color:var(--text-secondary);">10-character original PAN + Photo</span>
+                  <span id="tilePanStatus" class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">Tap to select</span>
+                </button>
+                <button type="button" class="kyc-doc-tile" data-doc-type="driving_license">
+                  <span class="eyebrow">Option C · Parivahan RTO</span>
+                  <strong style="font-size:1rem; color:var(--text-primary);">Driving Licence</strong>
+                  <span style="font-size:0.78rem; color:var(--text-secondary);">Original RTO Licence number + Photo</span>
+                  <span id="tileDlStatus" class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">Tap to select</span>
+                </button>
+              </div>
+
+              <!-- Step 3: Single Input Drawer for Chosen Document + Photo Proof Upload -->
+              <div id="kycFlowInputDrawer" class="kyc-input-drawer hidden">
+                <div class="item-header" style="margin-bottom:10px;">
+                  <div>
+                    <span class="eyebrow eyebrow-emerald" id="kycSelectedBadge">Selected Document</span>
+                    <h4 id="kycSelectedTitle" style="font-size:1.05rem; margin-top:2px;">Enter Original Number &amp; Upload Photo Proof</h4>
+                  </div>
+                  <button id="kycChangeDocBtn" type="button" class="btn btn-ghost btn-sm">Change ID</button>
+                </div>
+
+                <div class="form-group">
+                  <label id="kycOriginalNumberLabel" for="kycOriginalNumberInput">Original Document Number *</label>
+                  <input id="kycOriginalNumberInput" type="text" class="mono" placeholder="" autocomplete="off" />
+                  <span id="kycOriginalNumberHint" style="font-size:0.78rem; color:var(--text-muted);"></span>
+                </div>
+
+                <div class="form-group">
+                  <label for="kycPhotoProofInput">Upload Clear Photo Proof of Selected ID (JPEG / PNG / WEBP) *</label>
+                  <div class="kyc-photo-upload-box">
+                    <input id="kycPhotoProofInput" type="file" accept="image/jpeg,image/png,image/webp" />
+                    <div id="kycPhotoProofName" style="font-size:0.79rem; color:var(--text-secondary); margin-top:6px;">
+                      Take a clear photo or upload an image of your original ID card for Owner Admin verification.
+                    </div>
+                    <div id="kycPhotoPreviewWrap" class="kyc-photo-preview-wrap hidden">
+                      <img id="kycPhotoPreviewImg" class="kyc-photo-preview-img" src="" alt="Selected KYC ID Photo Preview" />
+                      <div style="font-size:0.78rem; color:var(--text-secondary);">
+                        <strong style="color:var(--brand-primary); display:block;">Photo Proof Ready ✓</strong>
+                        <span>Compressed securely for Owner Admin verification.</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <button id="submitKycBtn" type="button" class="btn btn-primary">
+                  Submit Original Number &amp; Photo Proof
+                </button>
+              </div>
+            </div>
+
+            <!-- Current Linked Document Summary -->
+            <div id="kycLinkedSummary" class="notice hidden" style="margin-top:16px;"></div>
+
+            <!-- Admin Panel Pending Review Box (Strict Admin-Only Verification) -->
+            <div id="kycPendingBox" class="notice notice-amber hidden" style="margin-top:16px;">
+              <div style="font-weight:700; margin-bottom:6px;">KYC Status: Pending Admin Panel Verification</div>
+              <p id="kycPendingHint" style="font-size:0.86rem; margin-bottom:10px;"></p>
+              <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+                <button id="refreshKycStatusBtn" type="button" class="btn btn-outline btn-sm">Refresh Verification Status</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- REAL PRODUCTION PAYMENT CHECKOUT MODAL (Razorpay + NPCI UPI QR + 12-Digit UTR) -->
+  <div id="paymentModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="payModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Production Payment Gateway</span>
+          <h3 id="payModalTitle" style="font-size:1.25rem; margin-top:4px;">Student Annual Membership — ₹100 / year</h3>
+        </div>
+        <button id="closePaymentModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close payment checkout">✕</button>
+      </div>
+
+      <div id="payAmountInputWrap" class="form-group hidden">
+        <label for="topupAmountInput">Enter Top-Up Amount (₹ INR)</label>
+        <div style="display:flex; gap:8px;">
+          <input id="topupAmountInput" type="number" min="10" max="50000" value="500" />
+          <button id="createTopupOrderBtn" type="button" class="btn btn-primary">Generate Payment QR</button>
+        </div>
+      </div>
+
+      <div id="payCheckoutBody" class="hidden">
+        <div class="notice notice-brand" style="margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <span>Order: <strong id="checkoutOrderId" class="mono"></strong></span>
+          <span>Amount: <strong id="checkoutAmount" class="mono">₹100</strong></span>
+        </div>
+
+        <div id="upiDirectPanel">
+          <div style="text-align:center; margin-bottom:14px;">
+            <div class="qr-display-box">
+              <img id="checkoutQrImg" src="" alt="Scan to pay PocketShift via UPI" />
+              <span style="font-size:0.78rem; color:var(--text-secondary);">Merchant UPI: <strong id="checkoutMerchantUpi" class="mono" data-no-i18n="true"></strong></span>
+            </div>
+          </div>
+
+          <div style="margin-bottom:14px;">
+            <div style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); margin-bottom:8px;">Or open directly in your UPI App (Mobile):</div>
+            <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:8px;">
+              <a id="linkGpay" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">GPay</a>
+              <a id="linkPhonepe" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">PhonePe</a>
+              <a id="linkPaytm" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">Paytm</a>
+              <a id="linkBhim" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">BHIM</a>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid var(--border-subtle); padding-top:14px;">
+            <div class="grid-2">
+              <div class="form-group">
+                <label for="checkoutUtrInput">12-Digit UPI UTR / Reference No. *</label>
+                <input id="checkoutUtrInput" type="text" maxlength="16" placeholder="e.g., 415263748596" class="mono" />
+              </div>
+              <div class="form-group">
+                <label for="checkoutUpiApp">UPI App Used</label>
+                <select id="checkoutUpiApp" class="input">
+                  <option value="GPay">Google Pay (GPay)</option>
+                  <option value="PhonePe">PhonePe</option>
+                  <option value="Paytm">Paytm UPI</option>
+                  <option value="BHIM">BHIM / Bank UPI</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="checkoutSenderUpi">Your Sender UPI ID (Optional)</label>
+              <input id="checkoutSenderUpi" type="text" placeholder="yourname@okaxis" />
+            </div>
+            <label id="gwAutopayWrap" style="display:flex; align-items:center; gap:8px; margin-bottom:12px; font-size:0.82rem; font-weight:600; color:var(--text-primary); cursor:pointer;">
+              <input id="gwEnableAutopayCheck" type="checkbox" checked style="width:16px; height:16px; accent-color:var(--brand-primary);" />
+              <span>Keep ₹100/year UPI Auto-Pay Mandate active for seamless annual renewal</span>
+            </label>
+            <button id="verifyUtrPaymentBtn" type="button" class="btn btn-emerald btn-lg" style="width:100%;">
+              Verify 12-Digit UTR &amp; Complete Settlement
+            </button>
+            <p style="font-size:0.75rem; color:var(--text-muted); margin-top:8px;">
+              Every UTR is validated for 12-digit NPCI format and single-use anti-replay protection. Duplicate or invalid UTRs are rejected.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- REAL CROSS-BROWSER QR SCANNER MODAL (Camera + Gallery Upload via jsQR) -->
+  <div id="qrScannerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Universal jsQR Engine</span>
+          <h3 id="qrModalTitle" style="font-size:1.2rem; margin-top:4px;">Scan UPI QR Code</h3>
+        </div>
+        <button id="closeQrScannerBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close QR scanner">✕</button>
+      </div>
+
+      <div class="qr-frame" style="margin-bottom:14px;">
+        <video id="qrVideo" playsinline muted></video>
+        <div class="qr-scan-reticle">
+          <div class="qr-scan-line"></div>
+        </div>
+      </div>
+      <canvas id="qrDecodeCanvas" class="hidden"></canvas>
+
+      <div id="qrScannerStatus" class="notice notice-brand" style="margin-bottom:14px; font-size:0.84rem;">
+        Starting camera... Point at any GPay, PhonePe, Paytm, BHIM, or PocketShift UPI QR code.
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; border-top:1px solid var(--border-subtle); padding-top:14px;">
+        <div>
+          <label for="qrFileUpload" class="btn btn-outline btn-sm" style="cursor:pointer;">
+            Upload QR Image from Device
+          </label>
+          <input id="qrFileUpload" type="file" accept="image/*" class="hidden" />
+        </div>
+        <button id="retryCameraBtn" type="button" class="btn btn-ghost btn-sm">Restart Camera</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile iOS & Android Bottom Navigation Bar -->
+  <nav id="studentMobileNav" class="mobile-bottom-nav hidden" aria-label="Mobile Navigation">
+    <button type="button" class="mobile-nav-btn active" data-view="viewOffline">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
+      <span>Shifts</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="viewProgress">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>Progress</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="viewWallet">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+      <span>UPI Pay</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="viewApps">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>Apps</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="viewKyc">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <span>KYC</span>
+    </button>
+  </nav>
+
+  <script src="/shared/mobile.js"></script>
+  <script src="/shared/ui.js"></script>
+  <script src="/shared/i18n.js"></script>
+  <script src="/shared/ai_fx.js"></script>
+  <script src="js/student.js"></script>
+</body>
+</html>

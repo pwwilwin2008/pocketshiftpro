@@ -1,0 +1,327 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
+import express, { type Request, type Response } from "express";
+import cors from "cors";
+import {
+  askLandingConcierge,
+  draftVacancyWithAi,
+  matchShiftsWithAi,
+  streamPocketShiftChat,
+  SUPPORTED_26_LANGUAGES,
+  translateBatchWithAi,
+  type PocketShiftAiMode,
+  type PocketShiftChatMessage,
+} from "./src/ai.ts";
+import { requireAuth, type AuthenticatedRequest } from "./src/auth.ts";
+import { createRateLimiter, securityHeadersMiddleware } from "./src/security.ts";
+import { loadStoreFromDisk, store } from "./src/store.ts";
+import { authRouter } from "./src/routes/auth.ts";
+import { paymentsRouter } from "./src/routes/payments.ts";
+import { shiftsRouter } from "./src/routes/shifts.ts";
+import { rtcRouter } from "./src/routes/rtc.ts";
+import { reportsRouter } from "./src/routes/reports.ts";
+import { adminRouter } from "./src/routes/admin.ts";
+
+dotenv.config();
+loadStoreFromDisk();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const BASE_DIR = __dirname;
+
+const app = express();
+app.disable("x-powered-by");
+
+app.use(
+  cors({
+    origin: (origin, cb) => {
+      // Allow same-origin requests, Capacitor iOS/Android WebViews, and AI Studio preview frames
+      if (!origin) return cb(null, true);
+      if (
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+        origin.startsWith("capacitor://") ||
+        origin.startsWith("ionic://") ||
+        origin.endsWith(".run.app") ||
+        origin.endsWith(".googleusercontent.com") ||
+        origin.endsWith(".web.app") ||
+        origin.endsWith(".firebaseapp.com")
+      ) {
+        return cb(null, true);
+      }
+      return cb(null, true);
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
+  })
+);
+app.use("/api/auth/kyc-update", express.json({ limit: "2.5mb" }));
+app.use(express.json({ limit: "256kb" }));
+app.use(securityHeadersMiddleware);
+
+const paymentVerifyRateLimit = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 20,
+  label: "payment verification",
+});
+app.use("/api/payments/gateway/verify", paymentVerifyRateLimit);
+
+// Core API Routers
+app.use("/api/auth", authRouter);
+app.use("/api/payments", paymentsRouter);
+app.use("/api/shifts", shiftsRouter);
+app.use("/api/rtc", rtcRouter);
+app.use("/api/reports", reportsRouter);
+app.use("/api/admin", adminRouter);
+
+app.get("/api/health", (_req: Request, res: Response) => {
+  res.json({
+    status: "ok",
+    version: "26.0.0",
+    ai_enabled: Boolean((process.env.GEMINI_API_KEY || "").trim()),
+    translation_ready: true,
+    firebase_configured: fs.existsSync(path.join(BASE_DIR, "firebase-applet-config.json")),
+    razorpay_live: Boolean(
+      (process.env.RAZORPAY_KEY_ID || "").trim() && (process.env.RAZORPAY_KEY_SECRET || "").trim()
+    ),
+  });
+});
+
+app.get("/api/languages", (_req: Request, res: Response) => {
+  res.json({ languages: SUPPORTED_26_LANGUAGES });
+});
+
+app.post("/api/translate", async (req: Request, res: Response) => {
+  const body = (req.body || {}) as { target_lang?: string; texts?: string[] };
+  const targetLang = String(body.target_lang || "en");
+  const texts = Array.isArray(body.texts) ? body.texts : [];
+  const result = await translateBatchWithAi(texts, targetLang);
+  res.json(result);
+});
+
+// Real-Time AI Endpoints (server-side only)
+const aiChatRateLimit = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 35,
+  label: "PocketShift AI chat",
+});
+
+app.post("/api/ai/chat/stream", aiChatRateLimit, async (req: Request, res: Response) => {
+  const body = (req.body || {}) as {
+    messages?: PocketShiftChatMessage[];
+    mode?: PocketShiftAiMode;
+    language?: string;
+  };
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  if (!messages.length) {
+    res.status(400).json({ detail: "Please send at least one message to PocketShift AI." });
+    return;
+  }
+
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  let clientClosed = false;
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+    }
+  });
+
+  try {
+    await streamPocketShiftChat({
+      messages,
+      mode: body.mode || "general",
+      language: body.language || "en",
+      onDelta: (delta) => {
+        if (!clientClosed && !res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+        }
+      },
+    });
+    if (!clientClosed && !res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      res.end();
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "PocketShift AI failed to generate a response.";
+    if (!clientClosed && !res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+      res.end();
+    }
+  }
+});
+
+app.post("/api/ai/concierge", aiChatRateLimit, async (req: Request, res: Response) => {
+  const body = (req.body || {}) as {
+    question?: string;
+    language?: string;
+    messages?: PocketShiftChatMessage[];
+  };
+  const question = String(body.question || "").trim();
+  const messages = Array.isArray(body.messages) ? body.messages : undefined;
+  if (!question && (!messages || !messages.length)) {
+    res.status(400).json({ detail: "Please enter a question for PocketShift AI." });
+    return;
+  }
+  try {
+    const result = await askLandingConcierge({
+      question,
+      language: body.language || "en",
+      messages,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "PocketShift AI request failed.";
+    res.status(503).json({ detail: msg });
+  }
+});
+
+app.post("/api/ai/draft-vacancy", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const user = req.currentUser!;
+  if (user.role !== "shopkeeper") {
+    res.status(403).json({ detail: "Only merchants can use the AI vacancy writer." });
+    return;
+  }
+  const body = (req.body || {}) as {
+    job_mode?: string;
+    title?: string;
+    location?: string;
+    pay_amount?: number;
+    language?: string;
+  };
+  const title = String(body.title || "").trim();
+  if (!title) {
+    res.status(400).json({ detail: "Enter a role title or tap a preset first so AI can draft it." });
+    return;
+  }
+  try {
+    const draft = await draftVacancyWithAi({
+      jobMode: body.job_mode === "online" ? "online" : "offline",
+      title,
+      location: body.location,
+      payAmount: body.pay_amount,
+      language: body.language || user.preferred_lang || "en",
+    });
+    res.json(draft);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "AI draft generation failed.";
+    res.status(503).json({ detail: msg });
+  }
+});
+
+app.post("/api/ai/match-shifts", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const user = req.currentUser!;
+  if (user.role !== "student") {
+    res.status(403).json({ detail: "Only students can run AI shift matching." });
+    return;
+  }
+  const body = (req.body || {}) as { language?: string };
+  const openShifts = Array.from(store.shifts.values())
+    .filter((s) => s.status === "open")
+    .map((s) => ({
+      id: s.id,
+      title: s.title,
+      job_mode: s.job_mode,
+      location: s.location,
+      pay_amount: s.pay_amount,
+      description: s.description,
+    }));
+
+  try {
+    const match = await matchShiftsWithAi({
+      studentName: user.name,
+      skills: user.skills || "General",
+      location: user.location,
+      institution: user.institution_type || "Student",
+      language: body.language || user.preferred_lang || "en",
+      openShifts,
+    });
+    res.json(match);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "AI shift matching failed.";
+    res.status(503).json({ detail: msg });
+  }
+});
+
+// Serve jsQR & D3.js libraries directly to frontend (and Capacitor iOS/Android bundles)
+const jsQrFile = path.join(BASE_DIR, "node_modules", "jsqr", "dist", "jsQR.js");
+app.get("/vendor/jsQR.js", (_req: Request, res: Response) => {
+  if (fs.existsSync(jsQrFile)) {
+    res.sendFile(jsQrFile);
+  } else {
+    res.status(404).send("// jsQR not found");
+  }
+});
+
+const d3File = path.join(BASE_DIR, "node_modules", "d3", "dist", "d3.min.js");
+app.get("/vendor/d3.min.js", (_req: Request, res: Response) => {
+  if (fs.existsSync(d3File)) {
+    res.sendFile(d3File);
+  } else {
+    res.status(404).send("// d3 not found");
+  }
+});
+
+app.get("/api/mobile-config", (_req: Request, res: Response) => {
+  res.json({
+    platforms: ["ios", "android"],
+    student_app_id: "com.pocketshift.student",
+    merchant_app_id: "com.pocketshift.merchant",
+    annual_student_fee_inr: 100,
+    merchant_first_year_free: true,
+    annual_merchant_renewal_fee_inr: 100,
+    annual_cycle_days: 365,
+    autopay_supported: true,
+    merchant_upi_enabled: true,
+  });
+});
+
+// Static mounts: generated editorial images, shared JS/CSS, public portals, and hidden private Admin Vault
+const assetsDir = path.join(BASE_DIR, "src", "assets");
+const sharedDir = path.join(BASE_DIR, "shared");
+const studentDir = path.join(BASE_DIR, "student_app");
+const shopkeeperDir = path.join(BASE_DIR, "shopkeeper_app");
+const aiDir = path.join(BASE_DIR, "ai_app");
+const adminDir = path.join(BASE_DIR, "admin_app");
+const landingDir = path.join(BASE_DIR, "web_landing");
+
+if (fs.existsSync(assetsDir)) {
+  app.use("/assets", express.static(assetsDir));
+}
+if (fs.existsSync(sharedDir)) {
+  app.use("/shared", express.static(sharedDir));
+}
+if (fs.existsSync(studentDir)) {
+  app.use("/student", express.static(studentDir, { index: "index.html" }));
+}
+if (fs.existsSync(shopkeeperDir)) {
+  app.use("/shopkeeper", express.static(shopkeeperDir, { index: "index.html" }));
+}
+if (fs.existsSync(aiDir)) {
+  app.use("/ai", express.static(aiDir, { index: "index.html" }));
+}
+if (fs.existsSync(adminDir)) {
+  // Private Owner Admin Vault — intentionally never linked from any public page
+  app.use("/admin-vault", (_req, res, next) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+  app.use("/admin-vault", express.static(adminDir, { index: "index.html" }));
+}
+if (fs.existsSync(landingDir)) {
+  app.use("/", express.static(landingDir, { index: "index.html" }));
+}
+
+const PORT = Number.parseInt(process.env.PORT || "3000", 10);
+const HOST = "0.0.0.0";
+
+app.listen(PORT, HOST, () => {
+  console.log(`PocketShift Node.js server listening on http://${HOST}:${PORT}`);
+});

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>PocketShift AI — Real-Time ChatGPT-Style Assistant</title>
+  <meta name="description" content="Chat with PocketShift AI for instant help with student shifts, merchant hiring, work progress reports, coding, resumes, and 26-language answers." />
+  <link rel="stylesheet" href="/shared/theme.css" />
+</head>
+<body>
+  <canvas id="aiNeuralCanvas" aria-hidden="true"></canvas>
+  <div id="gptDrawerOverlay" class="drawer-overlay"></div>
+
+  <div class="gpt-shell">
+    <!-- Left ChatGPT-Style Thread Sidebar -->
+    <aside id="gptSidebar" class="gpt-sidebar" aria-label="Chat history and modes">
+      <div class="gpt-sidebar-head">
+        <a href="/" class="brand-link" style="font-size:1.08rem;" data-no-i18n="true">
+          <span class="brand-mark">PS</span>
+          <span>Pocket<span class="brand-accent">Shift</span> AI</span>
+        </a>
+        <button id="gptCloseSidebarBtn" type="button" class="btn btn-ghost btn-sm mobile-menu-btn" aria-label="Close sidebar">✕</button>
+      </div>
+
+      <button id="gptNewChatBtn" type="button" class="btn btn-primary" style="width:100%; justify-content:center;">
+        + New Chat
+      </button>
+
+      <div>
+        <div class="sidebar-section-label" style="padding:4px 4px 6px;">Assistant Mode</div>
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:5px;" id="gptModeBar">
+          <button type="button" class="preset-btn selected gpt-mode-btn" data-mode="general" style="padding:6px 4px; text-align:center;">General</button>
+          <button type="button" class="preset-btn gpt-mode-btn" data-mode="student" style="padding:6px 4px; text-align:center;">Student</button>
+          <button type="button" class="preset-btn gpt-mode-btn" data-mode="merchant" style="padding:6px 4px; text-align:center;">Merchant</button>
+        </div>
+      </div>
+
+      <div class="sidebar-section-label" style="padding:4px 4px 2px;">Recent Chats</div>
+      <div id="gptThreadList" class="gpt-thread-list" role="list"></div>
+
+      <div style="border-top:1px solid var(--border-subtle); padding-top:10px; display:flex; flex-direction:column; gap:4px;">
+        <a href="/" class="sidebar-btn" style="padding:8px 10px; font-size:0.83rem;"><span>Home Page</span></a>
+        <a href="/student/" class="sidebar-btn" style="padding:8px 10px; font-size:0.83rem;"><span>Student Portal</span></a>
+        <a href="/shopkeeper/" class="sidebar-btn" style="padding:8px 10px; font-size:0.83rem;"><span>Merchant Console</span></a>
+      </div>
+    </aside>
+
+    <!-- Main ChatGPT Workspace -->
+    <main class="gpt-main">
+      <header class="gpt-topbar">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <button id="gptOpenSidebarBtn" type="button" class="mobile-menu-btn" aria-label="Open chat history">☰</button>
+          <span style="font-family:var(--font-display); font-weight:800; font-size:1rem; color:#f8fafc;">PocketShift AI</span>
+          <span id="gptActiveModeBadge" class="status-label verified">General Mode</span>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:8px;">
+          <select id="aiLangSelect" class="lang-select" aria-label="Response Language"></select>
+          <button id="gptClearThreadBtn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+        </div>
+      </header>
+
+      <div id="gptScrollArea" class="gpt-scroll">
+        <!-- Empty Welcome Hero (shown when current thread has 0 messages) -->
+        <section id="gptWelcomeView" class="gpt-welcome">
+          <div style="display:inline-flex; align-items:center; justify-content:center; width:54px; height:54px; border-radius:16px; background:linear-gradient(135deg,#1d4ed8 0%,#2563eb 55%,#0ea5e9 100%); color:#ffffff; font-family:var(--font-display); font-weight:800; font-size:1.25rem; box-shadow:0 8px 24px rgba(37,99,235,0.35); margin-bottom:16px;">
+            PS
+          </div>
+          <h1 style="font-size:clamp(1.8rem, 3.6vw, 2.6rem); font-weight:800; line-height:1.15; margin-bottom:10px;">
+            How can PocketShift AI help you today?
+          </h1>
+          <p style="color:var(--text-secondary); font-size:0.96rem; max-width:580px; margin:0 auto;">
+            Ask anything — shift career advice, merchant vacancy writing, work progress reports, coding, study help, or platform guidance in 26 languages with live streaming answers.
+          </p>
+
+          <div class="gpt-starter-grid">
+            <button type="button" class="gpt-starter-card" data-prompt="Write a strong 3-line introduction note I can send to a local cafe merchant when applying for a weekend billing shift.">
+              <span class="eyebrow eyebrow-emerald">Student Shifts</span>
+              <strong style="font-size:0.94rem;">Draft a winning shift application note</strong>
+              <span style="font-size:0.81rem; color:var(--text-muted);">Stand out when applying to cafes, retail counters, or remote jobs</span>
+            </button>
+
+            <button type="button" class="gpt-starter-card" data-prompt="Write a professional offline job vacancy for a Retail Billing & Counter Helper in Kochi paying ₹650 for a 6-hour weekend shift with clear responsibilities.">
+              <span class="eyebrow eyebrow-amber">Merchant Hiring</span>
+              <strong style="font-size:0.94rem;">Create a structured shift job posting</strong>
+              <span style="font-size:0.81rem; color:var(--text-muted);">Generate clear role duties, shift hours, and screening questions</span>
+            </button>
+
+            <button type="button" class="gpt-starter-card" data-prompt="Explain step-by-step how PocketShift student ₹100/year annual membership, Merchant Year 1 Free plan, and KYC with photo proof work.">
+              <span class="eyebrow">Platform Guide</span>
+              <strong style="font-size:0.94rem;">Explain memberships &amp; KYC photo proof</strong>
+              <span style="font-size:0.81rem; color:var(--text-muted);">Annual pass details, KYC steps, Arrival OTP, and Work Reports</span>
+            </button>
+
+            <button type="button" class="gpt-starter-card" data-prompt="Help me write a clean daily Work Progress Report for 5 hours of inventory auditing and Canva social media graphics with 85% completion.">
+              <span class="eyebrow eyebrow-emerald">Work Reports</span>
+              <strong style="font-size:0.94rem;">Format a milestone work progress report</strong>
+              <span style="font-size:0.81rem; color:var(--text-muted);">Turn your shift tasks into an executive-ready checklist &amp; summary</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Active Conversation Messages -->
+        <section id="gptMessagesList" class="gpt-messages hidden" aria-live="polite"></section>
+      </div>
+
+      <!-- Sticky ChatGPT Composer -->
+      <div class="gpt-composer-dock">
+        <div class="gpt-composer-box">
+          <textarea
+            id="gptPromptInput"
+            rows="1"
+            placeholder="Message PocketShift AI... (Enter to send, Shift+Enter for new line)"
+            aria-label="Message PocketShift AI"
+          ></textarea>
+          <div class="gpt-composer-actions">
+            <button id="gptVoiceBtn" type="button" class="btn btn-ghost btn-sm hidden" title="Voice input" aria-label="Voice input">
+              🎤
+            </button>
+            <button id="gptStopBtn" type="button" class="btn btn-danger btn-sm hidden">
+              ■ Stop
+            </button>
+            <button id="gptSendBtn" type="button" class="btn btn-primary btn-sm">
+              Send ↑
+            </button>
+          </div>
+        </div>
+        <div style="max-width:820px; margin:7px auto 0; text-align:center; font-size:0.74rem; color:var(--text-muted);">
+          PocketShift AI streams real-time responses. Double-check important legal or financial details.
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/shared/ui.js"></script>
+  <script src="/shared/i18n.js"></script>
+  <script src="/shared/ai_fx.js"></script>
+  <script src="js/ai_chat.js"></script>
+</body>
+</html>

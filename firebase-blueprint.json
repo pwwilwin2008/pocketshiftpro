@@ -1,0 +1,161 @@
+{
+  "entities": {
+    "UserSummary": {
+      "title": "UserSummary",
+      "description": "Permanent cloud record of a registered PocketShift student or merchant account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "role": { "type": "string", "enum": ["student", "shopkeeper"] },
+        "name": { "type": "string" },
+        "businessName": { "type": "string" },
+        "location": { "type": "string" },
+        "kycStatus": { "type": "string", "enum": ["not_submitted", "pending", "verified", "rejected"] },
+        "kycDocType": { "type": "string" },
+        "kycVerified": { "type": "boolean" },
+        "subscriptionPlan": { "type": "string" },
+        "subscriptionStatus": { "type": "string" },
+        "termsAcceptedAt": { "type": "string" },
+        "autopayEnabled": { "type": "boolean" },
+        "walletBalance": { "type": "number" },
+        "upiOutgoingVolume": { "type": "number" },
+        "accountSuspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "name", "kycStatus", "kycVerified", "walletBalance", "createdAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Restricted PII subcollection containing user phone, email, and masked KYC document metadata.",
+      "type": "object",
+      "properties": {
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "upiId": { "type": "string" },
+        "kycDocType": { "type": "string" },
+        "kycMaskedNumber": { "type": "string" },
+        "kycProviderRef": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["phone", "updatedAt"]
+    },
+    "KycSubmission": {
+      "title": "KycSubmission",
+      "description": "KYC document verification request reviewed and approved/rejected by the owner admin.",
+      "type": "object",
+      "properties": {
+        "submissionId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "role": { "type": "string", "enum": ["student", "shopkeeper"] },
+        "docType": { "type": "string", "enum": ["aadhaar", "pan", "driving_license"] },
+        "maskedNumber": { "type": "string" },
+        "hasPhotoProof": { "type": "boolean" },
+        "providerRef": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "reviewedBy": { "type": "string" },
+        "reviewNote": { "type": "string" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["submissionId", "userId", "userName", "role", "docType", "maskedNumber", "status", "submittedAt"]
+    },
+    "Shift": {
+      "title": "Shift",
+      "description": "Published offline or online shift vacancy (never stores arrival OTP).",
+      "type": "object",
+      "properties": {
+        "shiftId": { "type": "string" },
+        "merchantId": { "type": "string" },
+        "merchantName": { "type": "string" },
+        "title": { "type": "string" },
+        "jobMode": { "type": "string", "enum": ["offline", "online"] },
+        "location": { "type": "string" },
+        "payAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "assigned", "in_progress", "completed", "expired"] },
+        "assignedStudentId": { "type": "string" },
+        "assignedStudentName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shiftId", "merchantId", "title", "jobMode", "payAmount", "status", "createdAt"]
+    },
+    "WorkReport": {
+      "title": "WorkReport",
+      "description": "Structured work progress milestone submitted by a student and reviewed by a merchant.",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string" },
+        "shiftId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "merchantId": { "type": "string" },
+        "milestoneTitle": { "type": "string" },
+        "progressPercent": { "type": "number" },
+        "hoursLogged": { "type": "number" },
+        "status": { "type": "string", "enum": ["in_progress", "milestone_submitted", "approved", "revision_requested"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "shiftId", "studentId", "merchantId", "milestoneTitle", "progressPercent", "hoursLogged", "status", "createdAt"]
+    },
+    "FinancialLedgerEntry": {
+      "title": "FinancialLedgerEntry",
+      "description": "Immutable permanent record of every money transfer, top-up, annual membership, payout, and micro-fee.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string" },
+        "txRef": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "role": { "type": "string", "enum": ["student", "shopkeeper"] },
+        "txType": { "type": "string", "enum": ["credit", "debit"] },
+        "title": { "type": "string" },
+        "amount": { "type": "number" },
+        "upiHandle": { "type": "string" },
+        "utrNumber": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "txRef", "userId", "txType", "title", "amount", "status", "createdAt"]
+    },
+    "AdminAllowlist": {
+      "title": "AdminAllowlist",
+      "description": "Server/Console-managed admin role assignment documents.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email" },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSummary" },
+      "description": "Permanent cloud user records synced for owner spreadsheet and audit visibility."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated PII subcollection restricted to the verified owner admin."
+    },
+    "/kyc_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/KycSubmission" },
+      "description": "KYC submissions queue for owner admin verification and audit."
+    },
+    "/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/Shift" },
+      "description": "Permanent archive of published shifts and completion states."
+    },
+    "/work_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/WorkReport" },
+      "description": "Permanent archive of student work progress milestones."
+    },
+    "/financial_ledger/{txId}": {
+      "schema": { "$ref": "#/entities/FinancialLedgerEntry" },
+      "description": "Immutable financial money-transfer ledger (append-only, never updated or deleted by clients)."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminAllowlist" },
+      "description": "Read-only admin authorization lookup table."
+    }
+  }
+}

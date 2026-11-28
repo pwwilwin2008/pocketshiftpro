@@ -1,0 +1,24 @@
+{
+  "name": "pocketshift-merchant-mobile",
+  "version": "2.0.0",
+  "private": true,
+  "description": "PocketShift Merchant iOS & Android Mobile App (₹0 Free Hiring Console, Merchant UPI Pay, Work Progress Audits & KYC)",
+  "scripts": {
+    "build:web": "node ../sync_mobile_apps.mjs merchant",
+    "add:ios": "npx cap add ios",
+    "add:android": "npx cap add android",
+    "sync": "npm run build:web && npx cap sync",
+    "sync:ios": "npm run build:web && npx cap sync ios",
+    "sync:android": "npm run build:web && npx cap sync android",
+    "open:ios": "npx cap open ios",
+    "open:android": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.0.0",
+    "@capacitor/camera": "^6.0.0",
+    "@capacitor/cli": "^6.0.0",
+    "@capacitor/core": "^6.0.0",
+    "@capacitor/ios": "^6.0.0",
+    "@capacitor/status-bar": "^6.0.0"
+  }
+}
