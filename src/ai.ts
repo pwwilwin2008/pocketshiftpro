@@ -35,9 +35,42 @@ const GOOGLE_TRANSLATE_CODE_MAP: Record<string, string> = {
 
 const MODEL_FAST = "gemini-4-hydrogen";
 
+export function resolveGeminiApiKey(
+  env: Record<string, string | undefined> = process.env
+): string {
+  const candidates = [
+    env.GEMINI_API_KEY,
+    env.gemini_api_key,
+    env.GOOGLE_API_KEY,
+    env.google_api_key,
+    env.API_KEY,
+  ];
+  for (const raw of candidates) {
+    const clean = String(raw || "").trim();
+    if (clean && clean !== "your_gemini_api_key_here") {
+      return clean;
+    }
+  }
+  return "";
+}
+
+export function formatGeminiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || "");
+  if (/API_KEY_INVALID|PERMISSION_DENIED|401|403|API key not valid/i.test(raw)) {
+    return "Your Gemini API key was rejected. Please check or update GEMINI_API_KEY in Settings > Secrets (or your hosting environment variables).";
+  }
+  if (/RESOURCE_EXHAUSTED|429|quota/i.test(raw)) {
+    return "Gemini API rate limit or quota reached. Please wait a moment and try again, or check your API key quota in Settings > Secrets.";
+  }
+  if (/NOT_FOUND|404/i.test(raw)) {
+    return "The configured Gemini model could not be reached. Please try again in a moment.";
+  }
+  return raw || "PocketShift AI failed to generate a response. Please try again.";
+}
+
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
-  if (!apiKey || apiKey === "your_gemini_api_key_here") {
+  const apiKey = resolveGeminiApiKey();
+  if (!apiKey) {
     return null;
   }
   return new GoogleGenAI({
@@ -649,7 +682,7 @@ export async function streamPocketShiftChat(params: {
   const ai = getGeminiClient();
   if (!ai) {
     throw new Error(
-      "PocketShift AI requires GEMINI_API_KEY to be configured on the server. Set GEMINI_API_KEY in your environment and restart."
+      "PocketShift AI is waiting for your GEMINI_API_KEY. Add GEMINI_API_KEY in Settings > Secrets (or your hosting environment variables) to start chatting."
     );
   }
 
@@ -670,14 +703,28 @@ export async function streamPocketShiftChat(params: {
     parts: [{ text: m.content.trim() }],
   }));
 
-  const stream = await ai.models.generateContentStream({
-    model: MODEL_FAST,
-    contents,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      systemInstruction: buildPocketShiftAiSystemPrompt(mode, langName),
-    },
-  });
+  const runStream = () =>
+    ai.models.generateContentStream({
+      model: MODEL_FAST,
+      contents,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        systemInstruction: buildPocketShiftAiSystemPrompt(mode, langName),
+      },
+    });
+
+  let stream;
+  try {
+    stream = await runStream();
+  } catch (firstErr) {
+    const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    if (/429|503|UNAVAILABLE|RESOURCE_EXHAUSTED/i.test(msg)) {
+      await new Promise((r) => setTimeout(r, 900));
+      stream = await runStream();
+    } else {
+      throw firstErr;
+    }
+  }
 
   let fullText = "";
   for await (const chunk of stream) {
@@ -698,7 +745,7 @@ export async function askLandingConcierge(params: {
   const ai = getGeminiClient();
   if (!ai) {
     throw new Error(
-      "PocketShift AI requires GEMINI_API_KEY to be configured on the server."
+      "PocketShift AI is waiting for your GEMINI_API_KEY. Add GEMINI_API_KEY in Settings > Secrets (or your hosting environment variables) to start chatting."
     );
   }
 

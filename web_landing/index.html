@@ -5,9 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>PocketShift — Verified Student Shifts, Work Progress Reports &amp; Dual UPI</title>
   <meta name="description" content="Production student shift hiring, D3 30-day work progress reports, real Aadhaar/PAN/DL KYC with photo proof, PocketShift AI chat, and Student + Merchant UPI. ₹100/year for students; Year 1 Free then ₹100/year for merchants." />
+  <meta property="og:type" content="website" />
   <meta property="og:title" content="PocketShift — Verified Student Shifts &amp; Dual UPI" />
   <meta property="og:description" content="₹100/year annual student membership. Year 1 Free for merchants (₹100/year from Year 2). Real KYC verification with photo proof, D3 work progress reports, Dual UPI, PocketShift AI, plus iOS &amp; Android apps." />
+  <meta property="og:image" content="/assets/hero_student_merchant.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="theme-color" content="#0d2369" />
   <link rel="icon" href="/favicon.ico" />
+  <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="/shared/theme.css" />
   <style>
     .hero-section {
@@ -639,26 +644,38 @@
           const decoder = new TextDecoder();
           let buf = "";
 
-          while (true) {
+          const processPart = (part) => {
+            const line = part.split("\n").find((l) => l.startsWith("data: "));
+            if (!line) return false;
+            let payload = null;
+            try {
+              payload = JSON.parse(line.slice(6).trim());
+            } catch {
+              return false;
+            }
+            if (payload.error) throw new Error(payload.error);
+            if (payload.delta) {
+              acc += payload.delta;
+              proseEl.innerHTML = formatSimpleMd(acc) + '<span class="gpt-cursor"></span>';
+              msgBox.scrollTop = msgBox.scrollHeight;
+            }
+            return Boolean(payload.done);
+          };
+
+          let streamDone = false;
+          while (!streamDone) {
             const { done, value } = await reader.read();
-            if (done) break;
-            buf += decoder.decode(value, { stream: true });
+            if (done) {
+              if (buf.trim()) processPart(buf.replace(/\r\n/g, "\n"));
+              break;
+            }
+            buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
             const parts = buf.split("\n\n");
             buf = parts.pop() || "";
             for (const part of parts) {
-              const line = part.split("\n").find((l) => l.startsWith("data: "));
-              if (!line) continue;
-              let payload = null;
-              try {
-                payload = JSON.parse(line.slice(6));
-              } catch {
-                continue;
-              }
-              if (payload.error) throw new Error(payload.error);
-              if (payload.delta) {
-                acc += payload.delta;
-                proseEl.innerHTML = formatSimpleMd(acc) + '<span class="gpt-cursor"></span>';
-                msgBox.scrollTop = msgBox.scrollHeight;
+              if (processPart(part)) {
+                streamDone = true;
+                break;
               }
             }
           }
@@ -668,6 +685,7 @@
           if (err && err.name === "AbortError") {
             proseEl.innerHTML = formatSimpleMd(acc || "_Generation stopped._");
           } else {
+            miniHistory.pop();
             proseEl.innerHTML = `<span style="color:var(--danger);">${window.escapeHtml(err.message || "Error contacting PocketShift AI.")}</span>`;
           }
         } finally {

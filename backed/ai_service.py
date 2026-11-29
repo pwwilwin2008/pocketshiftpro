@@ -12,9 +12,17 @@ from backed.config import SUPPORTED_26_LANGUAGES
 MODEL_FAST = "gemini-4-hydrogen"
 
 
+def resolve_gemini_api_key() -> str:
+    for var in ("GEMINI_API_KEY", "gemini_api_key", "GOOGLE_API_KEY", "google_api_key", "API_KEY"):
+        val = (os.environ.get(var) or "").strip()
+        if val and val != "your_gemini_api_key_here":
+            return val
+    return ""
+
+
 def _get_gemini_client() -> Any | None:
-    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("API_KEY") or "").strip()
-    if not api_key or api_key == "your_gemini_api_key_here":
+    api_key = resolve_gemini_api_key()
+    if not api_key:
         return None
     from google import genai
     from google.genai import types

@@ -2,7 +2,15 @@
   "name": "PocketShift Student",
   "short_name": "PocketShift",
   "start_url": "/student/",
+  "scope": "/student/",
   "display": "standalone",
-  "background_color": "#e5ebf7",
-  "theme_color": "#1e1b4b"
+  "background_color": "#1b8bd1",
+  "theme_color": "#1b8bd1",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "192x192",
+      "type": "image/jpeg"
+    }
+  ]
 }

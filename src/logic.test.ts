@@ -542,5 +542,18 @@ test("resolveConfiguredOwnerEmail defaults to wilwin2008pw@gmail.com and ignores
   assert.equal(resolveConfiguredOwnerEmail("owner@pocketshift.in"), "owner@pocketshift.in");
 });
 
+test("resolveGeminiApiKey supports case-insensitive env names and ignores placeholder values", async () => {
+  const { resolveGeminiApiKey, formatGeminiError } = await import("./ai.ts");
+
+  assert.equal(resolveGeminiApiKey({ GEMINI_API_KEY: "test-key-1" }), "test-key-1");
+  assert.equal(resolveGeminiApiKey({ gemini_api_key: "test-key-2" }), "test-key-2");
+  assert.equal(resolveGeminiApiKey({ GOOGLE_API_KEY: "test-key-3" }), "test-key-3");
+  assert.equal(resolveGeminiApiKey({ GEMINI_API_KEY: "your_gemini_api_key_here" }), "");
+  assert.equal(resolveGeminiApiKey({}), "");
+
+  assert.match(formatGeminiError(new Error("403 PERMISSION_DENIED")), /Settings > Secrets/);
+  assert.match(formatGeminiError(new Error("429 RESOURCE_EXHAUSTED")), /rate limit|quota/i);
+});
+
 
 

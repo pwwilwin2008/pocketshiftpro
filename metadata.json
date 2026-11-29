@@ -1,6 +1,6 @@
 {
   "name": "PocketShift",
-  "description": "Launch-ready student shift hiring and instant UPI settlement platform — ₹100 one-time student activation, free forever for merchants, with real Aadhaar/PAN/DL KYC verification and real-time 26-language AI translation.",
+  "description": "Verified student shift hiring, D3 30-day work progress reports, Aadhaar/PAN/DL KYC with photo proof, PocketShift AI, and Student + Merchant Dual UPI — ₹100/year Student Annual Pass and Year 1 Free for Merchants (₹100/year from Year 2).",
   "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

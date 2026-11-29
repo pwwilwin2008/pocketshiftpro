@@ -7,7 +7,9 @@ import cors from "cors";
 import {
   askLandingConcierge,
   draftVacancyWithAi,
+  formatGeminiError,
   matchShiftsWithAi,
+  resolveGeminiApiKey,
   streamPocketShiftChat,
   SUPPORTED_26_LANGUAGES,
   translateBatchWithAi,
@@ -75,7 +77,7 @@ app.get("/api/health", (_req: Request, res: Response) => {
     env: isProduction() ? "production" : "development",
     uptime_seconds: Math.round(process.uptime()),
     data_dir_ready: fs.existsSync(getDataDir()) || true,
-    ai_enabled: Boolean((process.env.GEMINI_API_KEY || "").trim()),
+    ai_enabled: Boolean(resolveGeminiApiKey()),
     translation_ready: true,
     firebase_configured: fs.existsSync(path.join(BASE_DIR, "firebase-applet-config.json")),
     razorpay_live: Boolean(
@@ -84,8 +86,39 @@ app.get("/api/health", (_req: Request, res: Response) => {
   });
 });
 
-app.get("/robots.txt", (_req: Request, res: Response) => {
-  res.type("text/plain").send("User-agent: *\nDisallow: /admin-vault/\nDisallow: /api/\n");
+function resolveSafeOrigin(req: Request): string {
+  const proto = req.headers["x-forwarded-proto"] === "https" || req.secure ? "https" : "http";
+  const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "localhost:3000")
+    .split(",")[0]
+    .trim();
+  const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : "localhost:3000";
+  return `${proto}://${safeHost}`;
+}
+
+app.get("/robots.txt", (req: Request, res: Response) => {
+  const origin = resolveSafeOrigin(req);
+  res
+    .type("text/plain")
+    .send(
+      `User-agent: *\nAllow: /\nDisallow: /admin-vault/\nDisallow: /api/\nSitemap: ${origin}/sitemap.xml\n`
+    );
+});
+
+app.get("/sitemap.xml", (req: Request, res: Response) => {
+  const origin = resolveSafeOrigin(req);
+  const publicRoutes = ["/", "/student/", "/shopkeeper/", "/ai/"];
+  const xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...publicRoutes.map(
+      (route) =>
+        `  <url><loc>${origin}${route}</loc><changefreq>weekly</changefreq><priority>${
+          route === "/" ? "1.0" : "0.8"
+        }</priority></url>`
+    ),
+    "</urlset>",
+  ].join("\n");
+  res.type("application/xml").send(xml);
 });
 
 app.get("/api/languages", (_req: Request, res: Response) => {
@@ -148,7 +181,7 @@ app.post("/api/ai/chat/stream", aiChatRateLimit, async (req: Request, res: Respo
       res.end();
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "PocketShift AI failed to generate a response.";
+    const msg = formatGeminiError(err);
     if (!clientClosed && !res.writableEnded) {
       res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
       res.end();
@@ -176,8 +209,7 @@ app.post("/api/ai/concierge", aiChatRateLimit, async (req: Request, res: Respons
     });
     res.json(result);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "PocketShift AI request failed.";
-    res.status(503).json({ detail: msg });
+    res.status(503).json({ detail: formatGeminiError(err) });
   }
 });
 
@@ -301,10 +333,10 @@ const adminDir = path.join(BASE_DIR, "admin_app");
 const landingDir = path.join(BASE_DIR, "web_landing");
 
 if (fs.existsSync(assetsDir)) {
-  app.use("/assets", express.static(assetsDir));
+  app.use("/assets", express.static(assetsDir, { maxAge: "1d" }));
 }
 if (fs.existsSync(sharedDir)) {
-  app.use("/shared", express.static(sharedDir));
+  app.use("/shared", express.static(sharedDir, { maxAge: "1h" }));
 }
 if (fs.existsSync(studentDir)) {
   app.use("/student", express.static(studentDir, { index: "index.html" }));
@@ -331,6 +363,33 @@ if (fs.existsSync(landingDir)) {
 // Structured JSON 404 for unknown API routes
 app.use("/api", (_req: Request, res: Response) => {
   res.status(404).json({ detail: "API endpoint not found." });
+});
+
+// Branded HTML 404 fallback for unknown public page routes
+app.use((_req: Request, res: Response) => {
+  res.status(404).type("html").send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Page Not Found — PocketShift</title>
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/shared/theme.css" />
+</head>
+<body class="landing-royal" style="min-height:100vh; display:grid; place-items:center; padding:24px;">
+  <main style="max-width:520px; text-align:center; background:rgba(13,35,105,0.82); border:1px solid rgba(147,197,253,0.35); border-radius:20px; padding:36px 28px; color:#f8fafc;">
+    <div style="font-size:0.85rem; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; color:#67e8f9; margin-bottom:10px;">404 · Page Not Found</div>
+    <h1 style="font-size:1.85rem; font-weight:800; margin:0 0 12px;">We couldn't find that PocketShift page.</h1>
+    <p style="color:#dbeafe; margin:0 0 24px; line-height:1.55;">Use one of the portals below to get back to verified student shifts, merchant hiring, or PocketShift AI.</p>
+    <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:10px;">
+      <a href="/" class="btn btn-primary">Home Page</a>
+      <a href="/student/" class="btn btn-ghost" style="color:#fff; border-color:rgba(255,255,255,0.3);">Student Portal</a>
+      <a href="/shopkeeper/" class="btn btn-ghost" style="color:#fff; border-color:rgba(255,255,255,0.3);">Merchant Console</a>
+      <a href="/ai/" class="btn btn-ghost" style="color:#fff; border-color:rgba(255,255,255,0.3);">PocketShift AI</a>
+    </div>
+  </main>
+</body>
+</html>`);
 });
 
 // Safe global error handler (never leaks stack traces in production)

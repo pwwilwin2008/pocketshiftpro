@@ -457,42 +457,52 @@
       const decoder = new TextDecoder();
       let buffer = "";
 
-      while (true) {
+      const processEventBlock = (ev) => {
+        const line = ev.split("\n").find((l) => l.startsWith("data: "));
+        if (!line) return false;
+        const payloadStr = line.slice(6).trim();
+        if (!payloadStr) return false;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(payloadStr);
+        } catch {
+          return false;
+        }
+        if (parsed.error) {
+          throw new Error(parsed.error);
+        }
+        if (typeof parsed.delta === "string" && parsed.delta) {
+          assistantMsg.content += parsed.delta;
+          const lastProse = document.querySelector(
+            `#gptMessagesList .gpt-msg-row[data-msg-idx="${thread.messages.length - 1}"] .gpt-prose`
+          );
+          if (lastProse) {
+            lastProse.innerHTML =
+              renderMarkdownSafe(assistantMsg.content) + '<span class="gpt-cursor"></span>';
+            scrollToBottom();
+          } else {
+            renderConversation();
+          }
+        }
+        return Boolean(parsed.done);
+      };
+
+      let streamDone = false;
+      while (!streamDone) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        if (done) {
+          if (buffer.trim()) {
+            processEventBlock(buffer.replace(/\r\n/g, "\n"));
+          }
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
         const events = buffer.split("\n\n");
         buffer = events.pop() || "";
 
         for (const ev of events) {
-          const line = ev.split("\n").find((l) => l.startsWith("data: "));
-          if (!line) continue;
-          const payloadStr = line.slice(6).trim();
-          if (!payloadStr) continue;
-          let parsed = null;
-          try {
-            parsed = JSON.parse(payloadStr);
-          } catch {
-            continue;
-          }
-          if (parsed.error) {
-            throw new Error(parsed.error);
-          }
-          if (typeof parsed.delta === "string" && parsed.delta) {
-            assistantMsg.content += parsed.delta;
-            // Fast live DOM update on last assistant message
-            const lastProse = document.querySelector(
-              `#gptMessagesList .gpt-msg-row[data-msg-idx="${thread.messages.length - 1}"] .gpt-prose`
-            );
-            if (lastProse) {
-              lastProse.innerHTML =
-                renderMarkdownSafe(assistantMsg.content) + '<span class="gpt-cursor"></span>';
-              scrollToBottom();
-            } else {
-              renderConversation();
-            }
-          }
-          if (parsed.done) {
+          if (processEventBlock(ev)) {
+            streamDone = true;
             break;
           }
         }

@@ -28,6 +28,7 @@ from backed import __version__
 from backed.ai_service import (
     ask_concierge,
     draft_vacancy_with_ai,
+    resolve_gemini_api_key,
     stream_pocketshift_chat,
     translate_batch_with_ai,
 )
@@ -270,7 +271,7 @@ def api_health():
         "version": __version__,
         "env": "production" if is_production() else "development",
         "uptime_seconds": int(time.monotonic() - START_TIME),
-        "ai_enabled": bool((os.environ.get("GEMINI_API_KEY") or "").strip()),
+        "ai_enabled": bool(resolve_gemini_api_key()),
         "translation_ready": True,
         "firebase_configured": (PROJECT_ROOT / "firebase-applet-config.json").exists(),
         "razorpay_live": bool(
@@ -280,9 +281,36 @@ def api_health():
     }
 
 
+def _safe_origin(request: Request) -> str:
+    proto = "https" if request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https" else "http"
+    raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000").split(",")[0].strip()
+    import re as _re
+    safe_host = raw_host if _re.fullmatch(r"[a-zA-Z0-9.-]+(:\d+)?", raw_host) else "localhost:8000"
+    return f"{proto}://{safe_host}"
+
+
 @app.get("/robots.txt", response_class=PlainTextResponse)
-def robots_txt():
-    return "User-agent: *\nDisallow: /admin-vault/\nDisallow: /api/\n"
+def robots_txt(request: Request):
+    origin = _safe_origin(request)
+    return f"User-agent: *\nAllow: /\nDisallow: /admin-vault/\nDisallow: /api/\nSitemap: {origin}/sitemap.xml\n"
+
+
+@app.get("/sitemap.xml")
+def sitemap_xml(request: Request):
+    origin = _safe_origin(request)
+    urls = ["/", "/student/", "/shopkeeper/", "/ai/"]
+    body = "\n".join(
+        [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+            *[
+                f'  <url><loc>{origin}{u}</loc><changefreq>weekly</changefreq><priority>{"1.0" if u == "/" else "0.8"}</priority></url>'
+                for u in urls
+            ],
+            "</urlset>",
+        ]
+    )
+    return Response(content=body, media_type="application/xml")
 
 
 @app.get("/api/languages")
