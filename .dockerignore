@@ -1,0 +1,14 @@
+node_modules
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.playwright-cli
+.aistudio
+data
+mobile_capacitor/*/android
+mobile_capacitor/*/ios
+*.log
+*.png
+*.webm

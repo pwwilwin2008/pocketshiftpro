@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
-import express, { type Request, type Response } from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
 import {
   askLandingConcierge,
@@ -15,8 +15,9 @@ import {
   type PocketShiftChatMessage,
 } from "./src/ai.ts";
 import { requireAuth, type AuthenticatedRequest } from "./src/auth.ts";
+import { getDataDir, getPublicPort, isOriginAllowed, isProduction } from "./src/config.ts";
 import { createRateLimiter, securityHeadersMiddleware } from "./src/security.ts";
-import { loadStoreFromDisk, store } from "./src/store.ts";
+import { loadStoreFromDisk, saveStoreToDisk, store } from "./src/store.ts";
 import { authRouter } from "./src/routes/auth.ts";
 import { paymentsRouter } from "./src/routes/payments.ts";
 import { shiftsRouter } from "./src/routes/shifts.ts";
@@ -33,24 +34,15 @@ const BASE_DIR = __dirname;
 
 const app = express();
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 
 app.use(
   cors({
     origin: (origin, cb) => {
-      // Allow same-origin requests, Capacitor iOS/Android WebViews, and AI Studio preview frames
-      if (!origin) return cb(null, true);
-      if (
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
-        origin.startsWith("capacitor://") ||
-        origin.startsWith("ionic://") ||
-        origin.endsWith(".run.app") ||
-        origin.endsWith(".googleusercontent.com") ||
-        origin.endsWith(".web.app") ||
-        origin.endsWith(".firebaseapp.com")
-      ) {
+      if (isOriginAllowed(origin)) {
         return cb(null, true);
       }
-      return cb(null, true);
+      return cb(null, false);
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -80,6 +72,9 @@ app.get("/api/health", (_req: Request, res: Response) => {
   res.json({
     status: "ok",
     version: "26.0.0",
+    env: isProduction() ? "production" : "development",
+    uptime_seconds: Math.round(process.uptime()),
+    data_dir_ready: fs.existsSync(getDataDir()) || true,
     ai_enabled: Boolean((process.env.GEMINI_API_KEY || "").trim()),
     translation_ready: true,
     firebase_configured: fs.existsSync(path.join(BASE_DIR, "firebase-applet-config.json")),
@@ -87,6 +82,10 @@ app.get("/api/health", (_req: Request, res: Response) => {
       (process.env.RAZORPAY_KEY_ID || "").trim() && (process.env.RAZORPAY_KEY_SECRET || "").trim()
     ),
   });
+});
+
+app.get("/robots.txt", (_req: Request, res: Response) => {
+  res.type("text/plain").send("User-agent: *\nDisallow: /admin-vault/\nDisallow: /api/\n");
 });
 
 app.get("/api/languages", (_req: Request, res: Response) => {
@@ -282,6 +281,16 @@ app.get("/api/mobile-config", (_req: Request, res: Response) => {
   });
 });
 
+const faviconFile = path.join(BASE_DIR, "favicon.ico");
+app.get("/favicon.ico", (_req: Request, res: Response) => {
+  if (fs.existsSync(faviconFile)) {
+    res.setHeader("Content-Type", "image/jpeg");
+    res.sendFile(faviconFile);
+  } else {
+    res.status(404).end();
+  }
+});
+
 // Static mounts: generated editorial images, shared JS/CSS, public portals, and hidden private Admin Vault
 const assetsDir = path.join(BASE_DIR, "src", "assets");
 const sharedDir = path.join(BASE_DIR, "shared");
@@ -319,9 +328,36 @@ if (fs.existsSync(landingDir)) {
   app.use("/", express.static(landingDir, { index: "index.html" }));
 }
 
-const PORT = Number.parseInt(process.env.PORT || "3000", 10);
+// Structured JSON 404 for unknown API routes
+app.use("/api", (_req: Request, res: Response) => {
+  res.status(404).json({ detail: "API endpoint not found." });
+});
+
+// Safe global error handler (never leaks stack traces in production)
+app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  console.error("PocketShift server error:", err.message);
+  if (!res.headersSent) {
+    res.status(500).json({
+      detail: isProduction() ? "Internal server error." : err.message || "Internal server error.",
+    });
+  }
+});
+
+const PORT = getPublicPort();
 const HOST = "0.0.0.0";
 
-app.listen(PORT, HOST, () => {
+const httpServer = app.listen(PORT, HOST, () => {
   console.log(`PocketShift Node.js server listening on http://${HOST}:${PORT}`);
 });
+
+function gracefulShutdown(signal: string): void {
+  console.log(`Received ${signal}. Flushing store to disk and shutting down gracefully...`);
+  saveStoreToDisk();
+  httpServer.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));

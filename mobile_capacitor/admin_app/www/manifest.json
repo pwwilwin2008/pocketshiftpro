@@ -1,0 +1,19 @@
+{
+  "name": "PocketShift Admin Vault",
+  "short_name": "PS Admin",
+  "description": "Private PocketShift Owner & Admin Team Console for KYC verification, master spreadsheets, and controls.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#060b18",
+  "theme_color": "#0b1224",
+  "icons": [
+    {
+      "src": "/assets/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

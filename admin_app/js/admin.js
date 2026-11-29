@@ -111,22 +111,28 @@
   async function loadAuthStatus() {
     try {
       const status = await apiFetch("/api/admin/auth-status");
-      document.getElementById("ownerEmailHint").textContent = status.owner_hint || "owner@***";
+      const emailHintEl = document.getElementById("ownerEmailHint");
+      const phoneHintEl = document.getElementById("ownerPhoneHint");
+      if (emailHintEl) emailHintEl.textContent = status.owner_hint || "owner@***";
+      if (phoneHintEl) {
+        phoneHintEl.textContent = status.owner_phone_hint || "Bind your 10-digit phone on sign-in";
+      }
       canClaimFirstRunPasscode = Boolean(status.can_claim_first_run_passcode);
       if (canClaimFirstRunPasscode) {
-        document.getElementById("passcodeModeEyebrow").textContent = "Step 2 · First-Run Vault Setup";
-        document.getElementById("passcodeModeTitle").textContent = "Set Your Private Owner Passcode";
+        document.getElementById("passcodeModeEyebrow").textContent = "First-Run 3-Credential Setup";
+        document.getElementById("passcodeModeTitle").textContent = "Set Admin Email, Phone & Password";
         document.getElementById("passcodeModeDesc").textContent =
-          "First-time setup: create a strong passcode (min 10 chars with letters & numbers) locked exclusively to your owner email.";
+          "First-time setup: bind your authorized Owner Email, 10-digit Admin Phone Number, and a strong Password (min 10 chars with letters & numbers).";
         document.getElementById("adminPasscodeSubmitBtn").textContent =
-          "Set Passcode & Unlock Vault";
+          "Lock Admin Credentials & Unlock";
       } else {
-        document.getElementById("passcodeModeEyebrow").textContent = "Step 2 · Owner Vault Passcode";
-        document.getElementById("passcodeModeTitle").textContent = "Unlock with Private Owner Passcode";
-        document.getElementById("passcodeModeDesc").textContent =
-          "Enter your authorized owner email and private vault passcode.";
+        document.getElementById("passcodeModeEyebrow").textContent = "Strict 3-Credential Admin Gate";
+        document.getElementById("passcodeModeTitle").textContent = "Sign In with Admin Email, Phone & Password";
+        document.getElementById("passcodeModeDesc").textContent = status.owner_phone_configured
+          ? "Enter your authorized Admin Email, 10-digit Admin Phone Number, and Private Password to enter."
+          : "Enter your authorized Admin Email, your 10-digit Admin Phone Number (to lock it permanently), and your Private Password.";
         document.getElementById("adminPasscodeSubmitBtn").textContent =
-          "Unlock Owner Control Vault";
+          "Verify & Unlock Admin Panel";
       }
     } catch {}
   }
@@ -447,8 +453,9 @@
         <td class="mono">${window.escapeHtml(
           isOwner && currentAdminEmail ? currentAdminEmail : "Authorized Primary Owner"
         )}</td>
+        <td class="mono">Locked</td>
         <td><span class="status-label verified">PRIMARY OWNER</span></td>
-        <td>Configured</td>
+        <td>Email + Phone + Password</td>
         <td class="mono">System</td>
         <td class="mono">Permanent</td>
         <td><span style="font-size:0.76rem; color:var(--text-muted);">Protected</span></td>
@@ -460,8 +467,9 @@
       <tr>
         <td><strong>${window.escapeHtml(m.name)}</strong></td>
         <td class="mono">${window.escapeHtml(m.email)}</td>
+        <td class="mono">${window.escapeHtml(m.phone || "Not Set")}</td>
         <td><span class="status-label brand">ADMIN TEAM</span></td>
-        <td>${m.has_passcode ? "Google + Passcode" : "Google Only"}</td>
+        <td>Email + Phone + Password</td>
         <td class="mono">${window.escapeHtml(m.added_by || "Owner")}</td>
         <td class="mono">${window.escapeHtml(String(m.added_at || "").replace("T", " ").slice(0, 19))}</td>
         <td>
@@ -1075,45 +1083,16 @@
     window.psWirePasswordToggles();
     await loadAuthStatus();
 
-    // Primary Owner Auth: Firebase Google Sign-In
-    document.getElementById("ownerGoogleSignInBtn")?.addEventListener("click", async () => {
-      if (!window.psFirebase) {
-        window.psToast("Firebase Auth SDK is still loading. Please try again.", "warning");
-        return;
-      }
-      try {
-        const fbResult = await window.psFirebase.signInOwnerWithGoogle();
-        const resp = await apiFetch("/api/admin/firebase-login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id_token: fbResult.idToken }),
-        });
-        adminToken = resp.admin_token;
-        sessionStorage.setItem(ADMIN_TOKEN_KEY, adminToken);
-        showDashboard(resp.owner_email, resp.admin_role);
-        window.psToast("Authorized Google Account verified! Loading Private Admin Panel...", "success");
-        await loadOverview();
-        if (overviewData) {
-          try {
-            const syncRes = await window.psFirebase.syncOverviewToFirestore(overviewData);
-            window.psToast(
-              `Synced permanently to Firestore (${syncRes.syncedUsers} users, ${syncRes.syncedLedger} money transfers).`,
-              "success"
-            );
-            updateCloudStatusBanner();
-          } catch {}
-        }
-      } catch (err) {
-        window.psToast(err.message || "Google sign-in cancelled or unauthorized.", "error");
-      }
-    });
-
-    // Secondary Owner/Team Auth: First-Run Claim or Admin Passcode Login
-    document.getElementById("adminPasscodeSubmitBtn")?.addEventListener("click", async () => {
-      const owner_email = (document.getElementById("adminEmailInput").value || "").trim();
-      const passcode = document.getElementById("adminPasscodeInput").value;
-      if (!owner_email || !passcode) {
-        window.psToast("Enter your authorized Owner or Admin Team email and private passcode.", "warning");
+    // Strict 3-Credential Admin Gate: Admin Email + Admin Phone Number + Admin Password
+    async function submitAdminLogin() {
+      const owner_email = (document.getElementById("adminEmailInput")?.value || "").trim();
+      const owner_phone = (document.getElementById("adminPhoneInput")?.value || "").trim();
+      const passcode = document.getElementById("adminPasscodeInput")?.value || "";
+      if (!owner_email || !owner_phone || !passcode) {
+        window.psToast(
+          "Enter your authorized Admin Email, 10-digit Admin Phone Number, and Private Password.",
+          "warning"
+        );
         return;
       }
       const endpoint = canClaimFirstRunPasscode
@@ -1123,7 +1102,7 @@
         const resp = await apiFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ owner_email, passcode }),
+          body: JSON.stringify({ owner_email, owner_phone, passcode }),
         });
         adminToken = resp.admin_token;
         sessionStorage.setItem(ADMIN_TOKEN_KEY, adminToken);
@@ -1134,6 +1113,14 @@
         await loadOverview();
       } catch (err) {
         window.psToast(err.message, "error");
+      }
+    }
+
+    document.getElementById("adminPasscodeSubmitBtn")?.addEventListener("click", submitAdminLogin);
+    document.getElementById("adminPasscodeInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitAdminLogin();
       }
     });
 
@@ -1328,7 +1315,7 @@
       }
     });
 
-    // Admin Team Access: Owner Add Team Member
+    // Admin Team Access: Owner Add Team Member (Email + Phone + Password required)
     document.getElementById("addTeamMemberBtn")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
@@ -1339,11 +1326,12 @@
           body: JSON.stringify({
             name: document.getElementById("teamMemberName")?.value || "",
             email: document.getElementById("teamMemberEmail")?.value || "",
+            phone: document.getElementById("teamMemberPhone")?.value || "",
             passcode: document.getElementById("teamMemberPasscode")?.value || "",
           }),
         });
         window.psToast(resp.message, "success");
-        ["teamMemberName", "teamMemberEmail", "teamMemberPasscode"].forEach((id) => {
+        ["teamMemberName", "teamMemberEmail", "teamMemberPhone", "teamMemberPasscode"].forEach((id) => {
           const el = document.getElementById(id);
           if (el) el.value = "";
         });

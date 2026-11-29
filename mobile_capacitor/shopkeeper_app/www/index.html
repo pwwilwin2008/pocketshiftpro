@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <link rel="icon" href="/favicon.ico" />
   <link rel="manifest" href="manifest.json" />
   <title>PocketShift — Merchant Hiring &amp; UPI Console (Year 1 Free)</title>
   <link rel="stylesheet" href="./shared/theme.css" />
@@ -57,7 +58,7 @@
         <div style="display:flex; flex-direction:column; gap:8px; font-size:0.84rem; color:var(--text-secondary);">
           <div>✓ <strong>Year 1 Free (365 days)</strong>, then ₹100/year annual console plan with UPI Auto-Pay</div>
           <div>✓ Built-in Call, WhatsApp &amp; Private Arrival OTP for every accepted student</div>
-          <div>✓ Review Work Progress Reports, rate students 1–5 ★ &amp; Download Full Audit CSV</div>
+          <div>✓ Review Work Progress Reports, approve milestones &amp; Download Full Audit CSV</div>
         </div>
       </div>
 
@@ -210,7 +211,7 @@
         </button>
 
         <div class="sidebar-section-label" style="margin-top:12px;">Switch Portal</div>
-        <a href="/ai/" class="sidebar-btn"><span>PocketShift AI (ChatGPT)</span></a>
+        <a href="/ai/" class="sidebar-btn"><span>PocketShift AI</span></a>
         <a href="/" class="sidebar-btn"><span>Home Page</span></a>
         <a href="/student/" class="sidebar-btn"><span>Student Portal</span></a>
       </aside>
@@ -391,7 +392,7 @@
             <div class="item-header" style="margin-bottom:16px;">
               <div>
                 <span class="eyebrow eyebrow-emerald">Work Progress Report Model</span>
-                <h3 style="font-size:1.25rem; margin-top:4px;">Student Progress Audits, Ratings &amp; CSV Export</h3>
+                <h3 style="font-size:1.25rem; margin-top:4px;">Student Progress Audits &amp; Full Audit CSV Export</h3>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button id="downloadMerchantFullAuditBtn" type="button" class="btn btn-indigo btn-sm">
@@ -550,7 +551,7 @@
                 <span class="kyc-flow-arrow">→</span>
                 <span id="kycStep3Pill" class="kyc-flow-step">3. Original Number &amp; Photo Proof</span>
                 <span class="kyc-flow-arrow">→</span>
-                <span id="kycStep4Pill" class="kyc-flow-step">4. Admin / Provider Approval</span>
+                <span id="kycStep4Pill" class="kyc-flow-step">4. Admin Panel Approval</span>
               </div>
 
               <button id="kycFlowOpenBtn" type="button" class="kyc-flow-trigger" aria-expanded="false">
@@ -627,11 +628,10 @@
             <div id="kycLinkedSummary" class="notice hidden" style="margin-top:16px;"></div>
 
             <div id="kycPendingBox" class="notice notice-amber hidden" style="margin-top:16px;">
-              <div style="font-weight:700; margin-bottom:6px;">KYC Status: Pending Approval</div>
+              <div style="font-weight:700; margin-bottom:6px;">KYC Status: Pending Admin Panel Verification</div>
               <p id="kycPendingHint" style="font-size:0.86rem; margin-bottom:10px;"></p>
               <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-                <input id="kycConfirmCodeInput" type="text" maxlength="6" placeholder="Optional 6-digit provider code" style="max-width:240px;" />
-                <button id="confirmKycBtn" type="button" class="btn btn-emerald">Confirm Provider Code</button>
+                <button id="refreshKycStatusBtn" type="button" class="btn btn-outline btn-sm">Refresh Verification Status</button>
               </div>
             </div>
           </div>
@@ -658,17 +658,6 @@
         <select id="reviewDecision" class="input">
           <option value="approved">Approve Milestone</option>
           <option value="revision_requested">Request Revision</option>
-        </select>
-      </div>
-
-      <div class="form-group">
-        <label for="reviewRating">Student Rating (1–5 Stars)</label>
-        <select id="reviewRating" class="input">
-          <option value="5">5 ★ — Excellent</option>
-          <option value="4">4 ★ — Good</option>
-          <option value="3">3 ★ — Satisfactory</option>
-          <option value="2">2 ★ — Needs Improvement</option>
-          <option value="1">1 ★ — Incomplete</option>
         </select>
       </div>
 

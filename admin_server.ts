@@ -2,10 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
-import express, { type Request, type Response } from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
+import { getAdminPort, isOriginAllowed, isProduction } from "./src/config.ts";
 import { securityHeadersMiddleware } from "./src/security.ts";
-import { loadStoreFromDisk } from "./src/store.ts";
+import { loadStoreFromDisk, saveStoreToDisk } from "./src/store.ts";
 import { adminRouter } from "./src/routes/admin.ts";
 
 dotenv.config();
@@ -17,23 +18,15 @@ const BASE_DIR = __dirname;
 
 const adminApp = express();
 adminApp.disable("x-powered-by");
+adminApp.set("trust proxy", 1);
 
 adminApp.use(
   cors({
     origin: (origin, cb) => {
-      if (!origin) return cb(null, true);
-      if (
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
-        origin.startsWith("capacitor://") ||
-        origin.startsWith("ionic://") ||
-        origin.endsWith(".run.app") ||
-        origin.endsWith(".googleusercontent.com") ||
-        origin.endsWith(".web.app") ||
-        origin.endsWith(".firebaseapp.com")
-      ) {
+      if (isOriginAllowed(origin)) {
         return cb(null, true);
       }
-      return cb(null, true);
+      return cb(null, false);
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -66,6 +59,20 @@ adminApp.get("/api/health", (_req: Request, res: Response) => {
   });
 });
 
+adminApp.get("/robots.txt", (_req: Request, res: Response) => {
+  res.type("text/plain").send("User-agent: *\nDisallow: /\n");
+});
+
+const faviconFile = path.join(BASE_DIR, "favicon.ico");
+adminApp.get("/favicon.ico", (_req: Request, res: Response) => {
+  if (fs.existsSync(faviconFile)) {
+    res.setHeader("Content-Type", "image/jpeg");
+    res.sendFile(faviconFile);
+  } else {
+    res.status(404).end();
+  }
+});
+
 const assetsDir = path.join(BASE_DIR, "src", "assets");
 const sharedDir = path.join(BASE_DIR, "shared");
 const adminDir = path.join(BASE_DIR, "admin_app");
@@ -80,9 +87,32 @@ if (fs.existsSync(adminDir)) {
   adminApp.use("/", express.static(adminDir, { index: "index.html" }));
 }
 
-const ADMIN_PORT = Number.parseInt(process.env.ADMIN_PORT || "4000", 10);
+adminApp.use("/api", (_req: Request, res: Response) => {
+  res.status(404).json({ detail: "Admin API endpoint not found." });
+});
+
+adminApp.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  console.error("PocketShift Admin server error:", err.message);
+  if (!res.headersSent) {
+    res.status(500).json({
+      detail: isProduction() ? "Internal server error." : err.message || "Internal server error.",
+    });
+  }
+});
+
+const ADMIN_PORT = getAdminPort();
 const HOST = "0.0.0.0";
 
-adminApp.listen(ADMIN_PORT, HOST, () => {
+const adminHttpServer = adminApp.listen(ADMIN_PORT, HOST, () => {
   console.log(`PocketShift Private Admin Panel server listening on http://${HOST}:${ADMIN_PORT}`);
 });
+
+function gracefulAdminShutdown(signal: string): void {
+  console.log(`Admin server received ${signal}. Flushing store and shutting down...`);
+  saveStoreToDisk();
+  adminHttpServer.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+
+process.on("SIGTERM", () => gracefulAdminShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulAdminShutdown("SIGINT"));

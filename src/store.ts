@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { getDataDir, normalizeAdminPhone } from "./config.ts";
 import {
   currentYearMonth,
   evaluateSubscription,
@@ -222,9 +222,11 @@ export interface FreeRegistrationPassRecord {
 
 export interface AdminTeamMemberRecord {
   email: string;
+  phone: string | null;
   name: string;
   role: "team";
   passcode_hash: string | null;
+  active: boolean;
   added_by: string;
   added_at: string;
 }
@@ -236,6 +238,7 @@ export interface AdminSnapshotArchiveRecord {
   to_date: string | null;
   saved_at: string;
   saved_by: string;
+  total_rows: number;
   files: Array<{ key: string; heading: string; filename: string; rows: number }>;
 }
 
@@ -251,6 +254,7 @@ export const store = {
   freePasses: new Map<number, FreeRegistrationPassRecord>(),
   adminConfig: {
     owner_email: ADMIN_OWNER_EMAIL,
+    owner_phone: normalizeAdminPhone(process.env.ADMIN_OWNER_PHONE || "") || (null as string | null),
     passcode_hash: null as string | null,
     claimed_at: null as string | null,
     free_registration_test_mode: false,
@@ -270,12 +274,12 @@ export const store = {
 };
 
 registerAdminTeamEmailsResolver(() =>
-  (store.adminConfig.team_members || []).map((m) => m.email)
+  (store.adminConfig.team_members || [])
+    .filter((m) => m.active !== false)
+    .map((m) => m.email)
 );
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DATA_DIR = path.resolve(__dirname, "..", "data");
+const DATA_DIR = getDataDir();
 const DB_FILE = path.join(DATA_DIR, "pocketshift_db.json");
 
 export function saveStoreToDisk(): void {
@@ -313,6 +317,7 @@ export function loadStoreFromDisk(): void {
       nextIds?: Partial<typeof store.nextIds>;
       adminConfig?: {
         owner_email?: string;
+        owner_phone?: string | null;
         passcode_hash?: string | null;
         claimed_at?: string | null;
         free_registration_test_mode?: boolean;
@@ -344,17 +349,32 @@ export function loadStoreFromDisk(): void {
     store.freePasses.clear();
 
     if (parsed.adminConfig) {
+      const envPhone = normalizeAdminPhone(process.env.ADMIN_OWNER_PHONE || "");
+      const savedPhone = normalizeAdminPhone(parsed.adminConfig.owner_phone || "");
       store.adminConfig = {
         owner_email: ADMIN_OWNER_EMAIL,
+        owner_phone: envPhone || savedPhone || null,
         passcode_hash: parsed.adminConfig.passcode_hash ?? null,
         claimed_at: parsed.adminConfig.claimed_at ?? null,
         free_registration_test_mode: Boolean(parsed.adminConfig.free_registration_test_mode),
         free_test_auto_kyc: Boolean(parsed.adminConfig.free_test_auto_kyc),
         team_members: Array.isArray(parsed.adminConfig.team_members)
-          ? parsed.adminConfig.team_members
+          ? parsed.adminConfig.team_members.map((m) => ({
+              ...m,
+              phone: normalizeAdminPhone(m.phone || "") || null,
+              active: m.active !== false,
+            }))
           : [],
         saved_snapshots: Array.isArray(parsed.adminConfig.saved_snapshots)
-          ? parsed.adminConfig.saved_snapshots
+          ? parsed.adminConfig.saved_snapshots.map((s) => ({
+              ...s,
+              total_rows:
+                typeof s.total_rows === "number"
+                  ? s.total_rows
+                  : Array.isArray(s.files)
+                    ? s.files.reduce((sum, f) => sum + (Number(f.rows) || 0), 0)
+                    : 0,
+            }))
           : [],
       };
     }

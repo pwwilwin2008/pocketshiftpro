@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Router, type Request, type Response } from "express";
+import { getDataDir, normalizeAdminPhone } from "../config.ts";
 import {
   computeAnnualExpiryIso,
   currentYearMonth,
@@ -44,9 +44,7 @@ import {
   type UserRecord,
 } from "../store.ts";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const SPREADSHEETS_DIR = path.resolve(__dirname, "..", "..", "data", "master_spreadsheets");
+const SPREADSHEETS_DIR = path.join(getDataDir(), "master_spreadsheets");
 const ARCHIVES_DIR = path.join(SPREADSHEETS_DIR, "archives");
 
 export const adminRouter = Router();
@@ -61,6 +59,12 @@ function maskEmailHint(email: string): string {
   const [local, domain] = email.split("@");
   if (!local || !domain) return "owner@***";
   return `${local.slice(0, 2)}***@${domain}`;
+}
+
+function maskPhone(phone: string): string {
+  const digits = normalizeAdminPhone(phone);
+  if (!digits) return "******";
+  return `${digits.slice(0, 2)}****${digits.slice(-4)}`;
 }
 
 function resolveUserKycSummary(u: UserRecord): {
@@ -303,6 +307,7 @@ function buildAdminOverviewPayload(dateFilter?: { from?: string | null; to?: str
 
   const team_members = (store.adminConfig.team_members || []).map((m) => ({
     email: m.email,
+    phone: m.phone ? maskPhone(m.phone) : "Not Set",
     name: m.name,
     role: m.role,
     has_passcode: Boolean(m.passcode_hash),
@@ -346,12 +351,35 @@ function buildAdminOverviewPayload(dateFilter?: { from?: string | null; to?: str
   };
 }
 
+function resolveConfiguredOwnerPhone(): string {
+  const envPhone = normalizeAdminPhone(process.env.ADMIN_OWNER_PHONE || "");
+  if (envPhone) return envPhone;
+  return normalizeAdminPhone(store.adminConfig.owner_phone || "");
+}
+
+function verifyOwnerPasscode(passcode: string): { ok: boolean; notConfigured?: boolean } {
+  const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+  if (envPasscode) {
+    const a = Buffer.from(passcode);
+    const b = Buffer.from(envPasscode);
+    return { ok: a.length === b.length && crypto.timingSafeEqual(a, b) };
+  }
+  if (store.adminConfig.passcode_hash) {
+    return { ok: verifyPassword(passcode, store.adminConfig.passcode_hash) };
+  }
+  return { ok: false, notConfigured: true };
+}
+
 // Public non-sensitive vault readiness status (no secrets leaked)
 adminRouter.get("/auth-status", (_req: Request, res: Response) => {
   const envPasscodeSet = Boolean((process.env.ADMIN_PASSCODE || "").trim());
   const claimed = Boolean(store.adminConfig.passcode_hash);
+  const ownerPhone = resolveConfiguredOwnerPhone();
   res.json({
     owner_hint: maskEmailHint(ADMIN_OWNER_EMAIL),
+    owner_phone_configured: Boolean(ownerPhone),
+    owner_phone_hint: ownerPhone ? maskPhone(ownerPhone) : null,
+    requires_three_factor: true,
     firebase_google_enabled: true,
     passcode_configured: envPasscodeSet || claimed,
     can_claim_first_run_passcode: !envPasscodeSet && !claimed,
@@ -359,12 +387,20 @@ adminRouter.get("/auth-status", (_req: Request, res: Response) => {
   });
 });
 
-// 1. Firebase Google Owner & Authorized Team Sign-In (verifies real Firebase ID token on server)
+// 1. Firebase Google Verification (strictly requires verified Admin Email + Admin Phone + Admin Password)
 adminRouter.post("/firebase-login", adminAuthRateLimit, async (req: Request, res: Response) => {
-  const body = (req.body || {}) as { id_token?: string };
+  const body = (req.body || {}) as {
+    id_token?: string;
+    owner_phone?: string;
+    passcode?: string;
+  };
   const idToken = String(body.id_token || "").trim();
-  if (!idToken) {
-    res.status(400).json({ detail: "Firebase ID token is required." });
+  const phone = normalizeAdminPhone(body.owner_phone || "");
+  const passcode = String(body.passcode || "");
+  if (!idToken || !phone || !passcode) {
+    res.status(403).json({
+      detail: "Admin Panel access strictly requires Admin Email, 10-digit Admin Phone Number, and Admin Password.",
+    });
     return;
   }
 
@@ -374,41 +410,92 @@ adminRouter.post("/firebase-login", adminAuthRateLimit, async (req: Request, res
     return;
   }
 
-  const adminRole = resolveAdminRole(verified.email) || "team";
-  const token = createAdminSessionToken(verified.email, adminRole);
+  const email = verified.email.trim().toLowerCase();
+  if (email === ADMIN_OWNER_EMAIL) {
+    const passCheck = verifyOwnerPasscode(passcode);
+    const configuredPhone = resolveConfiguredOwnerPhone();
+    if (!passCheck.ok || (configuredPhone && configuredPhone !== phone)) {
+      res.status(403).json({ detail: "Invalid Admin Email, Phone Number, or Password." });
+      return;
+    }
+    if (!configuredPhone) {
+      store.adminConfig.owner_phone = phone;
+      saveStoreToDisk();
+    }
+    const token = createAdminSessionToken(ADMIN_OWNER_EMAIL, "owner");
+    res.json({
+      admin_token: token,
+      owner_email: ADMIN_OWNER_EMAIL,
+      admin_role: "owner",
+      auth_mode: "firebase_three_factor_verified",
+    });
+    return;
+  }
+
+  const member = (store.adminConfig.team_members || []).find(
+    (m) => m.active && m.email.toLowerCase() === email
+  );
+  if (
+    !member ||
+    !member.phone ||
+    normalizeAdminPhone(member.phone) !== phone ||
+    !member.passcode_hash ||
+    !verifyPassword(passcode, member.passcode_hash)
+  ) {
+    res.status(403).json({ detail: "Invalid Admin Team Email, Phone Number, or Password." });
+    return;
+  }
+
+  const adminRole = resolveAdminRole(email) || "team";
+  const token = createAdminSessionToken(email, adminRole);
   res.json({
     admin_token: token,
-    owner_email: verified.email,
+    owner_email: email,
     admin_role: adminRole,
-    auth_mode: "firebase_google_verified",
+    auth_mode: "firebase_three_factor_verified",
   });
 });
 
-// 2. Atomic First-Run Owner Vault Passcode Claim (locked forever once claimed)
+// 2. Atomic First-Run Owner Vault Setup (Locks Owner Email + Owner Phone + Passcode)
 adminRouter.post("/claim-passcode", adminAuthRateLimit, (req: Request, res: Response) => {
   const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
   if (envPasscode || store.adminConfig.passcode_hash) {
     res.status(409).json({
-      detail: "Owner Vault passcode is already configured. Sign in using your existing owner credentials.",
+      detail: "Owner Vault credentials are already configured. Sign in with your Admin Email, Phone Number, and Password.",
     });
     return;
   }
 
-  const body = (req.body || {}) as { owner_email?: string; passcode?: string };
+  const body = (req.body || {}) as {
+    owner_email?: string;
+    owner_phone?: string;
+    passcode?: string;
+  };
   const email = String(body.owner_email || "").trim().toLowerCase();
+  const phone = normalizeAdminPhone(body.owner_phone || "");
   const passcode = String(body.passcode || "");
 
   if (email !== ADMIN_OWNER_EMAIL) {
-    res.status(403).json({ detail: "Owner email does not match the authorized application owner." });
+    res.status(403).json({ detail: "Admin email does not match the authorized application owner." });
+    return;
+  }
+  if (!phone) {
+    res.status(400).json({ detail: "Enter a valid 10-digit Admin Phone Number." });
+    return;
+  }
+  const envPhone = normalizeAdminPhone(process.env.ADMIN_OWNER_PHONE || "");
+  if (envPhone && envPhone !== phone) {
+    res.status(403).json({ detail: "Admin phone number does not match the configured owner phone." });
     return;
   }
   if (passcode.length < 10 || !/[A-Za-z]/.test(passcode) || !/\d/.test(passcode)) {
     res.status(400).json({
-      detail: "Owner Vault passcode must be at least 10 characters with letters and numbers.",
+      detail: "Admin Password must be at least 10 characters with letters and numbers.",
     });
     return;
   }
 
+  store.adminConfig.owner_phone = envPhone || phone;
   store.adminConfig.passcode_hash = hashPassword(passcode);
   store.adminConfig.claimed_at = new Date().toISOString();
   saveStoreToDisk();
@@ -418,41 +505,55 @@ adminRouter.post("/claim-passcode", adminAuthRateLimit, (req: Request, res: Resp
     admin_token: token,
     owner_email: ADMIN_OWNER_EMAIL,
     admin_role: "owner",
-    auth_mode: "owner_passcode_claimed",
-    message: "Owner Vault passcode locked and activated.",
+    auth_mode: "owner_three_factor_claimed",
+    message: "Admin Email, Phone Number, and Password locked and activated.",
   });
 });
 
-// 3. Owner & Authorized Admin Team Vault Passcode Login
+// 3. Strict 3-Credential Admin Login (Admin Email + Admin Phone Number + Admin Password)
 adminRouter.post("/passcode-login", adminAuthRateLimit, (req: Request, res: Response) => {
-  const body = (req.body || {}) as { owner_email?: string; passcode?: string };
+  const body = (req.body || {}) as {
+    owner_email?: string;
+    owner_phone?: string;
+    passcode?: string;
+  };
   const email = String(body.owner_email || "").trim().toLowerCase();
+  const phone = normalizeAdminPhone(body.owner_phone || "");
   const passcode = String(body.passcode || "");
 
-  if (!email || !passcode) {
-    res.status(403).json({ detail: "Invalid owner or team admin credentials." });
+  if (!email || !phone || !passcode) {
+    res.status(403).json({
+      detail: "Enter your authorized Admin Email, 10-digit Admin Phone Number, and Password.",
+    });
     return;
   }
 
   if (email === ADMIN_OWNER_EMAIL) {
-    const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
-    let matched = false;
-    if (envPasscode) {
-      const a = Buffer.from(passcode);
-      const b = Buffer.from(envPasscode);
-      matched = a.length === b.length && crypto.timingSafeEqual(a, b);
-    } else if (store.adminConfig.passcode_hash) {
-      matched = verifyPassword(passcode, store.adminConfig.passcode_hash);
-    } else {
+    const passCheck = verifyOwnerPasscode(passcode);
+    if (passCheck.notConfigured) {
       res.status(400).json({
-        detail: "Owner Vault passcode not configured yet. Sign in with Google or set your first-run passcode.",
+        detail: "Admin Vault is not initialized yet. Complete first-run Admin Email, Phone & Password setup.",
       });
       return;
     }
-
-    if (!matched) {
-      res.status(403).json({ detail: "Invalid owner credentials." });
+    if (!passCheck.ok) {
+      res.status(403).json({ detail: "Invalid Admin Email, Phone Number, or Password." });
       return;
+    }
+
+    const configuredPhone = resolveConfiguredOwnerPhone();
+    if (configuredPhone) {
+      const a = Buffer.from(phone);
+      const b = Buffer.from(configuredPhone);
+      const phoneMatched = a.length === b.length && crypto.timingSafeEqual(a, b);
+      if (!phoneMatched) {
+        res.status(403).json({ detail: "Invalid Admin Email, Phone Number, or Password." });
+        return;
+      }
+    } else {
+      // One-time secure binding of Owner Admin Phone for vaults initialized prior to 3-factor upgrade
+      store.adminConfig.owner_phone = phone;
+      saveStoreToDisk();
     }
 
     const token = createAdminSessionToken(ADMIN_OWNER_EMAIL, "owner");
@@ -460,17 +561,28 @@ adminRouter.post("/passcode-login", adminAuthRateLimit, (req: Request, res: Resp
       admin_token: token,
       owner_email: ADMIN_OWNER_EMAIL,
       admin_role: "owner",
-      auth_mode: "owner_passcode_verified",
+      auth_mode: "owner_three_factor_verified",
+      message: configuredPhone
+        ? "Admin Panel unlocked."
+        : "Admin Phone Number bound and locked for future sign-ins. Welcome!",
     });
     return;
   }
 
-  // Check Owner-authorized Admin Team members
+  // Check Owner-authorized Admin Team members (requires Email + Phone + Password)
   const member = (store.adminConfig.team_members || []).find(
     (m) => m.active && m.email.toLowerCase() === email
   );
-  if (!member || !member.passcode_hash || !verifyPassword(passcode, member.passcode_hash)) {
-    res.status(403).json({ detail: "Access denied. Only the Owner and authorized Admin Team can enter." });
+  if (
+    !member ||
+    !member.phone ||
+    normalizeAdminPhone(member.phone) !== phone ||
+    !member.passcode_hash ||
+    !verifyPassword(passcode, member.passcode_hash)
+  ) {
+    res.status(403).json({
+      detail: "Access denied. Invalid Admin Email, Phone Number, or Password.",
+    });
     return;
   }
 
@@ -479,7 +591,7 @@ adminRouter.post("/passcode-login", adminAuthRateLimit, (req: Request, res: Resp
     admin_token: token,
     owner_email: member.email.toLowerCase(),
     admin_role: "team",
-    auth_mode: "team_passcode_verified",
+    auth_mode: "team_three_factor_verified",
   });
 });
 
@@ -501,9 +613,15 @@ adminRouter.post(
   requireAdminOwner,
   requirePrimaryOwner,
   (req: AdminAuthenticatedRequest, res: Response) => {
-    const body = (req.body || {}) as { name?: string; email?: string; passcode?: string };
+    const body = (req.body || {}) as {
+      name?: string;
+      email?: string;
+      phone?: string;
+      passcode?: string;
+    };
     const name = String(body.name || "").trim();
     const email = String(body.email || "").trim().toLowerCase();
+    const phone = normalizeAdminPhone(body.phone || "");
     const passcode = String(body.passcode || "").trim();
 
     if (!name || name.length < 2) {
@@ -514,16 +632,22 @@ adminRouter.post(
       res.status(400).json({ detail: "Enter a valid team member email address." });
       return;
     }
+    if (!phone) {
+      res.status(400).json({ detail: "Enter a valid 10-digit mobile number for the team member." });
+      return;
+    }
     if (email === ADMIN_OWNER_EMAIL) {
       res.status(400).json({ detail: "Primary owner already has permanent full access." });
       return;
     }
-    if (passcode) {
-      const pwdCheck = validatePasswordStrength(passcode);
-      if (!pwdCheck.valid) {
-        res.status(400).json({ detail: pwdCheck.error });
-        return;
-      }
+    if (!passcode) {
+      res.status(400).json({ detail: "Set a team password (min 8 chars with letters & numbers)." });
+      return;
+    }
+    const pwdCheck = validatePasswordStrength(passcode);
+    if (!pwdCheck.valid) {
+      res.status(400).json({ detail: pwdCheck.error });
+      return;
     }
 
     const existingIdx = store.adminConfig.team_members.findIndex(
@@ -531,9 +655,10 @@ adminRouter.post(
     );
     const record = {
       email,
+      phone,
       name,
       role: "team" as const,
-      passcode_hash: passcode ? hashPassword(passcode) : null,
+      passcode_hash: hashPassword(passcode),
       active: true,
       added_by: req.adminEmail || ADMIN_OWNER_EMAIL,
       added_at: new Date().toISOString(),
@@ -546,9 +671,10 @@ adminRouter.post(
     saveStoreToDisk();
 
     res.json({
-      message: `Authorized Admin Team access granted to ${name} (${email}).`,
+      message: `Authorized Admin Team access granted to ${name} (${email} · ${maskPhone(phone)}).`,
       team_members: store.adminConfig.team_members.map((m) => ({
         email: m.email,
+        phone: m.phone ? maskPhone(m.phone) : "Not Set",
         name: m.name,
         role: m.role,
         has_passcode: Boolean(m.passcode_hash),

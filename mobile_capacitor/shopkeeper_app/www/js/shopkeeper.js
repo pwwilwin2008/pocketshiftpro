@@ -137,7 +137,7 @@
     } else if (currentUser.kyc_status === "pending") {
       kycEl.textContent = "Pending";
       kycEl.style.color = "var(--amber)";
-      kycSub.textContent = "Awaiting provider check";
+      kycSub.textContent = "Pending Admin Panel review";
       sideKyc.textContent = "Pending";
       sideKyc.style.color = "var(--amber)";
     } else {
@@ -160,10 +160,10 @@
       banner.classList.remove("hidden");
       bannerText.textContent =
         currentUser.kyc_status === "pending"
-          ? "KYC Verification Pending: Wait for Owner Admin approval or confirm your provider code to unlock your Verified Shield Badge and vacancy publishing."
-          : "Mandatory KYC Required: Submit Aadhaar, PAN, or Driving Licence with photo proof to earn your Verified Shield Badge and publish vacancies.";
+          ? "KYC Verification Pending: Your ID & photo proof are under review by the PocketShift Admin Team. Once approved, your Verified Shield Badge will unlock automatically."
+          : "Mandatory KYC Required: Submit Aadhaar, PAN, or Driving Licence with photo proof for Admin Panel verification.";
       if (bannerBtn) {
-        bannerBtn.textContent = "Complete KYC";
+        bannerBtn.textContent = "View KYC Status";
         bannerBtn.onclick = () => switchView("viewKyc");
       }
     } else {
@@ -244,9 +244,6 @@
                         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                           <strong>${window.escapeHtml(a.student_name)}</strong>
                           ${vBadge}
-                          <span class="mono" style="font-size:0.8rem;">${Number(
-                            a.rating || 5
-                          ).toFixed(1)} ★</span>
                         </div>
                         <div style="font-size:0.8rem; color:var(--text-secondary);">
                           ${window.escapeHtml(a.institution_type)} · Skills: ${window.escapeHtml(
@@ -487,9 +484,7 @@
               r.merchant_feedback
                 ? `<div class="notice ${
                     r.status === "approved" ? "notice-emerald" : "notice-amber"
-                  }"><strong>Your Review${
-                    r.merchant_rating ? ` (${r.merchant_rating}/5 ★)` : ""
-                  }:</strong> ${window.escapeHtml(r.merchant_feedback)}</div>`
+                  }"><strong>Your Review:</strong> ${window.escapeHtml(r.merchant_feedback)}</div>`
                 : ""
             }
 
@@ -991,9 +986,8 @@
       const pendingBox = document.getElementById("kycPendingBox");
       if (data.kyc_status === "pending") {
         pendingBox.classList.remove("hidden");
-        document.getElementById("kycPendingHint").textContent = data.pending_confirmation_code
-          ? `Your ID is queued for Admin Approval (Ref: ${data.kyc_provider_ref || ""}). You can wait for Owner Admin approval or confirm immediately with provider code ${data.pending_confirmation_code}.`
-          : `Your ID is queued for Admin Approval (Ref: ${data.kyc_provider_ref || ""}).`;
+        document.getElementById("kycPendingHint").textContent =
+          `Your ID & photo proof are queued for verification in the private PocketShift Admin Panel (Ref: ${data.kyc_provider_ref || ""}). Tap Refresh Verification Status once reviewed.`;
       } else {
         pendingBox.classList.add("hidden");
       }
@@ -1424,7 +1418,6 @@
           headers: authHeaders(),
           body: JSON.stringify({
             decision: document.getElementById("reviewDecision").value,
-            merchant_rating: Number(document.getElementById("reviewRating").value),
             merchant_feedback: document.getElementById("reviewFeedback").value,
           }),
         });
@@ -1563,17 +1556,14 @@
       }
     });
 
-    document.getElementById("confirmKycBtn").addEventListener("click", async () => {
+    document.getElementById("refreshKycStatusBtn")?.addEventListener("click", async () => {
       try {
         const resp = await apiFetch("/api/auth/kyc-check-status", {
           method: "POST",
           headers: authHeaders(),
-          body: JSON.stringify({
-            confirmation_code: document.getElementById("kycConfirmCodeInput").value,
-          }),
+          body: JSON.stringify({}),
         });
-        window.psToast(resp.message, "success");
-        document.getElementById("kycConfirmCodeInput").value = "";
+        window.psToast(resp.message, resp.kyc_verified ? "success" : "info");
         loadKycStatus();
       } catch (err) {
         window.psToast(err.message, "error");

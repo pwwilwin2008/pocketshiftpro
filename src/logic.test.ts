@@ -493,4 +493,54 @@ test("KYC submission strictly requires Admin Panel approval and cannot self-veri
   assert.equal(mockUser.kyc_verified, false);
 });
 
+test("normalizeAdminPhone normalizes 10-digit, 0-prefixed, and +91 Indian numbers and rejects invalid inputs", async () => {
+  const { normalizeAdminPhone } = await import("./config.ts");
+
+  assert.equal(normalizeAdminPhone("9847011223"), "9847011223");
+  assert.equal(normalizeAdminPhone("+91 98470-11223"), "9847011223");
+  assert.equal(normalizeAdminPhone("919847011223"), "9847011223");
+  assert.equal(normalizeAdminPhone("09847011223"), "9847011223");
+  assert.equal(normalizeAdminPhone("12345"), "");
+  assert.equal(normalizeAdminPhone("1234567890123"), "");
+  assert.equal(normalizeAdminPhone(""), "");
+  assert.equal(normalizeAdminPhone(null), "");
+});
+
+test("isOriginAllowed permits trusted origins and custom ALLOWED_ORIGINS while blocking untrusted domains", async () => {
+  const { isOriginAllowed } = await import("./config.ts");
+
+  // Same-origin / server-to-server requests without Origin header
+  assert.equal(isOriginAllowed(undefined, ""), true);
+  // Local dev & mobile Capacitor origins
+  assert.equal(isOriginAllowed("http://localhost:3000", ""), true);
+  assert.equal(isOriginAllowed("http://127.0.0.1:4000", ""), true);
+  assert.equal(isOriginAllowed("capacitor://localhost", ""), true);
+  // Hosted cloud platforms
+  assert.equal(isOriginAllowed("https://pocketshift-prod.run.app", ""), true);
+  assert.equal(isOriginAllowed("https://pocketshift.onrender.com", ""), true);
+  // Explicit custom domains via ALLOWED_ORIGINS
+  assert.equal(
+    isOriginAllowed("https://pocketshift.in", "https://pocketshift.in, https://admin.pocketshift.in/"),
+    true
+  );
+  assert.equal(
+    isOriginAllowed("https://admin.pocketshift.in", "https://pocketshift.in, https://admin.pocketshift.in/"),
+    true
+  );
+  // Untrusted third-party domains must be rejected
+  assert.equal(isOriginAllowed("https://evil.example.com", "https://pocketshift.in"), false);
+  assert.equal(isOriginAllowed("https://pocketshift.in.evil.com", "https://pocketshift.in"), false);
+});
+
+test("resolveConfiguredOwnerEmail defaults to wilwin2008pw@gmail.com and ignores malformed env typos", async () => {
+  const { resolveConfiguredOwnerEmail } = await import("./security.ts");
+
+  assert.equal(resolveConfiguredOwnerEmail(undefined), "wilwin2008pw@gmail.com");
+  assert.equal(resolveConfiguredOwnerEmail(""), "wilwin2008pw@gmail.com");
+  assert.equal(resolveConfiguredOwnerEmail("wilwin2008@pw"), "wilwin2008pw@gmail.com");
+  assert.equal(resolveConfiguredOwnerEmail("WILWIN2008PW@GMAIL.COM"), "wilwin2008pw@gmail.com");
+  assert.equal(resolveConfiguredOwnerEmail("owner@pocketshift.in"), "owner@pocketshift.in");
+});
+
+
 

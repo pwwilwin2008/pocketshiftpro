@@ -13,6 +13,7 @@ test("firestore.rules enforces default-deny, owner email verification, and immut
 
   // Strict owner check with email_verified
   assert.match(src, /request\.auth\.token\.email\s*==\s*'wilwin2008pw@gmail\.com'/);
+  assert.equal(src.includes("'wilwin2008@gmail.com'"), false);
   assert.match(src, /request\.auth\.token\.email_verified\s*==\s*true/);
 
   // Financial ledger immutability (no client update or delete)

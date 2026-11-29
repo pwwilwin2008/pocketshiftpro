@@ -1,18 +1,15 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { getDataDir } from "./config.ts";
 
 function resolveServerSecret(): string {
   const envSecret = (process.env.SECRET_KEY || "").trim();
   if (envSecret && envSecret.length >= 24) return envSecret;
   // Derive deterministic local secret persisted only in data/.server_key (never hardcoded)
-  const dataDir = path.resolve(__dirname, "..", "data");
+  const dataDir = getDataDir();
   const keyFile = path.join(dataDir, ".server_key");
   try {
     if (fs.existsSync(keyFile)) {
@@ -31,11 +28,17 @@ function resolveServerSecret(): string {
 export const SERVER_SIGNING_KEY = resolveServerSecret();
 const AES_KEY = crypto.createHash("sha256").update(SERVER_SIGNING_KEY).digest();
 
-export const ADMIN_OWNER_EMAIL = (
-  process.env.ADMIN_OWNER_EMAIL || "wilwin2008pw@gmail.com"
-)
-  .trim()
-  .toLowerCase();
+export const DEFAULT_ADMIN_OWNER_EMAIL = "wilwin2008pw@gmail.com";
+
+export function resolveConfiguredOwnerEmail(envValue: string | undefined): string {
+  const clean = String(envValue || "").trim().toLowerCase();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+    return clean;
+  }
+  return DEFAULT_ADMIN_OWNER_EMAIL;
+}
+
+export const ADMIN_OWNER_EMAIL = resolveConfiguredOwnerEmail(process.env.ADMIN_OWNER_EMAIL);
 
 // --- PASSWORD HASHING (Per-User Random Salt + scrypt + Constant-Time Compare) ---
 export function validatePasswordStrength(password: string): { valid: boolean; error?: string } {

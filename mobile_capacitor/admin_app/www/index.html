@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <meta name="theme-color" content="#0b1224" />
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="manifest" href="manifest.json" />
+  <title>PocketShift — Separate Owner &amp; Team Admin Panel</title>
+  <link rel="stylesheet" href="./shared/theme.css" />
+</head>
+<body>
+  <canvas id="aiNeuralCanvas" aria-hidden="true"></canvas>
+
+  <div class="page-layer">
+    <div id="drawerOverlay" class="drawer-overlay"></div>
+
+    <header class="site-header">
+      <div style="display:flex; align-items:center; gap:12px;">
+        <button id="mobileMenuBtn" class="mobile-menu-btn hidden" type="button" aria-label="Toggle Menu">☰</button>
+        <div class="brand-link" style="cursor:default;">
+          <span class="brand-mark">PS</span>
+          <span>Pocket<span class="brand-accent">Shift</span></span>
+        </div>
+        <span class="status-label pending">Private Owner &amp; Team Admin</span>
+      </div>
+
+      <div class="header-actions">
+        <span id="adminOwnerBadge" class="mono hidden" style="font-size:0.78rem; color:var(--text-secondary);"></span>
+        <button id="refreshOverviewBtn" class="btn btn-outline btn-sm hidden" type="button">Refresh Live Data</button>
+        <button id="adminLogoutBtn" class="btn btn-ghost btn-sm hidden" type="button">Lock Vault</button>
+      </div>
+    </header>
+
+    <!-- OWNER-ONLY AUTHENTICATION GATE -->
+    <div id="adminAuthSection" class="auth-wrapper" style="max-width:960px;">
+      <div class="panel-dark" style="display:flex; flex-direction:column; justify-content:space-between; gap:20px;">
+        <div>
+          <span class="eyebrow eyebrow-amber">Restricted Access · Owner &amp; Authorized Team Only</span>
+          <h1 style="font-size:1.9rem; line-height:1.15; margin:10px 0 12px;">
+            Separate PocketShift Admin Panel &amp; Permanent Data Vault.
+          </h1>
+          <p style="font-size:0.9rem;">
+            This standalone private web &amp; mobile Admin Panel is completely hidden from Student and Merchant apps. Only the Primary Owner and Owner-authorized Admin Team can review &amp; approve KYC submissions, manage ₹0 free registrations, filter data by date, save permanent snapshots, and download spreadsheets anytime.
+          </p>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:10px; font-size:0.84rem; color:#cbd5e1;">
+          <div>✓ Primary Owner: <strong id="ownerEmailHint" class="mono" style="color:var(--emerald);">loading...</strong></div>
+          <div>✓ Bound Admin Phone: <strong id="ownerPhoneHint" class="mono" style="color:var(--emerald);">Checking...</strong></div>
+          <div>✓ Permanent Cloud Database: <strong>Firebase Firestore</strong> + Encrypted Disk Vault</div>
+          <div>✓ Date-Filtered Spreadsheets + Permanent Saved Snapshot Archives (Download Anytime)</div>
+          <div>✓ 100% Admin-Controlled Free Registration &amp; Admin-Panel-Only KYC Approval</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <span class="eyebrow" id="passcodeModeEyebrow">Strict 3-Credential Admin Gate</span>
+        <h2 id="passcodeModeTitle" style="font-size:1.4rem; margin:6px 0 8px;">Sign In with Admin Email, Phone &amp; Password</h2>
+        <p id="passcodeModeDesc" style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:16px;">
+          Entry inside the Admin Panel is strictly locked to verified Admin Email, 10-digit Admin Phone Number, and Private Admin Password.
+        </p>
+
+        <div class="form-group">
+          <label for="adminEmailInput">Authorized Admin Email *</label>
+          <input id="adminEmailInput" type="email" placeholder="Enter authorized admin email" autocomplete="username" />
+        </div>
+        <div class="form-group">
+          <label for="adminPhoneInput">Authorized Admin Phone Number *</label>
+          <input id="adminPhoneInput" type="tel" placeholder="10-digit admin mobile number" autocomplete="tel" />
+        </div>
+        <div class="form-group">
+          <label for="adminPasscodeInput" id="adminPasscodeLabel">Private Admin Password *</label>
+          <div class="password-wrap">
+            <input id="adminPasscodeInput" type="password" placeholder="Min 10 chars with letters &amp; numbers" autocomplete="current-password" />
+            <button type="button" class="password-toggle-btn" data-target="adminPasscodeInput">Show</button>
+          </div>
+        </div>
+
+        <button id="adminPasscodeSubmitBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
+          Verify &amp; Unlock Admin Panel
+        </button>
+
+        <p style="font-size:0.76rem; color:var(--text-muted); margin-top:12px;">
+          Once unlocked, you can sync all records permanently to Firebase Firestore from the Master Spreadsheets toolbar.
+        </p>
+      </div>
+    </div>
+
+    <!-- PRIVATE ADMIN DASHBOARD -->
+    <div id="adminDashboardSection" class="workspace-shell hidden">
+      <aside id="workspaceSidebar" class="workspace-sidebar">
+        <div class="sidebar-section-label">Owner Command</div>
+        <button type="button" class="sidebar-btn active" data-view="viewSpreadsheet">
+          <span>Master Data Spreadsheets</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewKycQueue">
+          <span>KYC Approval Queue</span>
+          <span id="sidebarPendingKyc" class="mono" style="font-size:0.75rem; color:var(--amber);">0</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewFreeStudent">
+          <span>Free Registration &amp; Test</span>
+          <span id="sidebarTestModeBadge" class="mono" style="font-size:0.7rem; color:var(--emerald);"></span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewUsersControl">
+          <span>Control Students &amp; Merchants</span>
+          <span id="sidebarTotalUsers" class="mono" style="font-size:0.75rem;">0</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewTeamAccess">
+          <span>Admin Team Access</span>
+          <span id="sidebarTeamCount" class="mono" style="font-size:0.75rem;">1</span>
+        </button>
+
+        <div class="sidebar-section-label" style="margin-top:12px;">Connected Portals</div>
+        <a href="/student/" class="sidebar-btn" target="_blank" rel="noopener noreferrer"><span>Open Student App ↗</span></a>
+        <a href="/shopkeeper/" class="sidebar-btn" target="_blank" rel="noopener noreferrer"><span>Open Merchant Console ↗</span></a>
+        <a href="/ai/" class="sidebar-btn" target="_blank" rel="noopener noreferrer"><span>Open PocketShift AI ↗</span></a>
+        <a href="/" class="sidebar-btn" target="_blank" rel="noopener noreferrer"><span>Open Landing Page ↗</span></a>
+      </aside>
+
+      <main class="workspace-main">
+        <!-- Executive KPI Strip -->
+        <div class="panel" style="margin-bottom:20px;">
+          <div class="item-header" style="margin-bottom:16px;">
+            <div>
+              <span class="eyebrow eyebrow-emerald">Live Master Database</span>
+              <h1 style="font-size:1.55rem; margin-top:4px;">PocketShift Owner Operations Center</h1>
+              <p id="cloudSyncMeta" style="font-size:0.84rem; color:var(--text-secondary); margin-top:2px;">
+                Permanent Firestore + Encrypted Local Vault ready.
+              </p>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button id="syncFirestoreBtn" type="button" class="btn btn-primary btn-sm">
+                Sync All to Permanent Firestore
+              </button>
+              <button id="exportAllCsvBtn" type="button" class="btn btn-indigo btn-sm">
+                Download Full Master Workbook (.csv)
+              </button>
+            </div>
+          </div>
+
+          <div class="grid-4">
+            <div class="kpi-card">
+              <span class="kpi-label">Registered Accounts</span>
+              <span id="kpiTotalUsers" class="kpi-value mono">0</span>
+              <span id="kpiUserSplit" class="kpi-sub">0 Students · 0 Merchants</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Pending KYC Queue</span>
+              <span id="kpiPendingKyc" class="kpi-value mono" style="color:var(--amber);">0</span>
+              <span id="kpiVerifiedKyc" class="kpi-sub">0 Verified Shield active</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Total Money Volume</span>
+              <span id="kpiMoneyVol" class="kpi-value mono" style="color:var(--emerald);">₹0</span>
+              <span id="kpiTxCount" class="kpi-sub">0 immutable ledger entries</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Shifts &amp; Free Passes</span>
+              <span id="kpiShiftsCount" class="kpi-value mono">0</span>
+              <span id="kpiFreePasses" class="kpi-sub">0 Admin ₹0 Free Passes</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 1: ALL 6 MASTER DATA SPREADSHEETS WITH DATE FILTER & PERMANENT SAVED ARCHIVES -->
+        <section id="viewSpreadsheet" class="admin-view">
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:14px;">
+              <div>
+                <span class="eyebrow eyebrow-emerald">Permanent Date-Filtered Master Vault</span>
+                <h2 style="font-size:1.25rem; margin-top:4px;">All 6 Master Data Spreadsheets (Filter by Date, Save &amp; Download Anytime)</h2>
+                <p style="font-size:0.84rem; color:var(--text-secondary); margin-top:2px;">
+                  Every record from both the Student App and Merchant Console is stored permanently in the database. Filter by date range, save dated permanent archives, and download any spreadsheet whenever you want.
+                </p>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <input id="sheetSearchInput" type="search" placeholder="Search all spreadsheets (name, phone, UTR)..." style="width:260px;" />
+              </div>
+            </div>
+
+            <!-- Date Range Filter & Permanent Snapshot Saver -->
+            <div style="background:var(--bg-canvas-alt); border:1px solid var(--border-subtle); border-radius:12px; padding:14px; margin-bottom:14px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                  <span class="eyebrow eyebrow-amber" style="margin-right:4px;">Date Filter:</span>
+                  <button type="button" class="preset-btn selected date-preset-btn" data-preset="all">All Dates</button>
+                  <button type="button" class="preset-btn date-preset-btn" data-preset="today">Today</button>
+                  <button type="button" class="preset-btn date-preset-btn" data-preset="7d">Last 7 Days</button>
+                  <button type="button" class="preset-btn date-preset-btn" data-preset="30d">Last 30 Days</button>
+                  <button type="button" class="preset-btn date-preset-btn" data-preset="month">This Month</button>
+                </div>
+                <span id="activeDateRangeBadge" class="status-label verified">Showing: All Dates</span>
+              </div>
+
+              <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:end;">
+                <div class="form-group" style="margin-bottom:0; min-width:155px;">
+                  <label for="sheetDateFrom">From Date</label>
+                  <input id="sheetDateFrom" type="date" />
+                </div>
+                <div class="form-group" style="margin-bottom:0; min-width:155px;">
+                  <label for="sheetDateTo">To Date</label>
+                  <input id="sheetDateTo" type="date" />
+                </div>
+                <button id="applyDateFilterBtn" type="button" class="btn btn-indigo btn-sm">Apply Date Filter</button>
+                <button id="clearDateFilterBtn" type="button" class="btn btn-ghost btn-sm">Clear Dates</button>
+
+                <div class="form-group" style="flex:1; min-width:200px; margin-bottom:0;">
+                  <label for="snapshotLabelInput">Archive Snapshot Name (Optional)</label>
+                  <input id="snapshotLabelInput" type="text" placeholder="e.g., Monthly Audit / Weekly Backup" />
+                </div>
+                <button id="saveAllSnapshotsBtn" type="button" class="btn btn-primary btn-sm">
+                  Save Permanent Snapshot
+                </button>
+              </div>
+            </div>
+
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+              <button type="button" class="preset-btn selected sheet-tab-btn" data-sheet="all">All 6 Stacked (One-by-One)</button>
+              <button type="button" class="preset-btn sheet-tab-btn" data-sheet="users">1. All Users</button>
+              <button type="button" class="preset-btn sheet-tab-btn" data-sheet="kyc">2. KYC &amp; Photo Proofs</button>
+              <button type="button" class="preset-btn sheet-tab-btn" data-sheet="money">3. Money Transfers &amp; Ledger</button>
+              <button type="button" class="preset-btn sheet-tab-btn" data-sheet="shifts">4. Posted Shifts</button>
+              <button type="button" class="preset-btn sheet-tab-btn" data-sheet="reports">5. Work Progress Reports</button>
+              <button type="button" class="preset-btn sheet-tab-btn" data-sheet="free_passes">6. Free Reg Allowlist</button>
+            </div>
+
+            <div id="snapshotSavedMeta" class="notice notice-emerald hidden" style="font-size:0.81rem;"></div>
+          </div>
+
+          <!-- Saved Permanent Snapshots Archive (Download Anytime) -->
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:10px;">
+              <div>
+                <span class="eyebrow">Permanent Archive Vault</span>
+                <h3 style="font-size:1.06rem; margin-top:2px;">Saved Spreadsheet Snapshots (Download Anytime)</h3>
+              </div>
+              <span id="savedSnapshotsCountBadge" class="mono" style="font-size:0.8rem; color:var(--text-secondary);">0 saved</span>
+            </div>
+            <div class="sheet-table-wrap" style="max-height:240px; overflow-y:auto;">
+              <table class="sheet-table">
+                <thead>
+                  <tr>
+                    <th>Snapshot Label</th>
+                    <th>Date Range</th>
+                    <th>Saved At (UTC)</th>
+                    <th>Saved By</th>
+                    <th>Total Rows</th>
+                    <th>Download Anytime</th>
+                  </tr>
+                </thead>
+                <tbody id="savedSnapshotsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Stacked Spreadsheets Container -->
+          <div id="stackedSpreadsheetsContainer"></div>
+        </section>
+
+        <!-- VIEW 2: KYC APPROVAL QUEUE -->
+        <section id="viewKycQueue" class="admin-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <span class="eyebrow eyebrow-emerald">Identity Verification Control</span>
+            <h2 style="font-size:1.22rem; margin-top:4px;">KYC Verification Approvals (Students &amp; Merchants)</h2>
+            <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:4px;">
+              Review original government ID numbers and uploaded photo proofs submitted through the interactive KYC flowchart. Approving immediately activates the user's Verified Shield Badge and unlocks shifts and UPI transfers.
+            </p>
+          </div>
+          <div id="kycQueueList" style="display:flex; flex-direction:column; gap:14px;"></div>
+        </section>
+
+        <!-- VIEW 3: ADMIN-ONLY FREE REGISTRATION (NO CODE BOX ON STUDENT APP) -->
+        <section id="viewFreeStudent" class="admin-view hidden">
+          <!-- CARD 1: INSTANT GLOBAL FREE REGISTRATION TEST MODE -->
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:12px;">
+              <div>
+                <span class="eyebrow eyebrow-emerald">Option A · Controlled Strictly from Admin Panel</span>
+                <h2 style="font-size:1.25rem; margin-top:4px;">Instant Free Registration Test Mode</h2>
+                <p id="freeTestModeDesc" style="font-size:0.85rem; color:var(--text-secondary); margin-top:4px;">
+                  Turn this ON from the Admin Panel to register normally on the Student App or Merchant Console at ₹0 without any pass-code input shown on the student side. All KYC approvals remain strictly inside this Admin Panel.
+                </p>
+              </div>
+              <span id="freeTestModeStatusBadge" class="status-label">OFF · Standard Checkout</span>
+            </div>
+
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+              <button id="toggleFreeTestModeBtn" type="button" class="btn btn-primary">
+                Enable Free Registration Test Mode (₹0)
+              </button>
+              <a href="/student/" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
+                Test Normal Student Registration ↗
+              </a>
+              <a href="/shopkeeper/" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
+                Test Normal Merchant Registration ↗
+              </a>
+            </div>
+          </div>
+
+          <!-- CARD 2: ADMIN PHONE / EMAIL ALLOWLIST (AUTOMATIC ₹0 ON NORMAL SIGNUP) -->
+          <div class="panel" style="margin-bottom:18px;">
+            <span class="eyebrow eyebrow-amber">Option B · Admin Phone / Email Allowlist (Hidden from Students)</span>
+            <h2 style="font-size:1.22rem; margin-top:4px;">Allowlist a Mobile Number or Email for Automatic ₹0 Registration</h2>
+            <p style="font-size:0.84rem; color:var(--text-secondary); margin:4px 0 16px;">
+              Students never see a pass-code box. Add a specific mobile number or email here — when that person registers normally on <strong>/student/</strong>, the server automatically grants a ₹0 365-day pass!
+            </p>
+
+            <div class="grid-3">
+              <div class="form-group">
+                <label for="fpTargetPhone">Allowlist Mobile Number *</label>
+                <input id="fpTargetPhone" type="tel" placeholder="10-digit student/merchant phone" />
+              </div>
+              <div class="form-group">
+                <label for="fpTargetEmail">Or Allowlist Email Address</label>
+                <input id="fpTargetEmail" type="email" placeholder="student@gmail.com" />
+              </div>
+              <div class="form-group">
+                <label for="fpTargetRole">Allowed Role</label>
+                <select id="fpTargetRole" class="input">
+                  <option value="student">Student (₹0 instead of ₹100/yr)</option>
+                  <option value="both">Both Student &amp; Merchant</option>
+                  <option value="shopkeeper">Merchant</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="fpCustomCode">Internal Admin Reference (Optional)</label>
+                <input id="fpCustomCode" type="text" class="mono" placeholder="Auto-generated if blank" />
+              </div>
+              <div class="form-group">
+                <label for="fpMaxUses">Max Uses (1–500)</label>
+                <input id="fpMaxUses" type="number" min="1" max="500" value="1" />
+              </div>
+              <div class="form-group">
+                <label for="fpNote">Label / Purpose</label>
+                <input id="fpNote" type="text" placeholder="e.g., Owner Testing / Campus Ambassador" />
+              </div>
+            </div>
+
+            <button id="createFreePassBtn" type="button" class="btn btn-indigo">
+              Save Free Registration Allowlist Rule
+            </button>
+
+            <div style="margin-top:18px;">
+              <h3 style="font-size:0.98rem; margin-bottom:10px;">Active &amp; Historical Free Registration Allowlist</h3>
+              <div class="sheet-table-wrap" style="max-height:280px; overflow-y:auto;">
+                <table class="sheet-table">
+                  <thead>
+                    <tr>
+                      <th>Admin Ref</th>
+                      <th>Role</th>
+                      <th>Phone / Email Allowlist</th>
+                      <th>Uses</th>
+                      <th>Status</th>
+                      <th>Note</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="freePassesTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- CARD 3: DIRECT FREE STUDENT REGISTRATION (SECONDARY OPTION) -->
+          <div class="panel" style="max-width:860px;">
+            <span class="eyebrow">Option C · Direct Manual Creation</span>
+            <h2 style="font-size:1.18rem; margin-top:4px;">Direct Register Student Account (Free ₹0 · 365 Days)</h2>
+            <p style="font-size:0.84rem; color:var(--text-secondary); margin:4px 0 16px;">
+              Or manually create a student account directly from here if you prefer not to visit the Student Portal.
+            </p>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label for="freeStuName">Student Full Name *</label>
+                <input id="freeStuName" type="text" placeholder="Enter student full name" />
+              </div>
+              <div class="form-group">
+                <label for="freeStuPhone">Mobile Number *</label>
+                <input id="freeStuPhone" type="tel" placeholder="10-digit mobile number" />
+              </div>
+              <div class="form-group">
+                <label for="freeStuEmail">Email Address (Optional)</label>
+                <input id="freeStuEmail" type="email" placeholder="student@gmail.com" />
+              </div>
+              <div class="form-group">
+                <label for="freeStuInst">College / Institution *</label>
+                <input id="freeStuInst" type="text" placeholder="e.g., Govt. Engineering College" />
+              </div>
+              <div class="form-group">
+                <label for="freeStuLocation">Town / City *</label>
+                <input id="freeStuLocation" type="text" placeholder="e.g., Kochi, Thrissur" />
+              </div>
+              <div class="form-group">
+                <label for="freeStuSkills">Key Skills</label>
+                <input id="freeStuSkills" type="text" placeholder="Billing, Delivery, Design, Coding" />
+              </div>
+              <div class="form-group">
+                <label for="freeStuPassword">Initial Login Password *</label>
+                <div class="password-wrap">
+                  <input id="freeStuPassword" type="password" placeholder="Min 8 chars, letters &amp; numbers" autocomplete="new-password" />
+                  <button type="button" class="password-toggle-btn" data-target="freeStuPassword">Show</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="freeStuConfirmPassword">Confirm Password *</label>
+                <div class="password-wrap">
+                  <input id="freeStuConfirmPassword" type="password" placeholder="Re-enter password" autocomplete="new-password" />
+                  <button type="button" class="password-toggle-btn" data-target="freeStuConfirmPassword">Show</button>
+                </div>
+              </div>
+            </div>
+
+            <label style="display:flex; align-items:center; gap:10px; margin:8px 0 16px; cursor:pointer; font-size:0.86rem; font-weight:600; color:var(--text-primary);">
+              <input id="freeStuAutoKyc" type="checkbox" style="width:16px; height:16px; accent-color:var(--brand-primary);" />
+              <span>Pre-approve KYC Verified Shield Badge immediately (skip pending KYC queue)</span>
+            </label>
+
+            <button id="registerFreeStudentBtn" type="button" class="btn btn-outline">
+              Create Student Account Directly (Free ₹0)
+            </button>
+          </div>
+        </section>
+
+        <!-- VIEW 4: CONTROL STUDENTS & MERCHANTS -->
+        <section id="viewUsersControl" class="admin-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header">
+              <div>
+                <span class="eyebrow">Full Account Governance</span>
+                <h2 style="font-size:1.22rem; margin-top:4px;">Manage Student &amp; Merchant Accounts</h2>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <button type="button" class="preset-btn selected user-filter-btn" data-role="all">All</button>
+                <button type="button" class="preset-btn user-filter-btn" data-role="student">Students</button>
+                <button type="button" class="preset-btn user-filter-btn" data-role="shopkeeper">Merchants</button>
+                <input id="userControlSearch" type="search" placeholder="Filter by name or phone..." style="width:210px;" />
+              </div>
+            </div>
+          </div>
+          <div id="usersControlList" style="display:flex; flex-direction:column; gap:12px;"></div>
+        </section>
+
+        <!-- VIEW 5: ADMIN TEAM ACCESS (OWNER + AUTHORIZED TEAM ONLY) -->
+        <section id="viewTeamAccess" class="admin-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <span class="eyebrow eyebrow-amber">Strict Privacy · Invisible to Students &amp; Merchants</span>
+            <h2 style="font-size:1.25rem; margin-top:4px;">Owner &amp; Authorized Admin Team Access</h2>
+            <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:4px;">
+              Only the Primary Owner and explicitly authorized Admin Team members listed below can unlock this separate Admin Panel (web, PWA, standalone port 4000, or Admin mobile app). Students and Merchants cannot see or access this app.
+            </p>
+            <div class="notice notice-brand" style="margin-top:12px; font-size:0.82rem;">
+              <strong>Separate Admin App Deployment:</strong> Run <span class="mono">npm run start:admin</span> to host this Admin Panel on its own dedicated server (<span class="mono">http://localhost:4000</span>), install it as a standalone PWA, or package <span class="mono">mobile_capacitor/admin_app</span> (<span class="mono">com.pocketshift.admin</span>) for iOS &amp; Android.
+            </div>
+          </div>
+
+          <div id="teamReadOnlyNotice" class="notice notice-amber hidden" style="margin-bottom:18px;">
+            You are signed in as an authorized <strong>Admin Team</strong> member. Only the Primary Owner can add or revoke Admin Team accounts.
+          </div>
+
+          <div id="addTeamMemberCard" class="panel" style="margin-bottom:18px; max-width:860px;">
+            <span class="eyebrow eyebrow-emerald">Owner Only · Authorize Team Member</span>
+            <h3 style="font-size:1.12rem; margin:4px 0 14px;">Add Admin Team Member</h3>
+            <div class="grid-2">
+              <div class="form-group">
+                <label for="teamMemberName">Team Member Full Name *</label>
+                <input id="teamMemberName" type="text" placeholder="e.g., Operations Lead" />
+              </div>
+              <div class="form-group">
+                <label for="teamMemberEmail">Admin Login Email *</label>
+                <input id="teamMemberEmail" type="email" placeholder="team@company.com" />
+              </div>
+              <div class="form-group">
+                <label for="teamMemberPhone">Admin Phone Number (10-digit) *</label>
+                <input id="teamMemberPhone" type="tel" placeholder="10-digit mobile number" />
+              </div>
+              <div class="form-group">
+                <label for="teamMemberPasscode">Admin Password (Min 8 chars) *</label>
+                <div class="password-wrap">
+                  <input id="teamMemberPasscode" type="password" placeholder="Letters &amp; numbers" autocomplete="new-password" />
+                  <button type="button" class="password-toggle-btn" data-target="teamMemberPasscode">Show</button>
+                </div>
+              </div>
+            </div>
+            <button id="addTeamMemberBtn" type="button" class="btn btn-primary">
+              Grant Admin Panel Access to Team Member
+            </button>
+          </div>
+
+          <div class="panel">
+            <h3 style="font-size:1.06rem; margin-bottom:10px;">Authorized Admin Panel Users</h3>
+            <div class="sheet-table-wrap">
+              <table class="sheet-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Email</th>
+                    <th>Phone</th>
+                    <th>Role</th>
+                    <th>Login Method</th>
+                    <th>Added By</th>
+                    <th>Added At (UTC)</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="teamMembersTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- PRIVATE KYC PHOTO PROOF LIGHTBOX MODAL -->
+  <div id="proofLightboxModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="proofLightboxTitle">
+    <div class="modal-card" style="max-width:720px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow eyebrow-amber">Owner Eyes Only · Encrypted Proof</span>
+          <h3 id="proofLightboxTitle" style="font-size:1.18rem; margin-top:3px;">KYC Photo Proof</h3>
+          <p id="proofLightboxMeta" style="font-size:0.82rem; color:var(--text-secondary); margin-top:2px;"></p>
+        </div>
+        <button id="closeProofLightboxBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close photo proof">✕</button>
+      </div>
+      <div style="text-align:center; background:var(--bg-subtle); border:1px solid var(--border-subtle); border-radius:12px; padding:14px;">
+        <img id="proofLightboxImg" src="" alt="Full-size KYC photo proof" style="max-width:100%; max-height:68vh; border-radius:8px; object-fit:contain;" />
+      </div>
+    </div>
+  </div>
+
+  <script src="./shared/ui.js"></script>
+  <script src="./shared/ai_fx.js"></script>
+  <script src="./shared/firebase-bundle.js"></script>
+  <script src="js/admin.js"></script>
+</body>
+</html>

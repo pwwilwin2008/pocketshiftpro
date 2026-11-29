@@ -1,0 +1,1441 @@
+(function () {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+
+  const ADMIN_TOKEN_KEY = "ps_owner_vault_token";
+  let adminToken = sessionStorage.getItem(ADMIN_TOKEN_KEY) || "";
+  let overviewData = null;
+  let activeSheet = "all";
+  let activeRoleFilter = "all";
+  let activeDateFrom = "";
+  let activeDateTo = "";
+  let currentAdminRole = "owner";
+  let currentAdminEmail = "";
+  let canClaimFirstRunPasscode = false;
+  let proofBlobUrls = [];
+
+  function clearProofBlobUrls() {
+    proofBlobUrls.forEach((u) => {
+      try {
+        URL.revokeObjectURL(u);
+      } catch {}
+    });
+    proofBlobUrls = [];
+  }
+
+  async function fetchAuthenticatedProofBlobUrl(proofUrl) {
+    const res = await fetch(proofUrl, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    if (!res.ok) throw new Error("Unable to load KYC photo proof.");
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    proofBlobUrls.push(objUrl);
+    return objUrl;
+  }
+
+  async function openProofLightbox(proofUrl, title, meta) {
+    try {
+      const modal = document.getElementById("proofLightboxModal");
+      const img = document.getElementById("proofLightboxImg");
+      const titleEl = document.getElementById("proofLightboxTitle");
+      const metaEl = document.getElementById("proofLightboxMeta");
+      if (!modal || !img) return;
+      if (titleEl) titleEl.textContent = title || "KYC Photo Proof";
+      if (metaEl) metaEl.textContent = meta || "";
+      img.src = "";
+      modal.classList.remove("hidden");
+      const blobUrl = await fetchAuthenticatedProofBlobUrl(proofUrl);
+      img.src = blobUrl;
+    } catch (err) {
+      window.psToast(err.message || "Unable to open photo proof.", "error");
+    }
+  }
+
+  function authHeaders() {
+    return {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${adminToken}`,
+    };
+  }
+
+  async function apiFetch(url, options) {
+    const res = await fetch(url, options);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function closeMobileDrawer() {
+    document.getElementById("workspaceSidebar")?.classList.remove("open");
+    document.getElementById("drawerOverlay")?.classList.remove("open");
+  }
+
+  function switchView(viewId) {
+    document.querySelectorAll(".admin-view").forEach((el) => el.classList.add("hidden"));
+    document.getElementById(viewId)?.classList.remove("hidden");
+    document.querySelectorAll(".sidebar-btn[data-view]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.view === viewId);
+    });
+    closeMobileDrawer();
+  }
+
+  function showAuthGate() {
+    document.getElementById("adminAuthSection").classList.remove("hidden");
+    document.getElementById("adminDashboardSection").classList.add("hidden");
+    document.getElementById("adminLogoutBtn").classList.add("hidden");
+    document.getElementById("refreshOverviewBtn").classList.add("hidden");
+    document.getElementById("adminOwnerBadge").classList.add("hidden");
+    document.getElementById("mobileMenuBtn").classList.add("hidden");
+  }
+
+  function showDashboard(ownerEmail, role) {
+    document.getElementById("adminAuthSection").classList.add("hidden");
+    document.getElementById("adminDashboardSection").classList.remove("hidden");
+    document.getElementById("adminLogoutBtn").classList.remove("hidden");
+    document.getElementById("refreshOverviewBtn").classList.remove("hidden");
+    document.getElementById("mobileMenuBtn").classList.remove("hidden");
+    if (role) currentAdminRole = role;
+    if (ownerEmail) currentAdminEmail = ownerEmail;
+    const badge = document.getElementById("adminOwnerBadge");
+    if (badge) {
+      const roleTag = currentAdminRole === "team" ? "Admin Team" : "Primary Owner";
+      badge.textContent = `${ownerEmail || currentAdminEmail || "Verified"} · ${roleTag}`;
+      badge.classList.remove("hidden");
+    }
+  }
+
+  async function loadAuthStatus() {
+    try {
+      const status = await apiFetch("/api/admin/auth-status");
+      const emailHintEl = document.getElementById("ownerEmailHint");
+      const phoneHintEl = document.getElementById("ownerPhoneHint");
+      if (emailHintEl) emailHintEl.textContent = status.owner_hint || "owner@***";
+      if (phoneHintEl) {
+        phoneHintEl.textContent = status.owner_phone_hint || "Bind your 10-digit phone on sign-in";
+      }
+      canClaimFirstRunPasscode = Boolean(status.can_claim_first_run_passcode);
+      if (canClaimFirstRunPasscode) {
+        document.getElementById("passcodeModeEyebrow").textContent = "First-Run 3-Credential Setup";
+        document.getElementById("passcodeModeTitle").textContent = "Set Admin Email, Phone & Password";
+        document.getElementById("passcodeModeDesc").textContent =
+          "First-time setup: bind your authorized Owner Email, 10-digit Admin Phone Number, and a strong Password (min 10 chars with letters & numbers).";
+        document.getElementById("adminPasscodeSubmitBtn").textContent =
+          "Lock Admin Credentials & Unlock";
+      } else {
+        document.getElementById("passcodeModeEyebrow").textContent = "Strict 3-Credential Admin Gate";
+        document.getElementById("passcodeModeTitle").textContent = "Sign In with Admin Email, Phone & Password";
+        document.getElementById("passcodeModeDesc").textContent = status.owner_phone_configured
+          ? "Enter your authorized Admin Email, 10-digit Admin Phone Number, and Private Password to enter."
+          : "Enter your authorized Admin Email, your 10-digit Admin Phone Number (to lock it permanently), and your Private Password.";
+        document.getElementById("adminPasscodeSubmitBtn").textContent =
+          "Verify & Unlock Admin Panel";
+      }
+    } catch {}
+  }
+
+  // --- BUILD ALL 6 INDIVIDUAL SPREADSHEETS FOR STACKED ONE-BY-ONE VIEW ---
+  function buildAllSheetConfigs() {
+    if (!overviewData) return [];
+
+    return [
+      {
+        key: "users",
+        number: "Sheet 1",
+        heading: "All Registered Users (Students & Merchants)",
+        subtitle: "Every student and business registration, terms consent, Auto-Pay mandate, KYC status, wallet balance, and annual membership.",
+        columns: [
+          "ID",
+          "Role",
+          "Name / Business",
+          "Phone",
+          "Email",
+          "Location",
+          "UPI ID",
+          "KYC Doc",
+          "Photo Proof",
+          "KYC Status",
+          "Terms",
+          "Auto-Pay",
+          "Plan / Days",
+          "Wallet (₹)",
+          "Monthly UPI (₹)",
+          "Status",
+          "Created (UTC)",
+        ],
+        rows: (overviewData.users || []).map((u) => [
+          u.id,
+          u.role === "shopkeeper" ? "Merchant" : "Student",
+          u.business_name ? `${u.name} (${u.business_name})` : u.name,
+          u.phone,
+          u.email || "—",
+          u.location || "—",
+          u.upi_id || "—",
+          u.kyc_selected_doc_type || "—",
+          u.has_photo_proof && u.photo_proof_url
+            ? {
+                proofUrl: u.photo_proof_url,
+                title: `${u.name} · ${String(u.kyc_selected_doc_type || "ID").toUpperCase()}`,
+                meta: `Original ID: ${u.kyc_original_number || u.kyc_masked_number || "N/A"} · Phone: ${u.phone}`,
+              }
+            : "None",
+          u.kyc_status,
+          u.terms_accepted ? "Accepted" : "No",
+          u.autopay_enabled ? `ON (${u.autopay_upi_id || u.autopay_mandate_id || "Active"})` : "OFF",
+          `${u.subscription_plan} · ${u.subscription_status} (${u.subscription_days_remaining}d)`,
+          `₹${Number(u.wallet_balance || 0).toFixed(0)}`,
+          `₹${Number(u.upi_outgoing_monthly_volume || 0).toFixed(0)}`,
+          u.account_suspended ? "SUSPENDED" : "ACTIVE",
+          u.created_at,
+        ]),
+      },
+      {
+        key: "kyc",
+        number: "Sheet 2",
+        heading: "KYC Verification Submissions & Photo Proofs",
+        subtitle: "Original government ID numbers (Aadhaar, PAN, Driving Licence), photo proofs, provider refs, and admin approvals.",
+        columns: [
+          "User ID",
+          "Name",
+          "Role",
+          "Phone",
+          "Chosen ID",
+          "Original Number",
+          "Photo Proof",
+          "Provider Ref",
+          "Status",
+          "Reviewed By",
+          "Note",
+          "Submitted",
+        ],
+        rows: (overviewData.kyc_queue || []).map((k) => [
+          k.user_id,
+          k.business_name ? `${k.user_name} (${k.business_name})` : k.user_name,
+          k.role === "shopkeeper" ? "Merchant" : "Student",
+          k.phone,
+          String(k.doc_type || "").toUpperCase(),
+          k.original_number || "—",
+          k.has_photo_proof && k.photo_proof_url
+            ? {
+                proofUrl: k.photo_proof_url,
+                title: `${k.user_name} · ${String(k.doc_type || "ID").toUpperCase()}`,
+                meta: `Original ID: ${k.original_number || "N/A"} · Ref: ${k.provider_ref || "N/A"}`,
+              }
+            : "None",
+          k.provider_ref || "—",
+          k.status,
+          k.reviewed_by || "—",
+          k.review_note || "—",
+          k.submitted_at || "—",
+        ]),
+      },
+      {
+        key: "money",
+        number: "Sheet 3",
+        heading: "Money Transfers, Subscriptions & UPI Ledger",
+        subtitle: "Every immutable credit, debit, student/merchant UPI transfer, ₹100/yr membership, and UTR reference.",
+        columns: [
+          "Tx ID",
+          "Tx Ref",
+          "User / Business",
+          "Role",
+          "Type",
+          "Description",
+          "Amount (₹)",
+          "UPI Handle",
+          "12-Digit UTR",
+          "Gateway Order",
+          "Status",
+          "Timestamp (UTC)",
+        ],
+        rows: (overviewData.money_transfers || []).map((t) => [
+          t.id,
+          t.tx_ref,
+          t.user_name,
+          t.role === "shopkeeper" ? "Merchant" : "Student",
+          t.tx_type.toUpperCase(),
+          t.title,
+          `${t.tx_type === "credit" ? "+" : "-"}₹${Number(t.amount || 0).toFixed(2)}`,
+          t.upi_handle || "—",
+          t.utr_number || "—",
+          t.gateway_order_id || "—",
+          t.status,
+          t.created_at,
+        ]),
+      },
+      {
+        key: "shifts",
+        number: "Sheet 4",
+        heading: "Posted Shifts & Vacancies",
+        subtitle: "All offline and online vacancies posted by merchants, assigned students, pay amounts, and statuses.",
+        columns: [
+          "Shift ID",
+          "Merchant",
+          "Title",
+          "Mode",
+          "Location",
+          "Pay (₹)",
+          "Date",
+          "Assigned Student",
+          "Applicants",
+          "Status",
+          "Created (UTC)",
+        ],
+        rows: (overviewData.shifts || []).map((s) => [
+          `#${s.id}`,
+          s.merchant_name,
+          s.title,
+          s.job_mode,
+          s.location,
+          `₹${Number(s.pay_amount || 0).toFixed(0)}`,
+          s.shift_date,
+          s.assigned_student_name || "Unassigned",
+          s.applicant_count,
+          s.status,
+          s.created_at,
+        ]),
+      },
+      {
+        key: "reports",
+        number: "Sheet 5",
+        heading: "Work Progress Reports",
+        subtitle: "Student milestone submissions, completion percentages, logged hours, and merchant approvals.",
+        columns: [
+          "Report ID",
+          "Shift",
+          "Student",
+          "Merchant",
+          "Milestone",
+          "Progress %",
+          "Hours",
+          "Status",
+          "Submitted (UTC)",
+        ],
+        rows: (overviewData.work_reports || []).map((r) => [
+          `#${r.id}`,
+          r.shift_title,
+          r.student_name,
+          r.merchant_name,
+          r.milestone_title,
+          `${r.progress_percent}%`,
+          `${r.hours_logged}h`,
+          r.status,
+          r.created_at,
+        ]),
+      },
+      {
+        key: "free_passes",
+        number: "Sheet 6",
+        heading: "Admin Free Registration Allowlist & Test Overrides",
+        subtitle: "Phone/email allowlists created strictly inside the Admin Panel for automatic ₹0 signups.",
+        columns: [
+          "Pass ID",
+          "Admin Ref",
+          "Target Role",
+          "Phone Allowlist",
+          "Email Allowlist",
+          "Uses",
+          "Status",
+          "Note",
+          "Created By",
+          "Created (UTC)",
+        ],
+        rows: (overviewData.free_passes || []).map((p) => [
+          `#${p.id}`,
+          p.code,
+          p.role,
+          p.target_phone || "Any",
+          p.target_email || "Any",
+          `${p.used_count} / ${p.max_uses}`,
+          p.active ? "ACTIVE" : "REVOKED",
+          p.note || "—",
+          p.created_by,
+          p.created_at,
+        ]),
+      },
+    ];
+  }
+
+  function renderSnapshotBanner() {
+    const el = document.getElementById("snapshotSavedMeta");
+    if (!el || !overviewData) return;
+    const snap = overviewData.latest_spreadsheet_snapshot;
+    if (!snap || !snap.saved_at) {
+      el.classList.add("hidden");
+      return;
+    }
+    const filesText = Array.isArray(snap.files)
+      ? snap.files.map((f) => `${f.filename} (${f.rows} rows)`).join(" · ")
+      : "";
+    el.classList.remove("hidden");
+    el.innerHTML = `<strong>Last Saved Snapshot (${window.escapeHtml(
+      snap.saved_at
+    )} UTC):</strong> Stored permanently in <span class="mono">data/master_spreadsheets/archives/</span> — ${window.escapeHtml(
+      filesText
+    )}`;
+  }
+
+  function renderSavedSnapshots() {
+    if (!overviewData) return;
+    const tbody = document.getElementById("savedSnapshotsTableBody");
+    const badge = document.getElementById("savedSnapshotsCountBadge");
+    const snaps = overviewData.saved_snapshots || [];
+    if (badge) badge.textContent = `${snaps.length} saved permanently`;
+    if (!tbody) return;
+    if (!snaps.length) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">No saved archive snapshots yet. Pick a date range (or All Dates) above and click "Save Permanent Snapshot" to archive data for anytime downloads.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = snaps
+      .map((sn) => {
+        const rangeText =
+          sn.from_date || sn.to_date
+            ? `${sn.from_date || "Start"} → ${sn.to_date || "Today"}`
+            : "All Dates";
+        return `
+        <tr>
+          <td><strong>${window.escapeHtml(sn.label)}</strong></td>
+          <td class="mono">${window.escapeHtml(rangeText)}</td>
+          <td class="mono">${window.escapeHtml(String(sn.saved_at || "").replace("T", " ").slice(0, 19))}</td>
+          <td class="mono">${window.escapeHtml(sn.saved_by || "Owner")}</td>
+          <td class="mono">${Number(sn.total_rows || 0)} rows</td>
+          <td>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <select class="input snapshot-sheet-select" data-snap-id="${window.escapeHtml(sn.id)}" style="padding:4px 8px; font-size:0.78rem; width:auto;">
+                <option value="all">Full Master (All 6)</option>
+                <option value="users">1. All Users</option>
+                <option value="kyc">2. KYC &amp; Proofs</option>
+                <option value="money">3. Money Ledger</option>
+                <option value="shifts">4. Posted Shifts</option>
+                <option value="reports">5. Progress Reports</option>
+                <option value="free_passes">6. Free Reg Allowlist</option>
+              </select>
+              <button type="button" class="btn btn-primary btn-sm download-snapshot-btn" data-snap-id="${window.escapeHtml(sn.id)}">
+                Download CSV
+              </button>
+            </div>
+          </td>
+        </tr>`;
+      })
+      .join("");
+
+    tbody.querySelectorAll(".download-snapshot-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const snapId = btn.dataset.snapId;
+        const sel = tbody.querySelector(`.snapshot-sheet-select[data-snap-id="${snapId}"]`);
+        const sheet = sel ? sel.value : "all";
+        downloadSnapshotFile(snapId, sheet);
+      });
+    });
+  }
+
+  function renderTeamAccess() {
+    if (!overviewData) return;
+    const tbody = document.getElementById("teamMembersTableBody");
+    const addCard = document.getElementById("addTeamMemberCard");
+    const readOnlyNotice = document.getElementById("teamReadOnlyNotice");
+    const sideCount = document.getElementById("sidebarTeamCount");
+    const members = overviewData.team_members || [];
+    const activeMembers = members.filter((m) => m.active);
+    const isOwner = currentAdminRole === "owner";
+
+    if (sideCount) sideCount.textContent = String(1 + activeMembers.length);
+    if (addCard) addCard.classList.toggle("hidden", !isOwner);
+    if (readOnlyNotice) readOnlyNotice.classList.toggle("hidden", isOwner);
+    if (!tbody) return;
+
+    const ownerRow = `
+      <tr>
+        <td><strong>Primary Owner</strong></td>
+        <td class="mono">${window.escapeHtml(
+          isOwner && currentAdminEmail ? currentAdminEmail : "Authorized Primary Owner"
+        )}</td>
+        <td class="mono">Locked</td>
+        <td><span class="status-label verified">PRIMARY OWNER</span></td>
+        <td>Email + Phone + Password</td>
+        <td class="mono">System</td>
+        <td class="mono">Permanent</td>
+        <td><span style="font-size:0.76rem; color:var(--text-muted);">Protected</span></td>
+      </tr>`;
+
+    const memberRows = members
+      .map(
+        (m) => `
+      <tr>
+        <td><strong>${window.escapeHtml(m.name)}</strong></td>
+        <td class="mono">${window.escapeHtml(m.email)}</td>
+        <td class="mono">${window.escapeHtml(m.phone || "Not Set")}</td>
+        <td><span class="status-label brand">ADMIN TEAM</span></td>
+        <td>Email + Phone + Password</td>
+        <td class="mono">${window.escapeHtml(m.added_by || "Owner")}</td>
+        <td class="mono">${window.escapeHtml(String(m.added_at || "").replace("T", " ").slice(0, 19))}</td>
+        <td>
+          ${
+            isOwner
+              ? `<button type="button" class="btn btn-danger btn-sm revoke-team-btn" data-email="${window.escapeHtml(
+                  m.email
+                )}">Revoke</button>`
+              : `<span style="font-size:0.76rem; color:var(--text-muted);">Owner Only</span>`
+          }
+        </td>
+      </tr>`
+      )
+      .join("");
+
+    tbody.innerHTML = ownerRow + memberRows;
+
+    tbody.querySelectorAll(".revoke-team-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const email = btn.dataset.email;
+        btn.disabled = true;
+        try {
+          const resp = await apiFetch(`/api/admin/team/${encodeURIComponent(email)}`, {
+            method: "DELETE",
+            headers: authHeaders(),
+          });
+          window.psToast(resp.message, "warning");
+          await loadOverview();
+        } catch (err) {
+          window.psToast(err.message, "error");
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  // --- STACKED SPREADSHEETS RENDERER (ALL 6 ONE-BY-ONE UNDER HEADINGS) ---
+  function renderMasterSpreadsheet() {
+    if (!overviewData) return;
+    renderSnapshotBanner();
+    const container = document.getElementById("stackedSpreadsheetsContainer");
+    if (!container) return;
+
+    const query = (document.getElementById("sheetSearchInput")?.value || "").trim().toLowerCase();
+    const allSheets = buildAllSheetConfigs();
+    const visibleSheets =
+      activeSheet === "all" ? allSheets : allSheets.filter((s) => s.key === activeSheet);
+
+    const cellSearchText = (cell) =>
+      cell && typeof cell === "object" && cell.proofUrl ? "uploaded photo proof" : String(cell ?? "");
+
+    container.innerHTML = visibleSheets
+      .map((sheet) => {
+        const filtered = query
+          ? sheet.rows.filter((r) =>
+              r.some((cell) => cellSearchText(cell).toLowerCase().includes(query))
+            )
+          : sheet.rows;
+
+        const headHtml = `<tr>${sheet.columns
+          .map((c) => `<th>${window.escapeHtml(c)}</th>`)
+          .join("")}</tr>`;
+
+        const bodyHtml = !filtered.length
+          ? `<tr><td colspan="${sheet.columns.length}" style="text-align:center; padding:18px; color:var(--text-muted);">No matching records in ${window.escapeHtml(
+              sheet.heading
+            )}.</td></tr>`
+          : filtered
+              .map(
+                (row) =>
+                  `<tr>${row
+                    .map((cell, idx) => {
+                      if (cell && typeof cell === "object" && cell.proofUrl) {
+                        return `<td><button type="button" class="btn btn-outline btn-sm sheet-view-proof-btn" data-proof-url="${window.escapeHtml(
+                          cell.proofUrl
+                        )}" data-proof-title="${window.escapeHtml(
+                          cell.title
+                        )}" data-proof-meta="${window.escapeHtml(cell.meta)}">View Photo</button></td>`;
+                      }
+                      const isMono =
+                        idx === 0 ||
+                        String(cell).startsWith("₹") ||
+                        String(cell).startsWith("+₹") ||
+                        String(cell).startsWith("-₹") ||
+                        String(cell).startsWith("PS-") ||
+                        String(cell).includes("@");
+                      return `<td class="${isMono ? "mono" : ""}">${window.escapeHtml(cell)}</td>`;
+                    })
+                    .join("")}</tr>`
+              )
+              .join("");
+
+        return `
+        <section class="sheet-stack-section" data-sheet-section="${window.escapeHtml(sheet.key)}">
+          <div class="sheet-stack-header">
+            <div>
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <span class="eyebrow eyebrow-amber">${window.escapeHtml(sheet.number)}</span>
+                <h3 style="font-size:1.12rem;">${window.escapeHtml(sheet.heading)}</h3>
+                <span class="sheet-count-badge">${filtered.length} / ${sheet.rows.length} rows</span>
+              </div>
+              <p style="font-size:0.8rem; color:var(--text-muted); margin-top:3px;">${window.escapeHtml(
+                sheet.subtitle
+              )}</p>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm download-single-sheet-btn" data-sheet-key="${window.escapeHtml(
+              sheet.key
+            )}">
+              Download ${window.escapeHtml(sheet.number)} (.csv)
+            </button>
+          </div>
+          <div class="sheet-table-wrap" style="max-height:360px; overflow-y:auto;">
+            <table class="sheet-table">
+              <thead>${headHtml}</thead>
+              <tbody>${bodyHtml}</tbody>
+            </table>
+          </div>
+        </section>`;
+      })
+      .join("");
+
+    container.querySelectorAll(".download-single-sheet-btn").forEach((btn) => {
+      btn.addEventListener("click", () => downloadCsv(btn.dataset.sheetKey));
+    });
+
+    container.querySelectorAll(".sheet-view-proof-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openProofLightbox(btn.dataset.proofUrl, btn.dataset.proofTitle, btn.dataset.proofMeta);
+      });
+    });
+  }
+
+  // --- FREE REGISTRATION TEST MODE & PHONE/EMAIL ALLOWLIST RENDERER ---
+  function renderFreeRegistrationPanel() {
+    if (!overviewData) return;
+    const tm = overviewData.test_mode || {
+      free_registration_test_mode: false,
+    };
+    const enabled = Boolean(tm.free_registration_test_mode);
+
+    const statusBadge = document.getElementById("freeTestModeStatusBadge");
+    const sideBadge = document.getElementById("sidebarTestModeBadge");
+    const toggleBtn = document.getElementById("toggleFreeTestModeBtn");
+
+    if (statusBadge) {
+      statusBadge.textContent = enabled
+        ? "ACTIVE · ₹0 Free Registration ON"
+        : "OFF · Standard ₹100/yr Checkout";
+      statusBadge.className = `status-label ${enabled ? "verified" : ""}`;
+    }
+    if (sideBadge) {
+      sideBadge.textContent = enabled ? "FREE ON" : "";
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = enabled
+        ? "Disable Free Registration Test Mode"
+        : "Enable Free Registration Test Mode (₹0)";
+      toggleBtn.className = enabled ? "btn btn-danger" : "btn btn-primary";
+    }
+
+    const tbody = document.getElementById("freePassesTableBody");
+    if (!tbody) return;
+    const passes = overviewData.free_passes || [];
+    if (!passes.length) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:18px; color:var(--text-muted);">No allowlist rules created yet. Add a phone number or email above so that person gets ₹0 registration automatically without any code box on the Student App.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = passes
+      .map((p) => {
+        const allowlist =
+          [p.target_phone ? `Phone: ${p.target_phone}` : "", p.target_email ? `Email: ${p.target_email}` : ""]
+            .filter(Boolean)
+            .join(" · ") || "—";
+        return `
+        <tr>
+          <td class="mono" style="font-weight:700; color:var(--emerald);">${window.escapeHtml(p.code)}</td>
+          <td>${window.escapeHtml(p.role)}</td>
+          <td class="mono">${window.escapeHtml(allowlist)}</td>
+          <td class="mono">${p.used_count} / ${p.max_uses}</td>
+          <td><span class="status-label ${p.active ? "verified" : "blocked"}">${
+          p.active ? "ACTIVE" : "REVOKED"
+        }</span></td>
+          <td>${window.escapeHtml(p.note || "—")}</td>
+          <td>
+            ${
+              p.active
+                ? `<button type="button" class="btn btn-danger btn-sm revoke-pass-btn" data-pass-id="${p.id}">Revoke</button>`
+                : `<span style="color:var(--text-muted); font-size:0.75rem;">Revoked</span>`
+            }
+          </td>
+        </tr>`;
+      })
+      .join("");
+
+    tbody.querySelectorAll(".revoke-pass-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const resp = await apiFetch(`/api/admin/free-passes/${btn.dataset.passId}/revoke`, {
+            method: "POST",
+            headers: authHeaders(),
+          });
+          window.psToast(resp.message, "warning");
+          await loadOverview();
+        } catch (err) {
+          window.psToast(err.message, "error");
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  // --- KYC APPROVAL QUEUE RENDERER (with Authenticated Photo Proof Preview) ---
+  function renderKycQueue() {
+    if (!overviewData) return;
+    clearProofBlobUrls();
+    const listEl = document.getElementById("kycQueueList");
+    const items = overviewData.kyc_queue || [];
+    if (!items.length) {
+      listEl.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No KYC submissions yet. When students or merchants submit Aadhaar, PAN, or Driving Licence with photo proof, they will appear here for approval.</p></div>`;
+      return;
+    }
+
+    listEl.innerHTML = items
+      .map((k) => {
+        const statusCls =
+          k.status === "verified" ? "verified" : k.status === "pending" ? "pending" : "rejected";
+        const contactHtml = window.psCallWhatsappButtonsHtml(
+          k.phone,
+          "",
+          `Hello ${k.user_name}, this is PocketShift Verification Admin regarding your ${k.doc_type} KYC submission.`
+        );
+        const proofTitle = `${k.user_name} · ${String(k.doc_type || "ID").replace(/_/g, " ").toUpperCase()}`;
+        const proofMeta = `Original ID: ${k.original_number || "N/A"} · Ref: ${k.provider_ref || "N/A"}`;
+        const photoProofBlock =
+          k.has_photo_proof && k.photo_proof_url
+            ? `<div style="display:flex; align-items:center; gap:12px;">
+                <img class="admin-proof-thumb kyc-proof-thumb-el" data-proof-url="${window.escapeHtml(
+                  k.photo_proof_url
+                )}" data-proof-title="${window.escapeHtml(proofTitle)}" data-proof-meta="${window.escapeHtml(
+                proofMeta
+              )}" alt="Uploaded KYC photo proof for ${window.escapeHtml(k.user_name)}" />
+                <div>
+                  <div class="kpi-label">Uploaded Photo Proof</div>
+                  <button type="button" class="btn btn-outline btn-sm kyc-zoom-proof-btn" style="margin-top:4px;" data-proof-url="${window.escapeHtml(
+                    k.photo_proof_url
+                  )}" data-proof-title="${window.escapeHtml(proofTitle)}" data-proof-meta="${window.escapeHtml(
+                proofMeta
+              )}">Inspect Full Photo</button>
+                </div>
+              </div>`
+            : `<div>
+                <div class="kpi-label">Uploaded Photo Proof</div>
+                <span style="font-size:0.8rem; color:var(--text-muted);">No photo uploaded</span>
+              </div>`;
+
+        return `
+        <article class="item-card">
+          <div class="item-header">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <h4 style="font-size:1.06rem;">${window.escapeHtml(k.user_name)}</h4>
+                <span class="status-label brand">${k.role === "shopkeeper" ? "Merchant" : "Student"}</span>
+                <span class="status-label ${statusCls}">${window.escapeHtml(k.status)}</span>
+              </div>
+              <div style="font-size:0.82rem; color:var(--text-secondary); margin-top:4px;">
+                ${k.business_name ? `${window.escapeHtml(k.business_name)} · ` : ""}Phone: <strong class="mono">${window.escapeHtml(k.phone)}</strong>${k.email ? ` · ${window.escapeHtml(k.email)}` : ""}
+              </div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">${contactHtml}</div>
+          </div>
+
+          <div class="grid-4" style="background:var(--bg-canvas-alt); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px; align-items:center;">
+            <div>
+              <div class="kpi-label">Chosen Government ID</div>
+              <div class="mono" style="font-weight:700; font-size:0.9rem;">${window.escapeHtml(
+                String(k.doc_type || "").replace(/_/g, " ").toUpperCase()
+              )}</div>
+            </div>
+            <div>
+              <div class="kpi-label">Original ID Number (Owner Eyes Only)</div>
+              <div class="mono" style="font-weight:800; font-size:0.95rem; color:var(--emerald);">${window.escapeHtml(
+                k.original_number || "N/A"
+              )}</div>
+            </div>
+            <div>
+              <div class="kpi-label">Provider Reference</div>
+              <div class="mono" style="font-size:0.84rem;">${window.escapeHtml(k.provider_ref || "N/A")}</div>
+            </div>
+            ${photoProofBlock}
+          </div>
+
+          ${
+            k.review_note
+              ? `<div class="notice"><strong>Last Review Note (${window.escapeHtml(
+                  k.reviewed_by || "Admin"
+                )}):</strong> ${window.escapeHtml(k.review_note)}</div>`
+              : ""
+          }
+
+          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; border-top:1px solid var(--border-subtle); padding-top:12px;">
+            <input type="text" id="kycNote_${k.user_id}" placeholder="Optional review note (e.g., ID & photo verified)" style="flex:1; min-width:220px;" />
+            <button type="button" class="btn btn-emerald btn-sm kyc-decision-btn" data-user-id="${k.user_id}" data-decision="approved">
+              Approve &amp; Issue Verified Shield
+            </button>
+            <button type="button" class="btn btn-danger btn-sm kyc-decision-btn" data-user-id="${k.user_id}" data-decision="rejected">
+              Reject KYC
+            </button>
+          </div>
+        </article>`;
+      })
+      .join("");
+
+    listEl.querySelectorAll(".kyc-proof-thumb-el").forEach(async (imgEl) => {
+      const url = imgEl.dataset.proofUrl;
+      if (!url) return;
+      try {
+        imgEl.src = await fetchAuthenticatedProofBlobUrl(url);
+      } catch {
+        imgEl.alt = "Photo unavailable";
+      }
+      imgEl.addEventListener("click", () => {
+        openProofLightbox(url, imgEl.dataset.proofTitle, imgEl.dataset.proofMeta);
+      });
+    });
+
+    listEl.querySelectorAll(".kyc-zoom-proof-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openProofLightbox(btn.dataset.proofUrl, btn.dataset.proofTitle, btn.dataset.proofMeta);
+      });
+    });
+
+    listEl.querySelectorAll(".kyc-decision-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const userId = btn.dataset.userId;
+        const decision = btn.dataset.decision;
+        const note = (document.getElementById(`kycNote_${userId}`)?.value || "").trim();
+        btn.disabled = true;
+        try {
+          const resp = await apiFetch(`/api/admin/kyc/${userId}/decision`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ decision, note }),
+          });
+          window.psToast(resp.message, decision === "approved" ? "success" : "warning");
+          await loadOverview();
+        } catch (err) {
+          window.psToast(err.message, "error");
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  // --- USERS CONTROL RENDERER ---
+  function renderUsersControl() {
+    if (!overviewData) return;
+    const listEl = document.getElementById("usersControlList");
+    const q = (document.getElementById("userControlSearch")?.value || "").trim().toLowerCase();
+    const users = (overviewData.users || []).filter((u) => {
+      if (activeRoleFilter !== "all" && u.role !== activeRoleFilter) return false;
+      if (!q) return true;
+      return (
+        String(u.name || "").toLowerCase().includes(q) ||
+        String(u.business_name || "").toLowerCase().includes(q) ||
+        String(u.phone || "").toLowerCase().includes(q) ||
+        String(u.email || "").toLowerCase().includes(q)
+      );
+    });
+
+    if (!users.length) {
+      listEl.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No matching accounts.</p></div>`;
+      return;
+    }
+
+    listEl.innerHTML = users
+      .map((u) => {
+        const vBadge = window.psVerifiedBadgeHtml(Boolean(u.kyc_verified), { label: "Verified" });
+        const contactHtml = window.psCallWhatsappButtonsHtml(
+          u.phone,
+          "",
+          `Hello ${u.name}, this is PocketShift Support.`
+        );
+        const grantFreeBtn = `<button type="button" class="btn btn-primary btn-sm grant-free-btn" data-user-id="${u.id}">Grant Free 365d Pass (₹0)</button>`;
+        return `
+        <article class="item-card">
+          <div class="item-header">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong>${window.escapeHtml(u.name)}</strong>
+                ${u.business_name ? `<span style="color:var(--text-secondary); font-size:0.84rem;">(${window.escapeHtml(u.business_name)})</span>` : ""}
+                <span class="status-label brand">${u.role === "shopkeeper" ? "Merchant" : "Student"}</span>
+                ${vBadge}
+                ${u.subscription_waived_by_admin ? `<span class="status-label verified">Admin ₹0 Free Pass</span>` : ""}
+                ${u.account_suspended ? `<span class="status-label blocked">Suspended</span>` : ""}
+              </div>
+              <div class="item-meta-line" style="margin-top:4px;">
+                <span class="mono">${window.escapeHtml(u.phone)}</span>
+                <span>${window.escapeHtml(u.location || "")}</span>
+                <span>Wallet: <strong class="mono">₹${Number(u.wallet_balance || 0).toFixed(0)}</strong></span>
+                <span>Plan: <strong>${window.escapeHtml(u.subscription_status)}</strong></span>
+                <span>KYC: <strong>${window.escapeHtml(u.kyc_status)}</strong></span>
+              </div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              ${contactHtml}
+              ${grantFreeBtn}
+              <button type="button" class="btn ${u.account_suspended ? "btn-emerald" : "btn-danger"} btn-sm toggle-suspend-btn" data-user-id="${u.id}">
+                ${u.account_suspended ? "Reactivate" : "Suspend"}
+              </button>
+            </div>
+          </div>
+        </article>`;
+      })
+      .join("");
+
+    listEl.querySelectorAll(".grant-free-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const resp = await apiFetch(`/api/admin/users/${btn.dataset.userId}/grant-free-pass`, {
+            method: "POST",
+            headers: authHeaders(),
+          });
+          window.psToast(resp.message, "success");
+          await loadOverview();
+        } catch (err) {
+          window.psToast(err.message, "error");
+          btn.disabled = false;
+        }
+      });
+    });
+
+    listEl.querySelectorAll(".toggle-suspend-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const resp = await apiFetch(`/api/admin/users/${btn.dataset.userId}/toggle-status`, {
+            method: "POST",
+            headers: authHeaders(),
+          });
+          window.psToast(resp.message, "info");
+          await loadOverview();
+        } catch (err) {
+          window.psToast(err.message, "error");
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  function updateDateRangeBadge() {
+    const badge = document.getElementById("activeDateRangeBadge");
+    if (!badge) return;
+    if (activeDateFrom || activeDateTo) {
+      badge.textContent = `Showing: ${activeDateFrom || "Start"} → ${activeDateTo || "Today"}`;
+      badge.className = "status-label pending";
+    } else {
+      badge.textContent = "Showing: All Dates";
+      badge.className = "status-label verified";
+    }
+  }
+
+  function buildDateQueryString() {
+    const params = new URLSearchParams();
+    if (activeDateFrom) params.set("from", activeDateFrom);
+    if (activeDateTo) params.set("to", activeDateTo);
+    const qs = params.toString();
+    return qs ? `?${qs}` : "";
+  }
+
+  async function autoSyncFirestoreIfSignedIn() {
+    if (!overviewData || !window.psFirebase || !window.psFirebase.getCurrentUser()) return;
+    try {
+      await window.psFirebase.syncOverviewToFirestore(overviewData);
+      await updateCloudStatusBanner();
+    } catch {}
+  }
+
+  // --- OVERVIEW LOADER & FIRESTORE SYNC ---
+  async function loadOverview(autoSync = false) {
+    try {
+      const data = await apiFetch(`/api/admin/overview${buildDateQueryString()}`, {
+        headers: authHeaders(),
+      });
+      overviewData = data;
+      if (data.admin_role) currentAdminRole = data.admin_role;
+      if (data.admin_email) currentAdminEmail = data.admin_email;
+      const badge = document.getElementById("adminOwnerBadge");
+      if (badge && currentAdminEmail) {
+        badge.textContent = `${currentAdminEmail} · ${
+          currentAdminRole === "team" ? "Admin Team" : "Primary Owner"
+        }`;
+      }
+
+      const s = data.summary || {};
+
+      document.getElementById("kpiTotalUsers").textContent = String(s.total_users || 0);
+      document.getElementById("kpiUserSplit").textContent = `${s.total_students || 0} Students · ${
+        s.total_merchants || 0
+      } Merchants`;
+      document.getElementById("kpiPendingKyc").textContent = String(s.pending_kyc_count || 0);
+      document.getElementById("kpiVerifiedKyc").textContent = `${s.verified_kyc_count || 0} Verified Shield active`;
+      document.getElementById("kpiMoneyVol").textContent = `₹${Number(
+        s.total_money_volume_inr || 0
+      ).toFixed(0)}`;
+      document.getElementById("kpiTxCount").textContent = `${s.total_transactions || 0} immutable ledger entries`;
+      document.getElementById("kpiShiftsCount").textContent = String(s.total_shifts || 0);
+      document.getElementById("kpiFreePasses").textContent = `${s.free_admin_passes || 0} Free Accounts · ${
+        s.active_free_voucher_passes || 0
+      } Rules`;
+
+      document.getElementById("sidebarPendingKyc").textContent = String(s.pending_kyc_count || 0);
+      document.getElementById("sidebarTotalUsers").textContent = String(s.total_users || 0);
+
+      updateDateRangeBadge();
+      renderSavedSnapshots();
+      renderMasterSpreadsheet();
+      renderFreeRegistrationPanel();
+      renderKycQueue();
+      renderUsersControl();
+      renderTeamAccess();
+      updateCloudStatusBanner();
+      if (autoSync) {
+        await autoSyncFirestoreIfSignedIn();
+      }
+    } catch (err) {
+      if (String(err.message).toLowerCase().includes("session") || String(err.message).toLowerCase().includes("auth")) {
+        sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+        adminToken = "";
+        showAuthGate();
+      }
+      window.psToast(err.message, "error");
+    }
+  }
+
+  async function updateCloudStatusBanner() {
+    const metaEl = document.getElementById("cloudSyncMeta");
+    if (!metaEl || !window.psFirebase) return;
+    const fbUser = window.psFirebase.getCurrentUser();
+    if (!fbUser) {
+      metaEl.textContent =
+        "Permanent encrypted server database active. Sign in with authorized Google Account to sync records permanently to Firebase Firestore Cloud.";
+      return;
+    }
+    try {
+      const counts = await window.psFirebase.getCloudCounts();
+      metaEl.textContent = `Firebase Cloud Connected (${window.psFirebase.getProjectId()}): ${
+        counts.users
+      } Users · ${counts.ledger} Immutable Money Transfers · ${counts.kyc} KYC Records · ${
+        counts.shifts
+      } Shifts stored permanently.`;
+    } catch {
+      metaEl.textContent = `Firebase Cloud Ready (${window.psFirebase.getProjectId()}) — click "Sync All to Permanent Firestore" to push latest records.`;
+    }
+  }
+
+  async function triggerCsvBlobDownload(res, fallbackName) {
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "Unable to download spreadsheet.");
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get("Content-Disposition") || "";
+    const match = disp.match(/filename="([^"]+)"/);
+    const fileName = match?.[1] || fallbackName;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    window.psToast(`Spreadsheet downloaded (${fileName})`, "success");
+  }
+
+  async function downloadCsv(sheet) {
+    try {
+      const params = new URLSearchParams({ sheet });
+      if (activeDateFrom) params.set("from", activeDateFrom);
+      if (activeDateTo) params.set("to", activeDateTo);
+      const res = await fetch(`/api/admin/spreadsheet/export?${params.toString()}`, {
+        headers: authHeaders(),
+      });
+      await triggerCsvBlobDownload(
+        res,
+        `pocketshift_master_spreadsheet_${sheet}_${new Date().toISOString().split("T")[0]}.csv`
+      );
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  async function downloadSnapshotFile(snapshotId, sheet) {
+    try {
+      const res = await fetch(
+        `/api/admin/spreadsheet/snapshots/${encodeURIComponent(snapshotId)}/download?sheet=${encodeURIComponent(
+          sheet
+        )}`,
+        { headers: authHeaders() }
+      );
+      await triggerCsvBlobDownload(res, `pocketshift_${snapshotId}_${sheet}.csv`);
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  async function init() {
+    window.psWirePasswordToggles();
+    await loadAuthStatus();
+
+    // Strict 3-Credential Admin Gate: Admin Email + Admin Phone Number + Admin Password
+    async function submitAdminLogin() {
+      const owner_email = (document.getElementById("adminEmailInput")?.value || "").trim();
+      const owner_phone = (document.getElementById("adminPhoneInput")?.value || "").trim();
+      const passcode = document.getElementById("adminPasscodeInput")?.value || "";
+      if (!owner_email || !owner_phone || !passcode) {
+        window.psToast(
+          "Enter your authorized Admin Email, 10-digit Admin Phone Number, and Private Password.",
+          "warning"
+        );
+        return;
+      }
+      const endpoint = canClaimFirstRunPasscode
+        ? "/api/admin/claim-passcode"
+        : "/api/admin/passcode-login";
+      try {
+        const resp = await apiFetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ owner_email, owner_phone, passcode }),
+        });
+        adminToken = resp.admin_token;
+        sessionStorage.setItem(ADMIN_TOKEN_KEY, adminToken);
+        document.getElementById("adminPasscodeInput").value = "";
+        canClaimFirstRunPasscode = false;
+        showDashboard(resp.owner_email, resp.admin_role);
+        window.psToast(resp.message || "Private Admin Panel unlocked.", "success");
+        await loadOverview();
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    }
+
+    document.getElementById("adminPasscodeSubmitBtn")?.addEventListener("click", submitAdminLogin);
+    document.getElementById("adminPasscodeInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitAdminLogin();
+      }
+    });
+
+    // Close KYC Photo Proof Lightbox
+    document.getElementById("closeProofLightboxBtn")?.addEventListener("click", () => {
+      document.getElementById("proofLightboxModal")?.classList.add("hidden");
+    });
+
+    // Lock Vault / Logout
+    document.getElementById("adminLogoutBtn")?.addEventListener("click", async () => {
+      clearProofBlobUrls();
+      sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+      adminToken = "";
+      overviewData = null;
+      if (window.psFirebase) {
+        try {
+          await window.psFirebase.signOutFirebase();
+        } catch {}
+      }
+      showAuthGate();
+      await loadAuthStatus();
+      window.psToast("Owner Vault locked.", "info");
+    });
+
+    // Navigation & Drawer
+    document.getElementById("mobileMenuBtn")?.addEventListener("click", () => {
+      document.getElementById("workspaceSidebar").classList.toggle("open");
+      document.getElementById("drawerOverlay").classList.toggle("open");
+    });
+    document.getElementById("drawerOverlay")?.addEventListener("click", closeMobileDrawer);
+    document.querySelectorAll(".sidebar-btn[data-view]").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.view));
+    });
+
+    document.getElementById("refreshOverviewBtn")?.addEventListener("click", async () => {
+      await loadOverview();
+      window.psToast("Live data refreshed.", "info");
+    });
+
+    // Spreadsheet Sheet Filter & Search & Save All 6 Snapshot
+    document.querySelectorAll(".sheet-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeSheet = btn.dataset.sheet;
+        document.querySelectorAll(".sheet-tab-btn").forEach((b) => {
+          b.classList.toggle("selected", b.dataset.sheet === activeSheet);
+        });
+        renderMasterSpreadsheet();
+      });
+    });
+
+    document.getElementById("sheetSearchInput")?.addEventListener("input", renderMasterSpreadsheet);
+    document.getElementById("exportAllCsvBtn")?.addEventListener("click", () => downloadCsv("all"));
+
+    // Date Range Quick Presets & Custom From/To Filter
+    function isoDateStr(d) {
+      return d.toISOString().slice(0, 10);
+    }
+
+    document.querySelectorAll(".date-preset-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const preset = btn.dataset.preset;
+        document.querySelectorAll(".date-preset-btn").forEach((b) => {
+          b.classList.toggle("selected", b.dataset.preset === preset);
+        });
+        const now = new Date();
+        if (preset === "all") {
+          activeDateFrom = "";
+          activeDateTo = "";
+        } else if (preset === "today") {
+          const t = isoDateStr(now);
+          activeDateFrom = t;
+          activeDateTo = t;
+        } else if (preset === "7d") {
+          const start = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000);
+          activeDateFrom = isoDateStr(start);
+          activeDateTo = isoDateStr(now);
+        } else if (preset === "30d") {
+          const start = new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000);
+          activeDateFrom = isoDateStr(start);
+          activeDateTo = isoDateStr(now);
+        } else if (preset === "month") {
+          const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+          activeDateFrom = isoDateStr(start);
+          activeDateTo = isoDateStr(now);
+        }
+        const fromEl = document.getElementById("sheetDateFrom");
+        const toEl = document.getElementById("sheetDateTo");
+        if (fromEl) fromEl.value = activeDateFrom;
+        if (toEl) toEl.value = activeDateTo;
+        await loadOverview();
+      });
+    });
+
+    document.getElementById("applyDateFilterBtn")?.addEventListener("click", async () => {
+      activeDateFrom = (document.getElementById("sheetDateFrom")?.value || "").trim();
+      activeDateTo = (document.getElementById("sheetDateTo")?.value || "").trim();
+      document.querySelectorAll(".date-preset-btn").forEach((b) => b.classList.remove("selected"));
+      await loadOverview();
+      window.psToast("Date filter applied across all 6 master spreadsheets.", "info");
+    });
+
+    document.getElementById("clearDateFilterBtn")?.addEventListener("click", async () => {
+      activeDateFrom = "";
+      activeDateTo = "";
+      const fromEl = document.getElementById("sheetDateFrom");
+      const toEl = document.getElementById("sheetDateTo");
+      if (fromEl) fromEl.value = "";
+      if (toEl) toEl.value = "";
+      document.querySelectorAll(".date-preset-btn").forEach((b) => {
+        b.classList.toggle("selected", b.dataset.preset === "all");
+      });
+      await loadOverview();
+    });
+
+    document.getElementById("saveAllSnapshotsBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Saving Archive...";
+      try {
+        const label = (document.getElementById("snapshotLabelInput")?.value || "").trim();
+        const resp = await apiFetch("/api/admin/spreadsheet/save-snapshot", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            label,
+            from_date: activeDateFrom || undefined,
+            to_date: activeDateTo || undefined,
+          }),
+        });
+        if (document.getElementById("snapshotLabelInput")) {
+          document.getElementById("snapshotLabelInput").value = "";
+        }
+        window.psToast(resp.message, "success");
+        await loadOverview(true);
+      } catch (err) {
+        window.psToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Save Permanent Snapshot";
+      }
+    });
+
+    // Option A: Toggle Instant Free Registration Test Mode (Strictly Admin Panel)
+    document.getElementById("toggleFreeTestModeBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const currentlyOn = Boolean(overviewData?.test_mode?.free_registration_test_mode);
+      btn.disabled = true;
+      try {
+        const resp = await apiFetch("/api/admin/free-passes/test-mode", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            free_registration_test_mode: !currentlyOn,
+          }),
+        });
+        window.psToast(resp.message, !currentlyOn ? "success" : "info");
+        await loadOverview(true);
+      } catch (err) {
+        window.psToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Option B: Create Phone/Email Allowlist Rule (No Code Box on Student App)
+    document.getElementById("createFreePassBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const resp = await apiFetch("/api/admin/free-passes/create", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            code: document.getElementById("fpCustomCode")?.value || "",
+            role: document.getElementById("fpTargetRole")?.value || "student",
+            target_phone: document.getElementById("fpTargetPhone")?.value || "",
+            target_email: document.getElementById("fpTargetEmail")?.value || "",
+            max_uses: Number(document.getElementById("fpMaxUses")?.value || 1),
+            note: document.getElementById("fpNote")?.value || "",
+          }),
+        });
+        window.psToast(resp.message, "success");
+        ["fpCustomCode", "fpTargetPhone", "fpTargetEmail", "fpNote"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = "";
+        });
+        await loadOverview(true);
+      } catch (err) {
+        window.psToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Admin Team Access: Owner Add Team Member (Email + Phone + Password required)
+    document.getElementById("addTeamMemberBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const resp = await apiFetch("/api/admin/team/add", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            name: document.getElementById("teamMemberName")?.value || "",
+            email: document.getElementById("teamMemberEmail")?.value || "",
+            phone: document.getElementById("teamMemberPhone")?.value || "",
+            passcode: document.getElementById("teamMemberPasscode")?.value || "",
+          }),
+        });
+        window.psToast(resp.message, "success");
+        ["teamMemberName", "teamMemberEmail", "teamMemberPhone", "teamMemberPasscode"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = "";
+        });
+        await loadOverview();
+      } catch (err) {
+        window.psToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Permanent Cloud Firestore Sync Button
+    document.getElementById("syncFirestoreBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (!window.psFirebase) {
+        window.psToast("Firebase client SDK not loaded.", "error");
+        return;
+      }
+      if (!overviewData) await loadOverview();
+      btn.disabled = true;
+      btn.textContent = "Syncing to Cloud...";
+      try {
+        if (!window.psFirebase.getCurrentUser()) {
+          await window.psFirebase.signInOwnerWithGoogle();
+        }
+        const res = await window.psFirebase.syncOverviewToFirestore(overviewData);
+        window.psToast(
+          `Permanent Firestore Sync Complete: ${res.syncedUsers} users, ${res.syncedLedger} money transfers, ${res.syncedKyc} KYC, ${res.syncedShifts} shifts.`,
+          "success"
+        );
+        await updateCloudStatusBanner();
+      } catch (err) {
+        window.psToast(err.message || "Firestore cloud sync failed.", "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Sync All to Permanent Firestore";
+      }
+    });
+
+    // Option C: Direct Free Student Registration
+    document.getElementById("registerFreeStudentBtn")?.addEventListener("click", async () => {
+      const password = document.getElementById("freeStuPassword").value;
+      const confirmPwd = document.getElementById("freeStuConfirmPassword").value;
+      if (!password || password.length < 8) {
+        window.psToast("Password must be at least 8 characters with letters and numbers.", "warning");
+        return;
+      }
+      if (password !== confirmPwd) {
+        window.psToast("Password and Confirm Password do not match.", "error");
+        return;
+      }
+      try {
+        const resp = await apiFetch("/api/admin/students/register-free", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            name: document.getElementById("freeStuName").value,
+            phone: document.getElementById("freeStuPhone").value,
+            email: document.getElementById("freeStuEmail").value,
+            institution_type: document.getElementById("freeStuInst").value,
+            location: document.getElementById("freeStuLocation").value,
+            skills: document.getElementById("freeStuSkills").value,
+            password,
+            auto_approve_kyc: document.getElementById("freeStuAutoKyc").checked,
+          }),
+        });
+        window.psToast(resp.message, "success");
+        ["freeStuName", "freeStuPhone", "freeStuEmail", "freeStuInst", "freeStuLocation", "freeStuSkills", "freeStuPassword", "freeStuConfirmPassword"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = "";
+        });
+        document.getElementById("freeStuAutoKyc").checked = false;
+        await loadOverview();
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Users Control Filters
+    document.querySelectorAll(".user-filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeRoleFilter = btn.dataset.role;
+        document.querySelectorAll(".user-filter-btn").forEach((b) => {
+          b.classList.toggle("selected", b.dataset.role === activeRoleFilter);
+        });
+        renderUsersControl();
+      });
+    });
+    document.getElementById("userControlSearch")?.addEventListener("input", renderUsersControl);
+
+    // Restore active vault session if token exists
+    if (adminToken) {
+      try {
+        await loadOverview();
+        showDashboard("Owner Session Active");
+      } catch {
+        sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+        adminToken = "";
+        showAuthGate();
+      }
+    } else {
+      showAuthGate();
+    }
+  }
+
+  init();
+})();

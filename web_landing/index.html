@@ -7,6 +7,7 @@
   <meta name="description" content="Production student shift hiring, D3 30-day work progress reports, real Aadhaar/PAN/DL KYC with photo proof, PocketShift AI chat, and Student + Merchant UPI. ₹100/year for students; Year 1 Free then ₹100/year for merchants." />
   <meta property="og:title" content="PocketShift — Verified Student Shifts &amp; Dual UPI" />
   <meta property="og:description" content="₹100/year annual student membership. Year 1 Free for merchants (₹100/year from Year 2). Real KYC verification with photo proof, D3 work progress reports, Dual UPI, PocketShift AI, plus iOS &amp; Android apps." />
+  <link rel="icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/shared/theme.css" />
   <style>
     .hero-section {
@@ -247,7 +248,7 @@
     }
   </style>
 </head>
-<body>
+<body class="landing-royal">
   <canvas id="aiNeuralCanvas" aria-hidden="true"></canvas>
 
   <div class="page-layer">
@@ -457,13 +458,13 @@
         </section>
       </div>
 
-      <!-- PocketShift AI ChatGPT-Style Interactive Section -->
+      <!-- PocketShift AI Interactive Section -->
       <section id="ai-chat" class="section-band">
         <div class="panel concierge-box">
           <div style="display:flex; flex-direction:column; justify-content:space-between; gap:16px;">
             <div>
               <span class="eyebrow eyebrow-emerald">Real-Time Streaming Chat</span>
-              <h2 style="font-size:1.78rem; margin:8px 0 10px;">PocketShift AI — ChatGPT-Style Assistant</h2>
+              <h2 style="font-size:1.78rem; margin:8px 0 10px;">PocketShift AI</h2>
               <p style="color:var(--text-secondary); font-size:0.92rem; margin-bottom:16px;">
                 Ask anything in real time with multi-turn memory, markdown formatting, code blocks, shift guidance, or 26-language answers. Launch the full workspace for saved chat threads and Student/Merchant modes.
               </p>
@@ -496,7 +497,7 @@
               <div class="gpt-msg-row assistant">
                 <div class="gpt-avatar" style="width:26px; height:26px; font-size:0.68rem;">PS</div>
                 <div class="gpt-msg-assistant" style="padding:10px 13px; font-size:0.86rem;">
-                  Hi! I’m <strong>PocketShift AI</strong>. Ask me anything about student shifts, merchant hiring, work reports, or general questions — responses stream live just like ChatGPT.
+                  Hi! I’m <strong>PocketShift AI</strong>. Ask me anything about student shifts, merchant hiring, work reports, or general questions — responses stream live in real time.
                 </div>
               </div>
             </div>
@@ -513,7 +514,7 @@
 
     <footer class="site-footer">
       <div class="footer-inner">
-        <strong style="color:#f8fafc;" data-no-i18n="true">PocketShift India</strong>
+        <strong id="psFooterBrand" style="color:#f8fafc; user-select:none;" data-no-i18n="true">PocketShift India</strong>
         <span>₹100/Year Student Pass · Merchant Year 1 Free (₹100/yr after) · Dual UPI · Web, iOS &amp; Android</span>
         <div style="display:flex; gap:16px; flex-wrap:wrap;">
           <a href="/student/" style="color:var(--emerald); text-decoration:none; font-weight:600;">Student Portal</a>
@@ -547,6 +548,32 @@
       setInterval(refreshLiveOpenVacancies, 10000);
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) refreshLiveOpenVacancies();
+      });
+
+      // Hidden owner-only entry trigger (no visible link, invisible to students & merchants):
+      // 1) Tap/click "PocketShift India" in the footer 5 times within 3 seconds
+      // 2) Or press Ctrl+Shift+A (Cmd+Shift+A on Mac)
+      let hiddenTapCount = 0;
+      let hiddenTapTimer = null;
+      document.getElementById("psFooterBrand")?.addEventListener("click", () => {
+        hiddenTapCount += 1;
+        if (hiddenTapTimer) clearTimeout(hiddenTapTimer);
+        if (hiddenTapCount >= 5) {
+          hiddenTapCount = 0;
+          window.location.href = "/admin-vault/";
+          return;
+        }
+        hiddenTapTimer = setTimeout(() => {
+          hiddenTapCount = 0;
+        }, 3000);
+      });
+      document.addEventListener("keydown", (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && String(ev.key || "").toLowerCase() === "a") {
+          const tag = (document.activeElement?.tagName || "").toLowerCase();
+          if (tag === "input" || tag === "textarea") return;
+          ev.preventDefault();
+          window.location.href = "/admin-vault/";
+        }
       });
 
       // Multi-turn ChatGPT-style Streaming Mini-Chat

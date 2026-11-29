@@ -431,15 +431,22 @@ export function calculateProgressAnalytics(reports: ProgressAnalyticsInput[]) {
 }
 
 export function isIsoDateInRange(
-  timestampStr: string | null | undefined,
+  timestampInput: Date | string | null | undefined,
   fromDate?: string | null,
   toDate?: string | null
 ): boolean {
   const cleanFrom = String(fromDate || "").trim();
   const cleanTo = String(toDate || "").trim();
   if (!cleanFrom && !cleanTo) return true;
+  if (!timestampInput) return false;
+  const timestampStr =
+    timestampInput instanceof Date
+      ? Number.isNaN(timestampInput.getTime())
+        ? ""
+        : timestampInput.toISOString()
+      : String(timestampInput).trim();
   if (!timestampStr) return false;
-  const isoDayMatch = String(timestampStr).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  const isoDayMatch = timestampStr.match(/^(\d{4}-\d{2}-\d{2})/);
   const dayStr = isoDayMatch
     ? isoDayMatch[1]
     : (() => {

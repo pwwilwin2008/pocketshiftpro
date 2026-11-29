@@ -18,11 +18,15 @@
   --text-muted: #94a3b8;
   --text-on-dark: #f8fafc;
 
-  /* Strictly Blue ONLY for Brand Logo & Heading 1 (h1) */
-  --logo-blue: #2563eb;
-  --logo-blue-light: #60a5fa;
-  --h1-blue: #60a5fa;
-  --h1-blue-accent: #38bdf8;
+  /* Latest PocketShift Logo Palette (Deep Slate Tile + Electric Cyan #06e5f5 -> Golden Amber #f59e0b / #f97316) */
+  --logo-tile-bg: linear-gradient(145deg, #273952 0%, #192539 100%);
+  --logo-cyan: #06e5f5;
+  --logo-amber: #f59e0b;
+  --logo-orange: #f97316;
+  --logo-blue: #06e5f5;
+  --logo-blue-light: #fbbf24;
+  --h1-blue: #ffffff;
+  --h1-blue-accent: #7dd3fc;
 
   /* Classic Multi-Colour UI Palette (Emerald, Indigo, Amber, Crimson) */
   --brand-primary: #10b981;
@@ -188,23 +192,35 @@ h1 {
   white-space: nowrap;
 }
 
-/* Brand Logo strictly in Blue */
+/* Brand Logo matched to latest PocketShift_pro logo (Dark Slate tile + Cyan-to-Amber PS) */
 .brand-mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 55%, #0ea5e9 100%);
-  color: #ffffff;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--logo-tile-bg);
+  border: 1.5px solid rgba(6, 229, 245, 0.36);
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 0.86rem;
+  font-size: 0.92rem;
+  letter-spacing: -0.04em;
   display: grid;
   place-items: center;
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.36);
+  box-shadow: 0 4px 14px rgba(10, 22, 46, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: transparent;
+  background-image:
+    linear-gradient(100deg, #06e5f5 12%, #22d3ee 46%, #fbbf24 58%, #f97316 90%),
+    linear-gradient(145deg, #273952 0%, #182438 100%);
+  background-clip: text, padding-box;
+  -webkit-background-clip: text, padding-box;
+  -webkit-text-fill-color: transparent;
 }
 
 .brand-accent {
-  color: var(--logo-blue-light);
+  background: linear-gradient(95deg, #06e5f5 0%, #fbbf24 58%, #f97316 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 
 .nav-links {
@@ -1585,10 +1601,17 @@ textarea {
   place-items: center;
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 0.76rem;
-  background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 55%, #0ea5e9 100%);
-  color: #ffffff;
-  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.3);
+  font-size: 0.78rem;
+  letter-spacing: -0.04em;
+  border: 1px solid rgba(6, 229, 245, 0.36);
+  box-shadow: 0 3px 10px rgba(10, 22, 46, 0.42);
+  color: transparent;
+  background-image:
+    linear-gradient(100deg, #06e5f5 12%, #22d3ee 46%, #fbbf24 58%, #f97316 90%),
+    linear-gradient(145deg, #273952 0%, #182438 100%);
+  background-clip: text, padding-box;
+  -webkit-background-clip: text, padding-box;
+  -webkit-text-fill-color: transparent;
 }
 
 .gpt-msg-assistant {
@@ -1770,33 +1793,33 @@ textarea {
 }
 
 /* =========================================================
-   SKY BLUE THEME FOR STUDENT APP & MERCHANT CONSOLE
-   (Landing Page, PocketShift AI & Admin Vault stay darker)
-   Logo & H1 strictly stay Blue; all other accents stay classic
-   Emerald, Indigo, Warm Amber & Crimson.
+   MEDIUM-DARK SKY BLUE THEME FOR STUDENT APP & MERCHANT CONSOLE
+   (Landing Page stays Royal Cobalt Blue; PocketShift AI & Admin Vault stay dark)
+   Balanced, vibrant medium-deep sky blue backdrop (#1b8bd1 -> #33a4e8 -> #1e93db)
+   with deep sky header/showcase panels and crisp ice-white content cards.
    ========================================================= */
 body.portal-bright {
   color-scheme: light;
-  --bg-canvas: #bae6fd;
-  --bg-canvas-alt: #e0f2fe;
-  --bg-subtle: #d0ecfd;
-  --bg-surface: #f4fbff;
+  --bg-canvas: #1f91d8;
+  --bg-canvas-alt: #d8f1ff;
+  --bg-subtle: #c5e9fd;
+  --bg-surface: #f5fbff;
   --bg-elevated: #ffffff;
-  --bg-indigo-deep: #7dd3fc;
-  --bg-indigo-mid: #bae6fd;
+  --bg-indigo-deep: #0e74b8;
+  --bg-indigo-mid: #1a8cd4;
 
-  --border-subtle: rgba(2, 132, 199, 0.22);
-  --border-strong: rgba(3, 105, 161, 0.36);
+  --border-subtle: rgba(14, 116, 184, 0.22);
+  --border-strong: rgba(12, 102, 164, 0.36);
 
-  --text-primary: #0c2340;
-  --text-secondary: #1e3a5f;
-  --text-muted: #3b5b7d;
-  --text-on-dark: #f8fafc;
+  --text-primary: #0b2540;
+  --text-secondary: #1c3d5e;
+  --text-muted: #3c5f82;
+  --text-on-dark: #ffffff;
 
-  /* Strictly Blue ONLY for Brand Logo & Heading 1 (h1) */
+  /* Latest Logo Palette & Crisp Sky H1 */
   --logo-blue: #0284c7;
-  --logo-blue-light: #0369a1;
-  --h1-blue: #0369a1;
+  --logo-blue-light: #38bdf8;
+  --h1-blue: #0c5f99;
   --h1-blue-accent: #0284c7;
 
   /* Classic Multi-Colour UI Palette calibrated for Sky Blue surfaces */
@@ -1825,16 +1848,16 @@ body.portal-bright {
   --danger-soft: rgba(239, 68, 68, 0.12);
   --danger-border: rgba(220, 38, 38, 0.35);
 
-  --shadow-xs: 0 2px 8px rgba(3, 105, 161, 0.08);
-  --shadow-sm: 0 8px 24px rgba(3, 105, 161, 0.12);
-  --shadow-md: 0 16px 38px rgba(3, 105, 161, 0.16);
-  --shadow-modal: 0 28px 70px rgba(12, 35, 64, 0.32);
+  --shadow-xs: 0 2px 8px rgba(8, 56, 94, 0.1);
+  --shadow-sm: 0 10px 26px rgba(8, 56, 94, 0.16);
+  --shadow-md: 0 16px 38px rgba(8, 56, 94, 0.22);
+  --shadow-modal: 0 28px 70px rgba(8, 40, 72, 0.38);
 
-  background-color: #bae6fd;
+  background-color: #1f91d8;
   background-image:
-    radial-gradient(circle at 12% 8%, rgba(56, 189, 248, 0.34) 0%, transparent 44%),
-    radial-gradient(circle at 88% 12%, rgba(125, 211, 252, 0.4) 0%, transparent 46%),
-    linear-gradient(155deg, #93d9fc 0%, #cceeff 48%, #a6e1fe 100%);
+    radial-gradient(circle at 14% 10%, rgba(125, 211, 252, 0.4) 0%, transparent 46%),
+    radial-gradient(circle at 86% 14%, rgba(56, 189, 248, 0.35) 0%, transparent 48%),
+    linear-gradient(155deg, #1b8bd1 0%, #34a6e8 48%, #1d90d9 100%);
   color: var(--text-primary);
 }
 
@@ -1845,7 +1868,7 @@ body.portal-bright #aiNeuralCanvas {
 body.portal-bright h2,
 body.portal-bright h3,
 body.portal-bright h4 {
-  color: #0c2340;
+  color: #0b2540;
 }
 
 body.portal-bright h1 {
@@ -1853,96 +1876,140 @@ body.portal-bright h1 {
 }
 
 body.portal-bright .site-header {
-  background: rgba(224, 242, 254, 0.94);
-  border-bottom: 1px solid rgba(2, 132, 199, 0.24);
-  box-shadow: 0 2px 14px rgba(3, 105, 161, 0.09);
+  background: rgba(13, 109, 173, 0.94);
+  border-bottom: 1px solid rgba(186, 230, 253, 0.3);
+  box-shadow: 0 4px 18px rgba(8, 56, 94, 0.2);
+}
+
+body.portal-bright .site-header .lang-select {
+  background: rgba(255, 255, 255, 0.96);
+  color: #0b2540;
+  border-color: rgba(186, 230, 253, 0.6);
+}
+
+body.portal-bright .site-header .status-label.brand {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(224, 242, 254, 0.42);
+  color: #ffffff;
+}
+
+body.portal-bright .site-header .status-label.verified {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(110, 231, 183, 0.55);
+  color: #ecfdf5;
+}
+
+body.portal-bright .site-header .btn-ghost {
+  color: #ffffff;
+  border-color: rgba(224, 242, 254, 0.4);
+}
+
+body.portal-bright .site-header .btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+body.portal-bright .site-header .mobile-menu-btn {
+  color: #ffffff;
+  border-color: rgba(224, 242, 254, 0.36);
 }
 
 body.portal-bright .brand-link {
-  color: #0c2340;
+  color: #ffffff;
 }
 
 body.portal-bright .brand-accent {
-  color: var(--logo-blue);
+  background: linear-gradient(95deg, #06e5f5 0%, #fbbf24 58%, #f97316 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 
 body.portal-bright .workspace-sidebar {
-  background: linear-gradient(180deg, #dff3ff 0%, #c8ebfe 100%);
-  border-right: 1px solid rgba(2, 132, 199, 0.22);
+  background: linear-gradient(180deg, #dcf3ff 0%, #bfe6fe 100%);
+  border-right: 1px solid rgba(14, 116, 184, 0.24);
 }
 
 body.portal-bright .sidebar-btn {
-  color: #1e3a5f;
+  color: #123659;
 }
 
 body.portal-bright .sidebar-btn:hover {
-  background: rgba(255, 255, 255, 0.78);
-  color: #0c2340;
+  background: rgba(255, 255, 255, 0.8);
+  color: #0b2540;
 }
 
 body.portal-bright .sidebar-btn.active {
-  background: rgba(255, 255, 255, 0.92);
-  border-color: rgba(2, 132, 199, 0.42);
+  background: #ffffff;
+  border-color: rgba(2, 132, 199, 0.44);
   color: #0369a1;
-  box-shadow: 0 4px 12px rgba(3, 105, 161, 0.1);
+  box-shadow: 0 4px 12px rgba(12, 85, 136, 0.14);
 }
 
 body.portal-bright .panel {
-  background: #f4fbff;
-  border-color: rgba(2, 132, 199, 0.22);
+  background: #f5fbff;
+  border-color: rgba(186, 230, 253, 0.72);
   box-shadow: var(--shadow-sm);
 }
 
 body.portal-bright .panel-dark {
-  background: linear-gradient(155deg, #d7f0fe 0%, #eef9ff 52%, #c9ebfe 100%);
-  color: #0c2340;
-  border: 1px solid rgba(2, 132, 199, 0.28);
+  background: linear-gradient(155deg, #0d6fb0 0%, #198cd4 52%, #0c68a6 100%);
+  color: #ffffff;
+  border: 1px solid rgba(186, 230, 253, 0.38);
   box-shadow: var(--shadow-sm);
 }
 
 body.portal-bright .panel-dark h1 {
-  color: var(--h1-blue);
+  color: #ffffff;
 }
 
 body.portal-bright .panel-dark h2,
 body.portal-bright .panel-dark h3,
 body.portal-bright .panel-dark h4 {
-  color: #0c2340;
+  color: #ffffff;
 }
 
-body.portal-bright .panel-dark p {
-  color: #1e3a5f;
+body.portal-bright .panel-dark p,
+body.portal-bright .panel-dark div {
+  color: #e6f5ff;
+}
+
+body.portal-bright .panel-dark .eyebrow-amber {
+  background: rgba(251, 191, 36, 0.2);
+  border-color: rgba(253, 224, 71, 0.5);
+  color: #fef08a;
 }
 
 body.portal-bright .kpi-card {
   background: #ffffff;
-  border-color: rgba(2, 132, 199, 0.2);
+  border-color: rgba(14, 116, 184, 0.2);
   box-shadow: var(--shadow-xs);
 }
 
 body.portal-bright .kpi-value {
-  color: #0c2340;
+  color: #0b2540;
 }
 
 body.portal-bright .item-card {
   background: #ffffff;
-  border-color: rgba(2, 132, 199, 0.2);
+  border-color: rgba(14, 116, 184, 0.2);
   box-shadow: var(--shadow-xs);
 }
 
 body.portal-bright .tab-bar {
-  background: #d2eeff;
-  border-color: rgba(2, 132, 199, 0.22);
+  background: #d5eefe;
+  border-color: rgba(14, 116, 184, 0.22);
 }
 
 body.portal-bright .tab-btn {
-  color: #1e3a5f;
+  color: #154066;
 }
 
 body.portal-bright .tab-btn.active {
-  background: #ffffff;
-  color: #0369a1;
-  box-shadow: 0 2px 8px rgba(3, 105, 161, 0.12);
+  background: #0284c7;
+  color: #ffffff;
+  box-shadow: 0 2px 10px rgba(2, 132, 199, 0.3);
 }
 
 body.portal-bright input[type="text"],
@@ -1957,8 +2024,8 @@ body.portal-bright select.input,
 body.portal-bright textarea,
 body.portal-bright .lang-select {
   background: #ffffff;
-  color: #0c2340;
-  border-color: rgba(2, 132, 199, 0.28);
+  color: #0b2540;
+  border-color: rgba(14, 116, 184, 0.28);
 }
 
 body.portal-bright input::placeholder,
@@ -1968,8 +2035,8 @@ body.portal-bright textarea::placeholder {
 
 body.portal-bright .btn-outline {
   background: #ffffff;
-  color: #0c2340;
-  border-color: rgba(2, 132, 199, 0.28);
+  color: #0b2540;
+  border-color: rgba(14, 116, 184, 0.28);
 }
 
 body.portal-bright .btn-outline:hover:not(:disabled) {
@@ -1978,19 +2045,19 @@ body.portal-bright .btn-outline:hover:not(:disabled) {
 }
 
 body.portal-bright .btn-ghost {
-  color: #1e3a5f;
-  border-color: rgba(2, 132, 199, 0.24);
+  color: #154066;
+  border-color: rgba(14, 116, 184, 0.24);
 }
 
 body.portal-bright .btn-ghost:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.86);
-  color: #0c2340;
+  color: #0b2540;
 }
 
 body.portal-bright .btn-google {
   background: #ffffff;
-  color: #0c2340;
-  border: 1px solid rgba(2, 132, 199, 0.28);
+  color: #0b2540;
+  border: 1px solid rgba(14, 116, 184, 0.28);
 }
 
 body.portal-bright .btn-google:hover:not(:disabled) {
@@ -1999,14 +2066,19 @@ body.portal-bright .btn-google:hover:not(:disabled) {
 
 body.portal-bright .preset-btn {
   background: #ffffff;
-  color: #1e3a5f;
-  border-color: rgba(2, 132, 199, 0.24);
+  color: #154066;
+  border-color: rgba(14, 116, 184, 0.24);
+}
+
+body.portal-bright .preset-btn:hover {
+  background: #e0f2fe;
+  color: #0b2540;
 }
 
 body.portal-bright .notice {
   background: #e0f2fe;
-  color: #0c2340;
-  border-color: rgba(2, 132, 199, 0.24);
+  color: #0b2540;
+  border-color: rgba(14, 116, 184, 0.24);
 }
 
 body.portal-bright .notice-emerald {
@@ -2036,7 +2108,7 @@ body.portal-bright .notice-brand {
 body.portal-bright .kyc-flowchart-shell,
 body.portal-bright .kyc-photo-upload-box {
   background: #e0f2fe;
-  border-color: rgba(2, 132, 199, 0.25);
+  border-color: rgba(14, 116, 184, 0.25);
 }
 
 body.portal-bright .kyc-flow-trigger,
@@ -2044,7 +2116,7 @@ body.portal-bright .kyc-doc-tile,
 body.portal-bright .kyc-input-drawer,
 body.portal-bright .kyc-flow-step {
   background: #ffffff;
-  color: #0c2340;
+  color: #0b2540;
 }
 
 body.portal-bright .kyc-doc-tile.selected {
@@ -2056,54 +2128,198 @@ body.portal-bright .kyc-photo-preview-img {
 }
 
 body.portal-bright .autopay-card {
-  background: linear-gradient(180deg, #eef9ff 0%, #daf0fe 100%);
-  border-color: rgba(2, 132, 199, 0.26);
+  background: linear-gradient(180deg, #edf8ff 0%, #d8f0fe 100%);
+  border-color: rgba(14, 116, 184, 0.26);
 }
 
 body.portal-bright .tc-box {
   background: rgba(2, 132, 199, 0.09);
   border-color: rgba(2, 132, 199, 0.3);
-  color: #0c2340;
+  color: #0b2540;
 }
 
 body.portal-bright .progress-track {
   background: #cbeafc;
-  border-color: rgba(2, 132, 199, 0.2);
+  border-color: rgba(14, 116, 184, 0.2);
 }
 
 body.portal-bright .d3-chart-card {
   background: #ffffff;
-  border-color: rgba(2, 132, 199, 0.22);
+  border-color: rgba(14, 116, 184, 0.22);
 }
 
 body.portal-bright .modal-backdrop {
-  background: rgba(12, 35, 64, 0.54);
+  background: rgba(8, 44, 74, 0.56);
 }
 
 body.portal-bright .modal-card {
-  background: #f4fbff;
-  border-color: rgba(2, 132, 199, 0.26);
+  background: #f5fbff;
+  border-color: rgba(14, 116, 184, 0.26);
 }
 
 body.portal-bright .mobile-bottom-nav {
-  background: rgba(224, 242, 254, 0.96);
-  border-top: 1px solid rgba(2, 132, 199, 0.24);
-  box-shadow: 0 -6px 22px rgba(3, 105, 161, 0.12);
+  background: rgba(13, 109, 173, 0.96);
+  border-top: 1px solid rgba(186, 230, 253, 0.3);
+  box-shadow: 0 -6px 22px rgba(8, 56, 94, 0.22);
 }
 
 body.portal-bright .mobile-nav-btn {
-  color: #1e3a5f;
+  color: #e0f2fe;
 }
 
 body.portal-bright .mobile-nav-btn.active {
-  background: rgba(255, 255, 255, 0.9);
-  color: #0369a1;
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
 }
 
 body.portal-bright .verified-shield-badge.on-dark {
-  background: rgba(16, 185, 129, 0.14);
-  border-color: rgba(5, 150, 105, 0.38);
-  color: #047857;
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(110, 231, 183, 0.55);
+  color: #ecfdf5;
+}
+
+/* =========================================================
+   LANDING PAGE ROYAL COBALT BLUE THEME
+   Matched directly to the user's uploaded reference gradient:
+   Deep Royal Navy (#132864) -> Sapphire Cobalt (#1f47b2 / #2c5cd6)
+   with subtle geometric grid lines and crisp white typography.
+   ========================================================= */
+body.landing-royal {
+  color-scheme: dark;
+  --bg-canvas: #163078;
+  --bg-canvas-alt: #1b3b92;
+  --bg-subtle: #2046ad;
+  --bg-surface: rgba(14, 33, 86, 0.78);
+  --bg-elevated: rgba(21, 47, 118, 0.86);
+  --bg-indigo-deep: #102358;
+  --bg-indigo-mid: #1a3a92;
+
+  --border-subtle: rgba(191, 219, 254, 0.2);
+  --border-strong: rgba(191, 219, 254, 0.34);
+
+  --text-primary: #ffffff;
+  --text-secondary: #e2edff;
+  --text-muted: #b8d0fb;
+  --text-on-dark: #ffffff;
+
+  --h1-blue: #ffffff;
+  --h1-blue-accent: #7dd3fc;
+
+  background-color: #163078;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.048) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.048) 1px, transparent 1px),
+    radial-gradient(ellipse 68% 58% at 76% 18%, rgba(72, 134, 255, 0.52) 0%, transparent 68%),
+    radial-gradient(ellipse 56% 52% at 16% 14%, rgba(30, 68, 178, 0.55) 0%, transparent 66%),
+    linear-gradient(135deg, #122660 0%, #1d43a8 46%, #2b5bd4 78%, #183689 100%);
+  background-size: 54px 54px, 54px 54px, 100% 100%, 100% 100%, 100% 100%;
+  background-attachment: fixed;
+  color: #ffffff;
+}
+
+body.landing-royal #aiNeuralCanvas {
+  opacity: 0.14;
+}
+
+body.landing-royal .site-header {
+  background: rgba(15, 34, 88, 0.86);
+  border-bottom: 1px solid rgba(191, 219, 254, 0.22);
+  box-shadow: 0 4px 20px rgba(8, 19, 52, 0.32);
+}
+
+body.landing-royal .nav-links a {
+  color: #dbeafe;
+}
+
+body.landing-royal .nav-links a:hover {
+  color: #ffffff;
+}
+
+body.landing-royal .panel {
+  background: rgba(14, 33, 86, 0.74);
+  backdrop-filter: blur(12px);
+  border-color: rgba(191, 219, 254, 0.24);
+  box-shadow: 0 12px 32px rgba(8, 19, 54, 0.35);
+}
+
+body.landing-royal .panel-dark {
+  background: linear-gradient(145deg, rgba(11, 26, 68, 0.88) 0%, rgba(23, 52, 132, 0.86) 100%);
+  border-color: rgba(147, 197, 253, 0.32);
+  box-shadow: 0 14px 36px rgba(8, 19, 54, 0.42);
+}
+
+body.landing-royal .section-band-alt {
+  background: linear-gradient(180deg, rgba(12, 28, 74, 0.52) 0%, rgba(19, 44, 114, 0.58) 100%);
+  border-top: 1px solid rgba(191, 219, 254, 0.18);
+  border-bottom: 1px solid rgba(191, 219, 254, 0.18);
+}
+
+body.landing-royal .showcase-card {
+  background: rgba(14, 33, 86, 0.8);
+  border-color: rgba(191, 219, 254, 0.28);
+}
+
+body.landing-royal .showcase-body {
+  background: rgba(14, 33, 86, 0.82);
+}
+
+body.landing-royal .hero-visual-frame {
+  background: rgba(14, 33, 86, 0.72);
+  border-color: rgba(191, 219, 254, 0.32);
+}
+
+body.landing-royal .mini-chat-shell {
+  background: rgba(10, 23, 60, 0.86);
+  border-color: rgba(191, 219, 254, 0.28);
+}
+
+body.landing-royal .mini-chat-bar {
+  background: rgba(14, 33, 86, 0.9);
+}
+
+body.landing-royal .site-footer {
+  background: rgba(10, 22, 58, 0.92);
+  border-top: 1px solid rgba(191, 219, 254, 0.2);
+}
+
+body.landing-royal .btn-outline {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(191, 219, 254, 0.36);
+  color: #ffffff;
+}
+
+body.landing-royal .btn-outline:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.56);
+}
+
+body.landing-royal .preset-btn {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(191, 219, 254, 0.28);
+  color: #e2edff;
+}
+
+body.landing-royal .preset-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+
+body.landing-royal .eyebrow {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(191, 219, 254, 0.34);
+  color: #e0f2fe;
+}
+
+body.landing-royal .eyebrow-emerald {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(52, 211, 153, 0.48);
+  color: #6ee7b7;
+}
+
+body.landing-royal .eyebrow-amber {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(251, 191, 36, 0.48);
+  color: #fde68a;
 }
 
 @media (max-width: 980px) {

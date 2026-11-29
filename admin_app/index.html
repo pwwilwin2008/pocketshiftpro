@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="robots" content="noindex, nofollow, noarchive" />
   <meta name="theme-color" content="#0b1224" />
+  <link rel="icon" href="/favicon.ico" />
   <link rel="manifest" href="manifest.json" />
   <title>PocketShift — Separate Owner &amp; Team Admin Panel</title>
   <link rel="stylesheet" href="/shared/theme.css" />
@@ -46,49 +47,44 @@
         </div>
 
         <div style="display:flex; flex-direction:column; gap:10px; font-size:0.84rem; color:#cbd5e1;">
-          <div>✓ Primary Owner: <strong id="ownerEmailHint" class="mono" style="color:var(--emerald);">loading...</strong> (+ Owner-approved Team)</div>
+          <div>✓ Primary Owner: <strong id="ownerEmailHint" class="mono" style="color:var(--emerald);">loading...</strong></div>
+          <div>✓ Bound Admin Phone: <strong id="ownerPhoneHint" class="mono" style="color:var(--emerald);">Checking...</strong></div>
           <div>✓ Permanent Cloud Database: <strong>Firebase Firestore</strong> + Encrypted Disk Vault</div>
           <div>✓ Date-Filtered Spreadsheets + Permanent Saved Snapshot Archives (Download Anytime)</div>
-          <div>✓ 100% Admin-Controlled Free Registration (No Code Box on Student App)</div>
-          <div>✓ 100% Admin-Panel-Only KYC Verification with Original ID &amp; Photo Proof Review</div>
+          <div>✓ 100% Admin-Controlled Free Registration &amp; Admin-Panel-Only KYC Approval</div>
         </div>
       </div>
 
       <div class="panel">
-        <span class="eyebrow">Step 1 · Primary Verification</span>
-        <h2 style="font-size:1.4rem; margin:6px 0 8px;">Unlock Private Admin Panel</h2>
-        <p style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:16px;">
-          Sign in with your authorized Owner or Admin Team Google Account (Firebase Auth) to enable automatic Permanent Cloud Firestore sync.
+        <span class="eyebrow" id="passcodeModeEyebrow">Strict 3-Credential Admin Gate</span>
+        <h2 id="passcodeModeTitle" style="font-size:1.4rem; margin:6px 0 8px;">Sign In with Admin Email, Phone &amp; Password</h2>
+        <p id="passcodeModeDesc" style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:16px;">
+          Entry inside the Admin Panel is strictly locked to verified Admin Email, 10-digit Admin Phone Number, and Private Admin Password.
         </p>
 
-        <button id="ownerGoogleSignInBtn" type="button" class="btn btn-google btn-lg" style="width:100%; margin-bottom:18px;">
-          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3.01h3.88c2.27-2.09 3.58-5.17 3.58-8.84z"/><path fill="#34A853" d="M12 24c3.24 0 5.96-1.07 7.95-2.9l-3.88-3.01c-1.07.72-2.45 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.26v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.27 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.37-2.28v-3.1H1.26A12 12 0 0 0 0 12c0 1.94.46 3.77 1.26 5.38l4.01-3.1z"/><path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.26 6.62l4.01 3.1c.95-2.85 3.6-4.97 6.73-4.97z"/></svg>
-          <span>Sign In with Authorized Google Account</span>
+        <div class="form-group">
+          <label for="adminEmailInput">Authorized Admin Email *</label>
+          <input id="adminEmailInput" type="email" placeholder="Enter authorized admin email" autocomplete="username" />
+        </div>
+        <div class="form-group">
+          <label for="adminPhoneInput">Authorized Admin Phone Number *</label>
+          <input id="adminPhoneInput" type="tel" placeholder="10-digit admin mobile number" autocomplete="tel" />
+        </div>
+        <div class="form-group">
+          <label for="adminPasscodeInput" id="adminPasscodeLabel">Private Admin Password *</label>
+          <div class="password-wrap">
+            <input id="adminPasscodeInput" type="password" placeholder="Min 10 chars with letters &amp; numbers" autocomplete="current-password" />
+            <button type="button" class="password-toggle-btn" data-target="adminPasscodeInput">Show</button>
+          </div>
+        </div>
+
+        <button id="adminPasscodeSubmitBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
+          Verify &amp; Unlock Admin Panel
         </button>
 
-        <div style="border-top:1px solid var(--border-subtle); padding-top:18px;">
-          <span class="eyebrow" id="passcodeModeEyebrow">Step 2 · Owner / Team Passcode</span>
-          <h3 id="passcodeModeTitle" style="font-size:1.05rem; margin:4px 0 8px;">Unlock with Private Admin Passcode</h3>
-          <p id="passcodeModeDesc" style="font-size:0.8rem; color:var(--text-secondary); margin-bottom:12px;">
-            Enter your authorized Owner or Admin Team email and private passcode.
-          </p>
-
-          <div class="form-group">
-            <label for="adminEmailInput">Authorized Owner or Team Email *</label>
-            <input id="adminEmailInput" type="email" placeholder="Enter authorized admin email" autocomplete="username" />
-          </div>
-          <div class="form-group">
-            <label for="adminPasscodeInput" id="adminPasscodeLabel">Private Admin Passcode *</label>
-            <div class="password-wrap">
-              <input id="adminPasscodeInput" type="password" placeholder="Min 10 chars with letters &amp; numbers" autocomplete="current-password" />
-              <button type="button" class="password-toggle-btn" data-target="adminPasscodeInput">Show</button>
-            </div>
-          </div>
-
-          <button id="adminPasscodeSubmitBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
-            Unlock Private Admin Panel
-          </button>
-        </div>
+        <p style="font-size:0.76rem; color:var(--text-muted); margin-top:12px;">
+          Once unlocked, you can sync all records permanently to Firebase Firestore from the Master Spreadsheets toolbar.
+        </p>
       </div>
     </div>
 
@@ -466,17 +462,21 @@
           <div id="addTeamMemberCard" class="panel" style="margin-bottom:18px; max-width:860px;">
             <span class="eyebrow eyebrow-emerald">Owner Only · Authorize Team Member</span>
             <h3 style="font-size:1.12rem; margin:4px 0 14px;">Add Admin Team Member</h3>
-            <div class="grid-3">
+            <div class="grid-2">
               <div class="form-group">
                 <label for="teamMemberName">Team Member Full Name *</label>
                 <input id="teamMemberName" type="text" placeholder="e.g., Operations Lead" />
               </div>
               <div class="form-group">
-                <label for="teamMemberEmail">Google / Login Email *</label>
+                <label for="teamMemberEmail">Admin Login Email *</label>
                 <input id="teamMemberEmail" type="email" placeholder="team@company.com" />
               </div>
               <div class="form-group">
-                <label for="teamMemberPasscode">Team Passcode (Optional, Min 8 chars)</label>
+                <label for="teamMemberPhone">Admin Phone Number (10-digit) *</label>
+                <input id="teamMemberPhone" type="tel" placeholder="10-digit mobile number" />
+              </div>
+              <div class="form-group">
+                <label for="teamMemberPasscode">Admin Password (Min 8 chars) *</label>
                 <div class="password-wrap">
                   <input id="teamMemberPasscode" type="password" placeholder="Letters &amp; numbers" autocomplete="new-password" />
                   <button type="button" class="password-toggle-btn" data-target="teamMemberPasscode">Show</button>
@@ -496,8 +496,9 @@
                   <tr>
                     <th>Name</th>
                     <th>Email</th>
+                    <th>Phone</th>
                     <th>Role</th>
-                    <th>Passcode</th>
+                    <th>Login Method</th>
                     <th>Added By</th>
                     <th>Added At (UTC)</th>
                     <th>Action</th>

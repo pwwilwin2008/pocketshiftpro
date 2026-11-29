@@ -6,9 +6,12 @@
   "scripts": {
     "dev": "tsx watch server.ts",
     "build": "tsc --noEmit",
+    "build:bundle": "esbuild src/firebase-browser.ts --bundle --format=iife --minify --outfile=shared/firebase-bundle.js",
     "lint": "tsc --noEmit",
+    "test": "tsx --test src/logic.test.ts firestore.rules.test.ts",
     "start": "node server.ts",
-    "start:admin": "tsx admin_server.ts"
+    "start:admin": "node admin_server.ts",
+    "mobile:sync": "node mobile_capacitor/sync_mobile_apps.mjs && node mobile_capacitor/sync_mobile_apps.mjs admin"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

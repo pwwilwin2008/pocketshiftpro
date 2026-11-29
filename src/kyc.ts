@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { getDataDir } from "./config.ts";
 import { encryptSensitiveValue } from "./security.ts";
 import {
   maskAadhaar,
@@ -13,9 +13,7 @@ import {
   type UserRecord,
 } from "./store.ts";
 
-const __kycFilename = fileURLToPath(import.meta.url);
-const __kycDirname = path.dirname(__kycFilename);
-export const KYC_PROOFS_DIR = path.resolve(__kycDirname, "..", "data", "kyc_proofs");
+export const KYC_PROOFS_DIR = path.join(getDataDir(), "kyc_proofs");
 const MAX_KYC_PROOF_BYTES = 1_572_864; // 1.5 MB decoded image cap
 
 export function validateKycPhotoProofDataUrl(dataUrl: string): {

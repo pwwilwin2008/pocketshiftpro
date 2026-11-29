@@ -131,7 +131,7 @@
     } else if (currentUser.kyc_status === "pending") {
       kycEl.textContent = "Pending";
       kycEl.style.color = "var(--amber)";
-      kycSub.textContent = "Awaiting provider check";
+      kycSub.textContent = "Pending Admin Panel review";
       sidebarKyc.textContent = "Pending";
       sidebarKyc.style.color = "var(--amber)";
     } else {
@@ -141,14 +141,6 @@
       sidebarKyc.textContent = "Req";
       sidebarKyc.style.color = "var(--danger)";
     }
-
-    document.getElementById("kpiRating").textContent = `${Number(currentUser.rating || 5).toFixed(
-      1
-    )} ★`;
-    document.getElementById("kpiRatingCount").textContent =
-      currentUser.rating_count > 0
-        ? `${currentUser.rating_count} merchant review(s)`
-        : "No reviews yet";
 
     // Actionable gating banner
     const banner = document.getElementById("gatingBanner");
@@ -164,9 +156,9 @@
       banner.classList.remove("hidden");
       bannerText.textContent =
         currentUser.kyc_status === "pending"
-          ? "KYC Verification Pending: Confirm your provider verification code to unlock your Verified Shield Badge, shift applications, and UPI payments."
-          : "Mandatory KYC Required: Submit your Aadhaar, PAN, or Driving Licence to earn your Verified Shield Badge and unlock all activities.";
-      bannerBtn.textContent = "Complete KYC";
+          ? "KYC Verification Pending: Your ID & photo proof are under review by the PocketShift Admin Team. Once approved, your Verified Shield Badge will unlock automatically."
+          : "Mandatory KYC Required: Submit your Aadhaar, PAN, or Driving Licence with photo proof for Admin Panel verification.";
+      bannerBtn.textContent = "View KYC Status";
       bannerBtn.onclick = () => switchView("viewKyc");
     } else {
       banner.classList.add("hidden");
@@ -263,7 +255,6 @@
               <div style="display:flex; align-items:center; gap:8px; margin-top:4px; flex-wrap:wrap; font-size:0.84rem; color:var(--text-secondary);">
                 <span>${window.escapeHtml(s.shopkeeper_name)}</span>
                 ${merchantBadge}
-                <span class="mono">${Number(s.shopkeeper_rating || 5).toFixed(1)} ★</span>
               </div>
             </div>
             <div style="text-align:right;">
@@ -533,6 +524,8 @@
       ).toFixed(1)}h`;
       document.getElementById("repStatAvgProg").textContent = `${stats.avg_progress || 0}%`;
       document.getElementById("repStatApproved").textContent = String(stats.approved_count || 0);
+      const kpiAppEl = document.getElementById("kpiApprovedReports");
+      if (kpiAppEl) kpiAppEl.textContent = String(stats.approved_count || 0);
 
       renderCompletionTrendChart(trend);
 
@@ -576,9 +569,7 @@
             ? `<div class="notice ${
                 r.status === "approved" ? "notice-emerald" : "notice-amber"
               }" style="margin-top:4px;">
-                  <strong>Merchant Review${
-                    r.merchant_rating ? ` (${r.merchant_rating}/5 ★)` : ""
-                  }:</strong> ${window.escapeHtml(r.merchant_feedback)}
+                  <strong>Merchant Review:</strong> ${window.escapeHtml(r.merchant_feedback)}
                 </div>`
             : "";
           const proofHtml = r.deliverables_url
@@ -971,9 +962,8 @@
       const pendingBox = document.getElementById("kycPendingBox");
       if (data.kyc_status === "pending") {
         pendingBox.classList.remove("hidden");
-        document.getElementById("kycPendingHint").textContent = data.pending_confirmation_code
-          ? `Your ID is queued for Admin Approval (Ref: ${data.kyc_provider_ref || ""}). You can wait for Owner Admin approval or confirm immediately with provider code ${data.pending_confirmation_code}.`
-          : `Your ID is queued for Admin Approval (Ref: ${data.kyc_provider_ref || ""}).`;
+        document.getElementById("kycPendingHint").textContent =
+          `Your ID & photo proof are queued for verification in the private PocketShift Admin Panel (Ref: ${data.kyc_provider_ref || ""}). Tap Refresh Verification Status once reviewed.`;
       } else {
         pendingBox.classList.add("hidden");
       }
@@ -1262,12 +1252,11 @@
       regAutopayFields?.classList.toggle("hidden", !regAutopayCheck.checked);
     });
 
-    // Student Register (with Password Model + Mandatory T&C + Auto-Pay + Admin Free Pass / Test Mode)
+    // Student Register (with Password Model + Mandatory T&C + Auto-Pay; Free Passes Controlled Strictly in Admin Panel)
     document.getElementById("studentRegisterBtn").addEventListener("click", async () => {
       const password = document.getElementById("regPassword").value;
       const confirmPassword = document.getElementById("regConfirmPassword").value;
       const termsAccepted = Boolean(document.getElementById("regTermsCheck")?.checked);
-      const freePassCode = (document.getElementById("regFreeCode")?.value || "").trim().toUpperCase();
       const autopayEnabled = Boolean(document.getElementById("regAutopayCheck")?.checked);
       const autopayUpiId = (document.getElementById("regAutopayUpi")?.value || "").trim();
       const autopayUpiApp = document.getElementById("regAutopayApp")?.value || "GPay";
@@ -1276,7 +1265,7 @@
         window.psToast("Please read and accept the PocketShift Terms & Conditions before registering.", "warning");
         return;
       }
-      if (autopayEnabled && !freePassCode && (!autopayUpiId.includes("@") || autopayUpiId.length < 5)) {
+      if (autopayEnabled && (!autopayUpiId.includes("@") || autopayUpiId.length < 5)) {
         window.psToast("Enter a valid Auto-Pay UPI ID (e.g., yourname@okaxis) or uncheck Auto-Pay.", "warning");
         return;
       }
@@ -1305,7 +1294,6 @@
             autopay_enabled: sendAutopay,
             autopay_upi_id: sendAutopay ? autopayUpiId : "",
             autopay_upi_app: autopayUpiApp,
-            free_pass_code: freePassCode,
             preferred_lang: window.psI18n.getCurrentLang(),
           }),
         });
@@ -1314,9 +1302,6 @@
         currentUser = data.user;
         document.getElementById("regPassword").value = "";
         document.getElementById("regConfirmPassword").value = "";
-        if (document.getElementById("regFreeCode")) {
-          document.getElementById("regFreeCode").value = "";
-        }
         showDashboard();
         if (data.free_registration_applied) {
           window.psToast(
@@ -1777,17 +1762,14 @@
       }
     });
 
-    document.getElementById("confirmKycBtn").addEventListener("click", async () => {
+    document.getElementById("refreshKycStatusBtn")?.addEventListener("click", async () => {
       try {
         const resp = await apiFetch("/api/auth/kyc-check-status", {
           method: "POST",
           headers: authHeaders(),
-          body: JSON.stringify({
-            confirmation_code: document.getElementById("kycConfirmCodeInput").value,
-          }),
+          body: JSON.stringify({}),
         });
-        window.psToast(resp.message, "success");
-        document.getElementById("kycConfirmCodeInput").value = "";
+        window.psToast(resp.message, resp.kyc_verified ? "success" : "info");
         loadKycStatus();
       } catch (err) {
         window.psToast(err.message, "error");
