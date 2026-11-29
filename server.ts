@@ -144,6 +144,7 @@ app.post("/api/ai/chat/stream", aiChatRateLimit, async (req: Request, res: Respo
   const body = (req.body || {}) as {
     messages?: PocketShiftChatMessage[];
     mode?: PocketShiftAiMode;
+    model?: string;
     language?: string;
   };
   const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -169,6 +170,7 @@ app.post("/api/ai/chat/stream", aiChatRateLimit, async (req: Request, res: Respo
     await streamPocketShiftChat({
       messages,
       mode: body.mode || "general",
+      model: body.model,
       language: body.language || "en",
       onDelta: (delta) => {
         if (!clientClosed && !res.writableEnded) {
@@ -193,6 +195,7 @@ app.post("/api/ai/concierge", aiChatRateLimit, async (req: Request, res: Respons
   const body = (req.body || {}) as {
     question?: string;
     language?: string;
+    model?: string;
     messages?: PocketShiftChatMessage[];
   };
   const question = String(body.question || "").trim();
@@ -205,6 +208,7 @@ app.post("/api/ai/concierge", aiChatRateLimit, async (req: Request, res: Respons
     const result = await askLandingConcierge({
       question,
       language: body.language || "en",
+      model: body.model,
       messages,
     });
     res.json(result);

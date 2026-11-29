@@ -62,10 +62,18 @@ def build_system_prompt(mode: str, lang_name: str) -> str:
     )
 
 
+def resolve_chat_model(requested: str | None = None) -> str:
+    clean = str(requested or "").strip().lower()
+    if clean in ("gemini-3.1-flash-lite", "fast", "lite"):
+        return "gemini-3.1-flash-lite"
+    return MODEL_FAST
+
+
 def stream_pocketshift_chat(
     messages: list[dict[str, Any]],
     mode: str = "general",
     language: str = "en",
+    model: str | None = None,
 ) -> Iterator[str]:
     client = _get_gemini_client()
     if client is None:
@@ -76,6 +84,7 @@ def stream_pocketshift_chat(
     from google.genai import types
 
     safe_mode = mode if mode in ("general", "student", "merchant") else "general"
+    selected_model = resolve_chat_model(model)
     lang_name = SUPPORTED_26_LANGUAGES.get(language, "English")
 
     trimmed = [
@@ -92,13 +101,16 @@ def stream_pocketshift_chat(
         for m in trimmed
     ]
 
+    cfg_kwargs: dict[str, Any] = {
+        "system_instruction": build_system_prompt(safe_mode, lang_name),
+    }
+    if selected_model == MODEL_FAST:
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+
     response_stream = client.models.generate_content_stream(
-        model=MODEL_FAST,
+        model=selected_model,
         contents=contents,
-        config=types.GenerateContentConfig(
-            system_instruction=build_system_prompt(safe_mode, lang_name),
-            thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-        ),
+        config=types.GenerateContentConfig(**cfg_kwargs),
     )
 
     for chunk in response_stream:
@@ -111,6 +123,7 @@ def ask_concierge(
     question: str,
     language: str = "en",
     messages: list[dict[str, Any]] | None = None,
+    model: str | None = None,
 ) -> dict[str, str]:
     client = _get_gemini_client()
     if client is None:
@@ -120,6 +133,7 @@ def ask_concierge(
 
     from google.genai import types
 
+    selected_model = resolve_chat_model(model)
     lang_name = SUPPORTED_26_LANGUAGES.get(language, "English")
     if messages:
         contents: Any = [
@@ -133,13 +147,16 @@ def ask_concierge(
     else:
         contents = question.strip()
 
+    cfg_kwargs: dict[str, Any] = {
+        "system_instruction": build_system_prompt("general", lang_name),
+    }
+    if selected_model == MODEL_FAST:
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+
     resp = client.models.generate_content(
-        model=MODEL_FAST,
+        model=selected_model,
         contents=contents,
-        config=types.GenerateContentConfig(
-            system_instruction=build_system_prompt("general", lang_name),
-            thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-        ),
+        config=types.GenerateContentConfig(**cfg_kwargs),
     )
     return {"answer": (getattr(resp, "text", None) or "").strip()}
 

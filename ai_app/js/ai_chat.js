@@ -433,6 +433,7 @@
 
     activeController = new AbortController();
     const lang = document.getElementById("aiLangSelect")?.value || "en";
+    const model = document.getElementById("aiModelSelect")?.value || "gemini-4-hydrogen";
 
     try {
       const res = await fetch("/api/ai/chat/stream", {
@@ -443,6 +444,7 @@
           messages: historyForApi,
           language: lang,
           mode: activeMode,
+          model,
         }),
       });
 

@@ -649,6 +649,15 @@ export interface PocketShiftChatMessage {
 }
 
 export type PocketShiftAiMode = "general" | "student" | "merchant";
+export type PocketShiftAiModel = "gemini-4-hydrogen" | "gemini-3.1-flash-lite";
+
+export function resolveChatModel(requested?: string): PocketShiftAiModel {
+  const clean = String(requested || "").trim().toLowerCase();
+  if (clean === "gemini-3.1-flash-lite" || clean === "fast" || clean === "lite") {
+    return "gemini-3.1-flash-lite";
+  }
+  return "gemini-4-hydrogen";
+}
 
 function buildPocketShiftAiSystemPrompt(mode: PocketShiftAiMode, langName: string): string {
   const modeGuidance =
@@ -656,10 +665,10 @@ function buildPocketShiftAiSystemPrompt(mode: PocketShiftAiMode, langName: strin
       ? "You are currently in Student Helper Mode: prioritize helping college students with shift applications, resumes, interview prep, study notes, work progress reports, coding, and managing pocket money."
       : mode === "merchant"
         ? "You are currently in Merchant Helper Mode: prioritize helping shop owners & businesses write shift vacancies, screen candidates, plan schedules, draft customer WhatsApp messages, and audit work progress reports."
-        : "You are in General Assistant Mode: help seamlessly with ANY topic like ChatGPT (coding, writing, math, study, business, planning, translation) as well as PocketShift questions.";
+        : "You are in General Assistant Mode: help seamlessly with ANY topic like Gemini (coding, writing, math, study, business, planning, translation, general knowledge) as well as PocketShift questions.";
 
   return (
-    `You are PocketShift AI — a fast, articulate, ChatGPT-grade conversational AI assistant built into PocketShift. ` +
+    `You are PocketShift AI — a fast, articulate multi-turn conversational AI assistant built into PocketShift. ` +
     `Respond in ${langName} unless the user explicitly writes in or requests another language. ` +
     `Format responses cleanly using standard Markdown (clear headings, concise bullet points, bold highlights, tables, and fenced code blocks with language tags when showing code). ` +
     `${modeGuidance} ` +
@@ -676,6 +685,7 @@ function buildPocketShiftAiSystemPrompt(mode: PocketShiftAiMode, langName: strin
 export async function streamPocketShiftChat(params: {
   messages: PocketShiftChatMessage[];
   mode?: PocketShiftAiMode;
+  model?: string;
   language?: string;
   onDelta: (text: string) => void;
 }): Promise<string> {
@@ -688,6 +698,7 @@ export async function streamPocketShiftChat(params: {
 
   const mode: PocketShiftAiMode =
     params.mode === "student" || params.mode === "merchant" ? params.mode : "general";
+  const model = resolveChatModel(params.model);
   const langName = SUPPORTED_26_LANGUAGES[params.language || "en"] || "English";
 
   const trimmedHistory = (params.messages || [])
@@ -698,20 +709,30 @@ export async function streamPocketShiftChat(params: {
     throw new Error("Please enter a message for PocketShift AI.");
   }
 
-  const contents = trimmedHistory.map((m) => ({
+  const lastMessage = trimmedHistory[trimmedHistory.length - 1];
+  const priorHistory = trimmedHistory.slice(0, -1).map((m) => ({
     role: m.role === "assistant" ? "model" : "user",
     parts: [{ text: m.content.trim() }],
   }));
 
-  const runStream = () =>
-    ai.models.generateContentStream({
-      model: MODEL_FAST,
-      contents,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction: buildPocketShiftAiSystemPrompt(mode, langName),
-      },
+  const chatConfig =
+    model === "gemini-4-hydrogen"
+      ? {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: buildPocketShiftAiSystemPrompt(mode, langName),
+        }
+      : {
+          systemInstruction: buildPocketShiftAiSystemPrompt(mode, langName),
+        };
+
+  const runStream = async () => {
+    const chat = ai.chats.create({
+      model,
+      history: priorHistory,
+      config: chatConfig,
     });
+    return chat.sendMessageStream({ message: lastMessage.content.trim() });
+  };
 
   let stream;
   try {
@@ -740,6 +761,7 @@ export async function streamPocketShiftChat(params: {
 export async function askLandingConcierge(params: {
   question: string;
   language?: string;
+  model?: string;
   messages?: PocketShiftChatMessage[];
 }): Promise<{ answer: string }> {
   const ai = getGeminiClient();
@@ -749,6 +771,7 @@ export async function askLandingConcierge(params: {
     );
   }
 
+  const model = resolveChatModel(params.model);
   const langName = SUPPORTED_26_LANGUAGES[params.language || "en"] || "English";
   const history = Array.isArray(params.messages) && params.messages.length > 0
     ? params.messages
@@ -761,12 +784,17 @@ export async function askLandingConcierge(params: {
     : params.question.trim();
 
   const response = await ai.models.generateContent({
-    model: MODEL_FAST,
+    model,
     contents: history,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      systemInstruction: buildPocketShiftAiSystemPrompt("general", langName),
-    },
+    config:
+      model === "gemini-4-hydrogen"
+        ? {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction: buildPocketShiftAiSystemPrompt("general", langName),
+          }
+        : {
+            systemInstruction: buildPocketShiftAiSystemPrompt("general", langName),
+          },
   });
 
   return { answer: (response.text ?? "").trim() };

@@ -59,7 +59,11 @@
           <span id="gptActiveModeBadge" class="status-label verified">General Mode</span>
         </div>
 
-        <div style="display:flex; align-items:center; gap:8px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <select id="aiModelSelect" class="lang-select" aria-label="AI Model Speed" style="max-width:215px;">
+            <option value="gemini-4-hydrogen">Balanced · Gemini 4</option>
+            <option value="gemini-3.1-flash-lite">Fast · Flash Lite</option>
+          </select>
           <select id="aiLangSelect" class="lang-select" aria-label="Response Language"></select>
           <button id="gptClearThreadBtn" type="button" class="btn btn-ghost btn-sm">Clear</button>
         </div>

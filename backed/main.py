@@ -1144,13 +1144,14 @@ async def api_ai_chat_stream(request: Request):
     body = await request.json()
     messages = body.get("messages") if isinstance(body.get("messages"), list) else []
     mode = str(body.get("mode", "general"))
+    model = str(body.get("model", "gemini-4-hydrogen"))
     language = str(body.get("language", "en"))
     if not messages:
         raise HTTPException(status_code=400, detail="Please send at least one message to PocketShift AI.")
 
     def event_generator():
         try:
-            for delta in stream_pocketshift_chat(messages=messages, mode=mode, language=language):
+            for delta in stream_pocketshift_chat(messages=messages, mode=mode, language=language, model=model):
                 yield f"data: {json.dumps({'delta': delta})}\n\n"
             yield f"data: {json.dumps({'done': True})}\n\n"
         except Exception as exc:
@@ -1169,11 +1170,12 @@ async def api_ai_concierge(request: Request):
     body = await request.json()
     question = str(body.get("question", "")).strip()
     messages = body.get("messages") if isinstance(body.get("messages"), list) else None
+    model = str(body.get("model", "gemini-4-hydrogen"))
     language = str(body.get("language", "en"))
     if not question and not messages:
         raise HTTPException(status_code=400, detail="Please enter a question for PocketShift AI.")
     try:
-        return ask_concierge(question=question, language=language, messages=messages)
+        return ask_concierge(question=question, language=language, messages=messages, model=model)
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc))
 

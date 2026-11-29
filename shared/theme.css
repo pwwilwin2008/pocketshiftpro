@@ -2425,3 +2425,192 @@ body.landing-royal .eyebrow-amber {
     padding: 18px;
   }
 }
+
+/* --- Floating Multi-Turn PocketShift AI Chatbot Drawer --- */
+.ps-chat-fab {
+  position: fixed;
+  right: 20px;
+  bottom: 22px;
+  z-index: 120;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 16px 10px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(147, 197, 253, 0.45);
+  background: linear-gradient(135deg, #0d2369 0%, #1d4ed8 100%);
+  color: #f8fafc;
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-weight: 700;
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.42);
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ps-chat-fab:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 36px rgba(2, 6, 23, 0.52);
+}
+
+.ps-chat-fab-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #10b981 0%, #38bdf8 100%);
+  color: #061325;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.ps-chat-drawer {
+  position: fixed;
+  right: 20px;
+  bottom: 78px;
+  z-index: 125;
+  width: min(390px, calc(100vw - 24px));
+  height: min(560px, calc(100vh - 115px));
+  background: #0d1b3e;
+  border: 1px solid rgba(147, 197, 253, 0.35);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(2, 6, 23, 0.6);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #f8fafc;
+}
+
+.ps-chat-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  background: rgba(10, 22, 54, 0.95);
+  border-bottom: 1px solid rgba(147, 197, 253, 0.22);
+}
+
+.ps-chat-toolbar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(15, 29, 66, 0.85);
+  border-bottom: 1px solid rgba(147, 197, 253, 0.16);
+}
+
+.ps-chat-select {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(147, 197, 253, 0.28);
+  background: #0b1634;
+  color: #f8fafc;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.ps-chat-thread {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ps-chat-bubble {
+  max-width: 88%;
+  padding: 10px 12px;
+  border-radius: 13px;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.ps-chat-bubble.user {
+  align-self: flex-end;
+  background: #1d4ed8;
+  color: #ffffff;
+  border-bottom-right-radius: 4px;
+}
+
+.ps-chat-bubble.assistant {
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(147, 197, 253, 0.18);
+  color: #f1f5f9;
+  border-bottom-left-radius: 4px;
+}
+
+.ps-chat-bubble.assistant.error {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(127, 29, 29, 0.35);
+  color: #fecaca;
+}
+
+.ps-chat-bubble pre {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #060e24;
+  overflow-x: auto;
+  font-size: 0.78rem;
+}
+
+.ps-chat-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 10px;
+}
+
+.ps-chat-starter-btn {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(147, 197, 253, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e0f2fe;
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-chat-starter-btn:hover {
+  background: rgba(56, 189, 248, 0.18);
+}
+
+.ps-chat-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(10, 22, 54, 0.96);
+  border-top: 1px solid rgba(147, 197, 253, 0.2);
+}
+
+.ps-chat-composer input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(147, 197, 253, 0.28);
+  background: #08122b;
+  color: #ffffff;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 960px) {
+  .ps-chat-fab {
+    right: 14px;
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  }
+  .ps-chat-drawer {
+    right: 12px;
+    bottom: calc(126px + env(safe-area-inset-bottom, 0px));
+    height: min(470px, calc(100vh - 155px));
+  }
+}
+

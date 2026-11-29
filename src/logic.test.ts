@@ -555,5 +555,17 @@ test("resolveGeminiApiKey supports case-insensitive env names and ignores placeh
   assert.match(formatGeminiError(new Error("429 RESOURCE_EXHAUSTED")), /rate limit|quota/i);
 });
 
+test("resolveChatModel selects gemini-4-hydrogen or gemini-3.1-flash-lite safely", async () => {
+  const { resolveChatModel } = await import("./ai.ts");
+
+  assert.equal(resolveChatModel(undefined), "gemini-4-hydrogen");
+  assert.equal(resolveChatModel("gemini-4-hydrogen"), "gemini-4-hydrogen");
+  assert.equal(resolveChatModel("gemini-3.1-flash-lite"), "gemini-3.1-flash-lite");
+  assert.equal(resolveChatModel("fast"), "gemini-3.1-flash-lite");
+  assert.equal(resolveChatModel("gemini-1.5-flash"), "gemini-4-hydrogen");
+  assert.equal(resolveChatModel("unknown-model"), "gemini-4-hydrogen");
+});
+
+
 
 
