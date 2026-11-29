@@ -1,4 +1,4 @@
-"""Self-contained Python unit & SQL schema tests for PocketShift backed/ package."""
+"""Self-contained Python unit & SQL schema tests for PocketShift backend/ package."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backed.config import (
+from backend.config import (
     PROJECT_ROOT,
     calculate_monthly_upi_fee,
     is_origin_allowed,
@@ -16,7 +16,7 @@ from backed.config import (
     normalize_database_url,
     resolve_configured_owner_email,
 )
-from backed.security import (
+from backend.security import (
     SlidingWindowRateLimiter,
     hash_password,
     resolve_safe_path,
@@ -90,7 +90,7 @@ class BackedUnitTests(unittest.TestCase):
         self.assertFalse(rl.allow("k1")[0])
 
     def test_sql_schema_ddl_creates_all_tables_and_supports_parameterized_crud(self) -> None:
-        schema_path = PROJECT_ROOT / "backed" / "schema.sql"
+        schema_path = PROJECT_ROOT / "backend" / "schema.sql"
         self.assertTrue(schema_path.exists())
         ddl = schema_path.read_text(encoding="utf-8")
 

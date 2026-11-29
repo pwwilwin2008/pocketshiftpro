@@ -1,6 +1,6 @@
-# Hosting PocketShift Live on Render (Python `backed/` + SQL Database)
+# Hosting PocketShift Live on Render (Python `backend/` + SQL Database)
 
-PocketShift includes a complete **Python FastAPI + SQL (SQLAlchemy)** backend inside the **`backed/`** folder with **`requirements.txt`**, **`runtime.txt`**, **`render.yaml`**, **`Procfile`**, and **`backed/schema.sql`** ready for live deployment on Render.
+PocketShift includes a complete **Python FastAPI + SQL (SQLAlchemy)** backend inside the **`backend/`** folder with **`requirements.txt`**, **`runtime.txt`**, **`render.yaml`**, **`Procfile`**, and **`backend/schema.sql`** ready for live deployment on Render.
 
 ## 1. Deploy on Render (Recommended — One-Click Blueprint)
 
@@ -8,7 +8,7 @@ PocketShift includes a complete **Python FastAPI + SQL (SQLAlchemy)** backend in
 2. In your Render Dashboard, click **New + -> Blueprint** and select your repository.
 3. Render automatically reads **`render.yaml`**, which provisions:
    - **`pocketshift-db`**: Managed PostgreSQL SQL database (`DATABASE_URL` is auto-linked).
-   - **`pocketshift-web`**: Python 3.11 Web Service running `backed.main:app` with `requirements.txt` and health check `/api/health`.
+   - **`pocketshift-web`**: Python 3.11 Web Service running `backend.main:app` with `requirements.txt` and health check `/api/health`.
 4. Add your secret environment variables in **Render Dashboard -> Environment** (never commit real secrets to Git):
 
 | Variable | Required | Description |
@@ -27,15 +27,15 @@ PocketShift includes a complete **Python FastAPI + SQL (SQLAlchemy)** backend in
 
 - **Runtime:** Python 3 (`runtime.txt` sets `python-3.11.11`)
 - **Build Command:** `pip install --upgrade pip && pip install -r requirements.txt`
-- **Start Command:** `gunicorn -k uvicorn.workers.UvicornWorker backed.main:app --bind 0.0.0.0:$PORT --workers 2`
+- **Start Command:** `gunicorn -k uvicorn.workers.UvicornWorker backend.main:app --bind 0.0.0.0:$PORT --workers 2`
 - **Health Check Path:** `/api/health`
-- **SQL Tables:** Created automatically on startup by SQLAlchemy (`backed/models.py`), with reference DDL in `backed/schema.sql`.
+- **SQL Tables:** Created automatically on startup by SQLAlchemy (`backend/models.py`), with reference DDL in `backend/schema.sql`.
 
 ## 3. Running Locally (Python + SQL)
 
 ```bash
 pip install -r requirements.txt
-uvicorn backed.main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 ## 4. Hidden Admin Panel Access & 3-Credential Entry

@@ -7,7 +7,7 @@ import os
 from collections.abc import Iterator
 from typing import Any
 
-from backed.config import SUPPORTED_26_LANGUAGES
+from backend.config import SUPPORTED_26_LANGUAGES
 
 MODEL_FAST = "gemini-4-hydrogen"
 

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from backed.config import get_data_dir
+from backend.config import get_data_dir
 
 _KEY_LOCK = threading.Lock()
 _CACHED_SECRET: str | None = None

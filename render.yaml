@@ -1,4 +1,4 @@
-# PocketShift — Render Blueprint (Python `backed/` + Managed PostgreSQL SQL Database)
+# PocketShift — Render Blueprint (Python `backend/` + Managed PostgreSQL SQL Database)
 databases:
   - name: pocketshift-db
     databaseName: pocketshift
@@ -11,7 +11,7 @@ services:
     runtime: python
     plan: starter
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
-    startCommand: gunicorn -k uvicorn.workers.UvicornWorker backed.main:app --bind 0.0.0.0:$PORT --workers 2
+    startCommand: gunicorn -k uvicorn.workers.UvicornWorker backend.main:app --bind 0.0.0.0:$PORT --workers 2
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION

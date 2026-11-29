@@ -24,15 +24,15 @@ from sqlalchemy.orm import Session
 
 load_dotenv()
 
-from backed import __version__
-from backed.ai_service import (
+from backend import __version__
+from backend.ai_service import (
     ask_concierge,
     draft_vacancy_with_ai,
     resolve_gemini_api_key,
     stream_pocketshift_chat,
     translate_batch_with_ai,
 )
-from backed.config import (
+from backend.config import (
     PROJECT_ROOT,
     SUPPORTED_26_LANGUAGES,
     calculate_monthly_upi_fee,
@@ -48,8 +48,8 @@ from backed.config import (
     normalize_admin_phone,
     resolve_configured_owner_email,
 )
-from backed.database import DATABASE_URL, check_sql_connection, get_db, init_db
-from backed.models import (
+from backend.database import DATABASE_URL, check_sql_connection, get_db, init_db
+from backend.models import (
     AdminSettings,
     AdminTeamMember,
     FreeRegistrationPass,
@@ -60,7 +60,7 @@ from backed.models import (
     WalletTransaction,
     WorkProgressReport,
 )
-from backed.security import (
+from backend.security import (
     SlidingWindowRateLimiter,
     create_jwt_token,
     decode_jwt_token,

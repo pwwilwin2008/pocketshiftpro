@@ -7,7 +7,7 @@ from collections.abc import Generator
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from backed.config import normalize_database_url, resolve_configured_owner_email
+from backend.config import normalize_database_url, resolve_configured_owner_email
 
 DATABASE_URL = normalize_database_url()
 IS_SQLITE = DATABASE_URL.startswith("sqlite:")
@@ -47,7 +47,7 @@ def check_sql_connection() -> bool:
 
 def init_db() -> None:
     """Create all SQL tables if they do not exist and initialize the Admin Vault settings row."""
-    from backed import models  # noqa: F401
+    from backend import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
 
