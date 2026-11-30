@@ -880,8 +880,8 @@
   if (projectIdLabel) projectIdLabel.textContent = pid;
   if (consoleConfigLink) consoleConfigLink.href = getConsoleConfigUrl();
 
-  if (window.psI18n && typeof window.psI18n.mountSelector === "function") {
-    window.psI18n.mountSelector(document.getElementById("chatLangSelect"));
+  if (window.psI18n && typeof window.psI18n.initLanguageSelector === "function") {
+    window.psI18n.initLanguageSelector("chatLangSelect", "ps_chat_lang");
   }
 
   if (window.psFirebase && typeof window.psFirebase.initGoogleChatAuth === "function") {
