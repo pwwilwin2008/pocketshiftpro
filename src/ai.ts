@@ -251,7 +251,8 @@ async function translateChunkViaCloudEndpoint(
   async function processGroup(group: Array<{ orig: string; clean: string }>): Promise<void> {
     if (group.length > 1) {
       const joined = group.map((g) => g.clean).join("\n");
-      const batchTranslated = await fetchMyMemoryTranslation(joined, tl);
+      const batchTranslated =
+        (await fetchGoogleGtxTranslation(joined, tl)) || (await fetchMyMemoryTranslation(joined, tl));
       if (batchTranslated) {
         const lines = batchTranslated
           .split(/\r?\n/)
@@ -266,12 +267,12 @@ async function translateChunkViaCloudEndpoint(
       }
     }
 
-    // Parallel individual item translation via MyMemory (fast fallback when batch line count differs)
+    // Parallel individual item translation via Google GTX with MyMemory fallback
     await Promise.all(
       group.map(async (item) => {
-        let translated = await fetchMyMemoryTranslation(item.clean, tl);
-        if (!translated) {
-          translated = await fetchGoogleGtxTranslation(item.clean, tl);
+        let translated = await fetchGoogleGtxTranslation(item.clean, tl);
+        if (!translated || translated === item.clean) {
+          translated = await fetchMyMemoryTranslation(item.clean, tl);
         }
         if (translated) {
           output.set(item.orig, translated);

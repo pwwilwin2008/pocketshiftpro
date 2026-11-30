@@ -566,6 +566,56 @@ test("resolveChatModel selects gemini-4-hydrogen or gemini-3.1-flash-lite safely
   assert.equal(resolveChatModel("unknown-model"), "gemini-4-hydrogen");
 });
 
+test("Google Chat helpers validate user OAuth scopes, Console URL, 404/403 diagnostics, and space labels", async () => {
+  const {
+    GOOGLE_CHAT_USER_SCOPES,
+    buildGoogleChatConsoleUrl,
+    classifyGoogleChatApiError,
+    formatChatSpaceLabel,
+  } = await import("./google-chat-helpers.ts");
+
+  assert.ok(GOOGLE_CHAT_USER_SCOPES.includes("https://www.googleapis.com/auth/chat.spaces"));
+  assert.ok(GOOGLE_CHAT_USER_SCOPES.includes("https://www.googleapis.com/auth/chat.messages"));
+  assert.ok(GOOGLE_CHAT_USER_SCOPES.includes("https://www.googleapis.com/auth/chat.memberships"));
+  assert.equal(
+    GOOGLE_CHAT_USER_SCOPES.some((s) => s.includes("chat.app.")),
+    false
+  );
+
+  const url = buildGoogleChatConsoleUrl("cool-ring-cg33w");
+  assert.equal(
+    url,
+    "https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat?project=cool-ring-cg33w"
+  );
+
+  const notConfigured = classifyGoogleChatApiError(
+    404,
+    "Google Chat app not found. To create a Chat app, you must turn on the Chat API and configure the app in the Google Cloud console.",
+    "cool-ring-cg33w"
+  );
+  assert.equal(notConfigured.kind, "app_not_configured");
+  assert.equal(notConfigured.consoleUrl, url);
+
+  const workspaceReq = classifyGoogleChatApiError(
+    403,
+    "Consumer gmail.com accounts are not supported",
+    "cool-ring-cg33w"
+  );
+  assert.equal(workspaceReq.kind, "workspace_required");
+
+  const expired = classifyGoogleChatApiError(401, "Invalid Credentials", "cool-ring-cg33w");
+  assert.equal(expired.kind, "auth_expired");
+
+  assert.deepEqual(
+    formatChatSpaceLabel({ displayName: "Shift Ops", spaceType: "SPACE", name: "spaces/AAAA1234" }),
+    { title: "Shift Ops", badge: "Space" }
+  );
+  assert.deepEqual(
+    formatChatSpaceLabel({ spaceType: "DIRECT_MESSAGE", name: "spaces/DM987654321" }),
+    { title: "Direct Message (DM987654)", badge: "DM" }
+  );
+});
+
 
 
 

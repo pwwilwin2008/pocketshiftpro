@@ -129,6 +129,26 @@ class BackedUnitTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_translation_normalization_cache_and_fences(self) -> None:
+        from backend.ai_service import (
+            _normalize_lookup,
+            _strip_json_fences,
+            translate_batch_with_ai,
+        )
+
+        self.assertEqual(_normalize_lookup("  Student   Portal \n "), "Student Portal")
+        self.assertEqual(_strip_json_fences('```json\n[{"id":0,"translated":"ഹലോ"}]\n```'), '[{"id":0,"translated":"ഹലോ"}]')
+
+        cached_ml = translate_batch_with_ai(["  Student  Portal ", "Pricing"], "ml")
+        self.assertEqual(cached_ml["target_lang"], "ml")
+        self.assertTrue(cached_ml["ai_powered"])
+        self.assertEqual(cached_ml["translations"]["Student Portal"], "സ്റ്റുഡന്റ് പോർട്ടൽ")
+        self.assertEqual(cached_ml["translations"]["Pricing"], "നിരക്കുകൾ")
+
+        identity_en = translate_batch_with_ai(["Hello World"], "en")
+        self.assertEqual(identity_en["engine"], "identity")
+        self.assertEqual(identity_en["translations"]["Hello World"], "Hello World")
+
 
 if __name__ == "__main__":
     unittest.main()

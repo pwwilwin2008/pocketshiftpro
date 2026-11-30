@@ -1,5 +1,5 @@
 (function () {
-  const CACHE_VERSION = "ps_ai_i18n_v28_";
+  const CACHE_VERSION = "ps_ai_i18n_v29_";
   let currentLang = "en";
   let runCounter = 0;
   let activeRequests = 0;
@@ -102,17 +102,38 @@
     });
   }
 
+  function apiBase() {
+    return typeof window.PS_API_BASE === "string" ? window.PS_API_BASE : "";
+  }
+
   async function fetchChunk(chunk, lang) {
-    const res = await fetch("/api/translate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target_lang: lang, texts: chunk }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.translations) {
-      throw new Error(data.detail || "Translation request failed.");
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(`${apiBase()}/api/translate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_lang: lang, texts: chunk }),
+        });
+        const text = await res.text();
+        let data = {};
+        try {
+          data = JSON.parse(text || "{}");
+        } catch {
+          throw new Error(`Translation server returned non-JSON status ${res.status}`);
+        }
+        if (!res.ok || !data.translations) {
+          throw new Error(data.detail || "Translation request failed.");
+        }
+        return data;
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 450));
+        }
+      }
     }
-    return data;
+    throw lastErr || new Error("Translation request failed.");
   }
 
   async function applyLanguage(lang, options) {
@@ -264,7 +285,7 @@
     currentLang = saved;
 
     try {
-      const res = await fetch("/api/languages");
+      const res = await fetch(`${apiBase()}/api/languages`);
       const data = await res.json();
       const langs = data.languages || { en: "English" };
       sel.innerHTML = Object.entries(langs)

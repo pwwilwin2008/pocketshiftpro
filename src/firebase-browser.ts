@@ -17,6 +17,10 @@ import {
   setDoc,
 } from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json" with { type: "json" };
+import {
+  buildGoogleChatConsoleUrl,
+  GOOGLE_CHAT_USER_SCOPES,
+} from "./google-chat-helpers.ts";
 
 export enum OperationType {
   CREATE = "create",
@@ -47,10 +51,104 @@ export interface FirestoreErrorInfo {
 }
 
 const app = initializeApp(firebaseConfig);
-const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const configuredDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+const db = configuredDatabaseId ? getFirestore(app, configuredDatabaseId) : getFirestore(app);
 const auth = getAuth(app);
+
+// Dedicated provider for Owner Admin Firebase Auth (basic profile sign-in)
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: "select_account" });
+
+// Dedicated provider for Google Chat Workspace OAuth (all configured user Chat scopes)
+const googleChatProvider = new GoogleAuthProvider();
+for (const scope of GOOGLE_CHAT_USER_SCOPES) {
+  googleChatProvider.addScope(scope);
+}
+googleChatProvider.setCustomParameters({ prompt: "select_account" });
+
+// Strictly in-memory OAuth access token (never stored in localStorage or sessionStorage)
+let cachedChatAccessToken: string | null = null;
+let isChatSigningIn = false;
+
+export function getGoogleChatAccessToken(): string | null {
+  return cachedChatAccessToken;
+}
+
+export function clearGoogleChatAccessToken(): void {
+  cachedChatAccessToken = null;
+}
+
+export async function signInGoogleChat(): Promise<{
+  user: {
+    uid: string;
+    email: string;
+    displayName: string;
+    photoURL: string;
+  };
+  accessToken: string;
+}> {
+  if (isChatSigningIn) {
+    throw new Error("Google sign-in popup is already open. Please finish signing in.");
+  }
+  isChatSigningIn = true;
+  try {
+    const result = await signInWithPopup(auth, googleChatProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const accessToken = credential?.accessToken || "";
+    if (!accessToken) {
+      throw new Error(
+        "Google sign-in succeeded, but no Google Chat OAuth access token was returned. Please grant Google Chat permissions and try again."
+      );
+    }
+    cachedChatAccessToken = accessToken;
+    const u = result.user;
+    return {
+      user: {
+        uid: u.uid,
+        email: u.email || "",
+        displayName: u.displayName || u.email || "Workspace User",
+        photoURL: u.photoURL || "",
+      },
+      accessToken,
+    };
+  } finally {
+    isChatSigningIn = false;
+  }
+}
+
+export function initGoogleChatAuth(
+  onAuthSuccess: (
+    user: { uid: string; email: string; displayName: string; photoURL: string },
+    accessToken: string
+  ) => void,
+  onAuthFailure: (reason: string) => void
+): () => void {
+  return onAuthStateChanged(auth, (user) => {
+    if (!user) {
+      cachedChatAccessToken = null;
+      onAuthFailure("Signed out.");
+      return;
+    }
+    if (cachedChatAccessToken) {
+      onAuthSuccess(
+        {
+          uid: user.uid,
+          email: user.email || "",
+          displayName: user.displayName || user.email || "Workspace User",
+          photoURL: user.photoURL || "",
+        },
+        cachedChatAccessToken
+      );
+    } else {
+      onAuthFailure("Please click Sign in with Google to authorize Google Chat for this session.");
+    }
+  });
+}
+
+export async function signOutGoogleChat(): Promise<void> {
+  cachedChatAccessToken = null;
+  await signOut(auth);
+}
 
 export function handleFirestoreError(
   error: unknown,
@@ -385,7 +483,9 @@ async function getCloudCounts(): Promise<{
   }
 }
 
-testConnection();
+if (configuredDatabaseId) {
+  testConnection();
+}
 
 (window as unknown as Record<string, unknown>).psFirebase = {
   OperationType,
@@ -395,8 +495,15 @@ testConnection();
   signOutFirebase,
   syncOverviewToFirestore,
   getCloudCounts,
+  GOOGLE_CHAT_USER_SCOPES,
+  signInGoogleChat,
+  signOutGoogleChat,
+  initGoogleChatAuth,
+  getGoogleChatAccessToken,
+  clearGoogleChatAccessToken,
+  getGoogleChatConfigUrl: () => buildGoogleChatConsoleUrl(firebaseConfig.projectId),
   onAuthStateChanged: (cb: (user: FirebaseUser | null) => void) => onAuthStateChanged(auth, cb),
   getCurrentUser: () => auth.currentUser,
   getProjectId: () => firebaseConfig.projectId,
-  getDatabaseId: () => firebaseConfig.firestoreDatabaseId,
+  getDatabaseId: () => configuredDatabaseId || "(default)",
 };

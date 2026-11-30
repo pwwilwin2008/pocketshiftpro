@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import csv
 import io
@@ -298,7 +299,7 @@ def robots_txt(request: Request):
 @app.get("/sitemap.xml")
 def sitemap_xml(request: Request):
     origin = _safe_origin(request)
-    urls = ["/", "/student/", "/shopkeeper/", "/ai/"]
+    urls = ["/", "/student/", "/shopkeeper/", "/ai/", "/chat/"]
     body = "\n".join(
         [
             '<?xml version="1.0" encoding="UTF-8"?>',
@@ -323,7 +324,7 @@ async def api_translate(request: Request):
     body = await request.json()
     target_lang = str(body.get("target_lang", "en"))
     texts = body.get("texts") if isinstance(body.get("texts"), list) else []
-    return translate_batch_with_ai(texts, target_lang)
+    return await asyncio.to_thread(translate_batch_with_ai, texts, target_lang)
 
 
 @app.get("/api/mobile-config")
@@ -1238,5 +1239,6 @@ _mount_static_if_exists("/shared", PROJECT_ROOT / "shared", html=False)
 _mount_static_if_exists("/student", PROJECT_ROOT / "student_app", html=True)
 _mount_static_if_exists("/shopkeeper", PROJECT_ROOT / "shopkeeper_app", html=True)
 _mount_static_if_exists("/ai", PROJECT_ROOT / "ai_app", html=True)
+_mount_static_if_exists("/chat", PROJECT_ROOT / "chat_app", html=True)
 _mount_static_if_exists("/admin-vault", PROJECT_ROOT / "admin_app", html=True)
 _mount_static_if_exists("/", PROJECT_ROOT / "web_landing", html=True)

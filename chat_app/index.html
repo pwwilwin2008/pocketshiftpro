@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>PocketShift — Google Chat Team Hub</title>
+  <meta name="description" content="Connect your Google Workspace account to read and manage Google Chat spaces, team messages, reactions, and members directly inside PocketShift." />
+  <meta property="og:title" content="PocketShift — Google Chat Team Hub" />
+  <meta property="og:description" content="Workspace Google Chat integration inside PocketShift for spaces, real-time messages, reactions, and members." />
+  <meta name="theme-color" content="#0b1328" />
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/shared/theme.css" />
+  <style>
+    /* Official Sign in with Google button styling */
+    .gsi-material-button {
+      -moz-user-select: none;
+      -webkit-user-select: none;
+      -ms-user-select: none;
+      -webkit-appearance: none;
+      background-color: #ffffff;
+      background-image: none;
+      border: 1px solid #747775;
+      border-radius: 6px;
+      box-sizing: border-box;
+      color: #1f1f1f;
+      cursor: pointer;
+      font-family: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+      font-size: 14px;
+      font-weight: 500;
+      height: 42px;
+      letter-spacing: 0.25px;
+      outline: none;
+      overflow: hidden;
+      padding: 0 14px;
+      position: relative;
+      text-align: center;
+      transition: background-color 0.218s, border-color 0.218s, box-shadow 0.218s;
+      vertical-align: middle;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+    }
+    .gsi-material-button:hover:not(:disabled) {
+      box-shadow: 0 1px 3px 0 rgba(60, 64, 67, 0.35), 0 1px 6px 2px rgba(60, 64, 67, 0.18);
+      background-color: #f8fafc;
+    }
+    .gsi-material-button:disabled {
+      cursor: not-allowed;
+      opacity: 0.65;
+    }
+    .gsi-material-button-icon {
+      height: 20px;
+      width: 20px;
+      min-width: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Chat Hub Layout Enhancements */
+    .gchat-space-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 10px 11px;
+      color: var(--text-primary);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .gchat-space-item:hover {
+      background: rgba(148, 163, 184, 0.1);
+      border-color: rgba(148, 163, 184, 0.2);
+    }
+    .gchat-space-item.active {
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(96, 165, 250, 0.45);
+    }
+    .gchat-space-name {
+      font-size: 0.87rem;
+      font-weight: 700;
+      color: #f8fafc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .gchat-space-sub {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .gchat-type-tag {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(148, 163, 184, 0.16);
+      color: #cbd5e1;
+      flex-shrink: 0;
+    }
+
+    .gchat-auth-card {
+      max-width: 720px;
+      margin: 24px auto;
+      background: rgba(15, 23, 42, 0.86);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      padding: clamp(22px, 4vw, 34px);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .gchat-prereq-box {
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      border-radius: 12px;
+      padding: 14px 16px;
+      font-size: 0.85rem;
+      line-height: 1.55;
+      color: #fef3c7;
+    }
+    .gchat-prereq-box a {
+      color: #93c5fd;
+      text-decoration: underline;
+      word-break: break-all;
+    }
+    .gchat-error-card {
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(248, 113, 113, 0.45);
+      border-radius: 12px;
+      padding: 14px 16px;
+      color: #fee2e2;
+      font-size: 0.86rem;
+      line-height: 1.5;
+    }
+    .gchat-error-card a {
+      color: #93c5fd;
+      text-decoration: underline;
+      word-break: break-all;
+    }
+
+    .gchat-msg-card {
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 13px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .gchat-msg-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .gchat-msg-author {
+      font-weight: 700;
+      font-size: 0.88rem;
+      color: #93c5fd;
+    }
+    .gchat-msg-time {
+      font-size: 0.74rem;
+      color: var(--text-muted);
+    }
+    .gchat-msg-text {
+      font-size: 0.93rem;
+      line-height: 1.55;
+      color: #f1f5f9;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .gchat-msg-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 4px;
+    }
+    .gchat-reactions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .gchat-reaction-chip {
+      font-size: 0.76rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.16);
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      color: #e2e8f0;
+    }
+    .gchat-action-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .gchat-mini-btn {
+      background: rgba(148, 163, 184, 0.12);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #e2e8f0;
+      border-radius: 7px;
+      padding: 3px 8px;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .gchat-mini-btn:hover {
+      background: rgba(148, 163, 184, 0.24);
+    }
+    .gchat-mini-btn.danger {
+      color: #fca5a5;
+      border-color: rgba(248, 113, 113, 0.35);
+    }
+    .gchat-mini-btn.danger:hover {
+      background: rgba(239, 68, 68, 0.2);
+    }
+
+    .gchat-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      background: rgba(2, 6, 23, 0.78);
+      backdrop-filter: blur(4px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .gchat-modal-backdrop.hidden {
+      display: none;
+    }
+    .gchat-modal-card {
+      width: 100%;
+      max-width: 500px;
+      background: #0f172a;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 16px;
+      padding: 22px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      color: #f8fafc;
+    }
+    .gchat-preview-box {
+      background: rgba(2, 6, 23, 0.65);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 11px 13px;
+      font-size: 0.84rem;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+    .gchat-member-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.6);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="aiNeuralCanvas" aria-hidden="true"></canvas>
+  <div id="chatDrawerOverlay" class="drawer-overlay"></div>
+
+  <div class="gpt-shell">
+    <!-- Left Spaces Sidebar -->
+    <aside id="chatSidebar" class="gpt-sidebar" aria-label="Google Chat Spaces">
+      <div class="gpt-sidebar-head">
+        <a href="/" class="brand-link" style="font-size:1.05rem;" data-no-i18n="true">
+          <span class="brand-mark">PS</span>
+          <span>Pocket<span class="brand-accent">Shift</span> Chat</span>
+        </a>
+        <button id="chatCloseSidebarBtn" type="button" class="btn btn-ghost btn-sm mobile-menu-btn" aria-label="Close sidebar">✕</button>
+      </div>
+
+      <button id="openCreateSpaceBtn" type="button" class="btn btn-primary" style="width:100%; justify-content:center;" disabled>
+        + Create Chat Space
+      </button>
+
+      <div>
+        <input
+          id="spaceSearchInput"
+          type="search"
+          placeholder="Filter spaces..."
+          aria-label="Filter Google Chat spaces"
+          style="width:100%; padding:8px 11px; border-radius:9px; border:1px solid var(--border-subtle); background:rgba(15,23,42,0.75); color:#f8fafc; font-size:0.84rem;"
+        />
+      </div>
+
+      <div style="display:flex; align-items:center; justify-content:space-between; padding:2px 4px;">
+        <span class="sidebar-section-label" style="padding:0;">Your Spaces</span>
+        <button id="refreshSpacesBtn" type="button" class="gchat-mini-btn" disabled>Refresh</button>
+      </div>
+
+      <div id="chatSpacesList" class="gpt-thread-list" role="list">
+        <div style="padding:12px 8px; font-size:0.8rem; color:var(--text-muted);">
+          Sign in with your Google Workspace account to load spaces.
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border-subtle); padding-top:10px; display:flex; flex-direction:column; gap:4px;">
+        <a href="/" class="sidebar-btn" style="padding:8px 10px; font-size:0.83rem;"><span>Home Page</span></a>
+        <a href="/student/" class="sidebar-btn" style="padding:8px 10px; font-size:0.83rem;"><span>Student Portal</span></a>
+        <a href="/shopkeeper/" class="sidebar-btn" style="padding:8px 10px; font-size:0.83rem;"><span>Merchant Console</span></a>
+        <a href="/ai/" class="sidebar-btn" style="padding:8px 10px; font-size:0.83rem;"><span>PocketShift AI</span></a>
+      </div>
+    </aside>
+
+    <!-- Main Google Chat Workspace -->
+    <main class="gpt-main">
+      <header class="gpt-topbar">
+        <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+          <button id="chatOpenSidebarBtn" type="button" class="mobile-menu-btn" aria-label="Open spaces list">☰</button>
+          <div style="min-width:0;">
+            <div id="activeSpaceTitle" style="font-family:var(--font-display); font-weight:800; font-size:1rem; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+              Google Chat Workspace
+            </div>
+            <div id="activeSpaceSubtitle" style="font-size:0.75rem; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+              Connect with Google Workspace OAuth
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span id="chatUserPill" class="status-label brand hidden" data-no-i18n="true"></span>
+          <button id="openMembersBtn" type="button" class="btn btn-ghost btn-sm hidden">Members</button>
+          <button id="refreshMessagesBtn" type="button" class="btn btn-ghost btn-sm hidden">Refresh</button>
+          <button id="deleteSpaceBtn" type="button" class="btn btn-danger btn-sm hidden">Delete Space</button>
+          <button id="chatSignOutBtn" type="button" class="btn btn-ghost btn-sm hidden">Sign Out</button>
+          <select id="chatLangSelect" class="lang-select" aria-label="Select Language"></select>
+        </div>
+      </header>
+
+      <div id="chatScrollArea" class="gpt-scroll">
+        <!-- Global API Error / Diagnostic Banner -->
+        <div id="chatDiagnosticBanner" class="gchat-error-card hidden" style="max-width:860px; margin:0 auto 16px;" role="alert"></div>
+
+        <!-- Unauthenticated / Reconnect Gate -->
+        <section id="chatAuthView" class="gchat-auth-card">
+          <div>
+            <span class="eyebrow">Google Workspace Integration</span>
+            <h1 style="font-size:clamp(1.55rem, 3vw, 2.15rem); font-weight:800; margin:8px 0 8px; line-height:1.15;">
+              Connect Google Chat to PocketShift
+            </h1>
+            <p style="color:var(--text-secondary); font-size:0.93rem; line-height:1.55;">
+              Coordinate shifts, merchant teams, and workspace updates directly inside PocketShift using your Google Workspace account. Access tokens stay strictly in browser memory and every message, reaction, space, or membership change asks for your explicit confirmation first.
+            </p>
+          </div>
+
+          <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+            <button id="googleChatSignInBtn" type="button" class="gsi-material-button" aria-label="Sign in with Google">
+              <span class="gsi-material-button-icon" aria-hidden="true">
+                <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style="display:block; width:20px; height:20px;">
+                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
+                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
+                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
+                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
+                </svg>
+              </span>
+              <span>Sign in with Google</span>
+            </button>
+            <span id="chatAuthStatusText" style="font-size:0.83rem; color:var(--text-secondary);"></span>
+          </div>
+
+          <div class="gchat-prereq-box">
+            <strong style="display:block; margin-bottom:6px; color:#fde68a;">Google Chat API Prerequisites (Required Before First Use)</strong>
+            <ol style="margin:0; padding-left:18px; display:flex; flex-direction:column; gap:6px;">
+              <li>
+                <strong>Business or Enterprise Google Workspace Account:</strong> Calling the Google Chat API with user sign-in requires a Google Workspace Business or Enterprise account. Consumer <code>@gmail.com</code> accounts are not supported by Google Chat API.
+              </li>
+              <li>
+                <strong>One-Time Google Chat App Configuration:</strong> Before API requests succeed, fill in Application info (App name, Avatar URL, Description) on the Google Chat API Configuration page for project <strong id="chatProjectIdLabel" data-no-i18n="true">cool-ring-cg33w</strong>:
+                <div style="margin-top:4px;">
+                  <a id="chatConsoleConfigLink" href="https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat?project=cool-ring-cg33w" target="_blank" rel="noopener noreferrer" data-no-i18n="true">
+                    Open Google Cloud Console → Google Chat API Configuration
+                  </a>
+                </div>
+              </li>
+            </ol>
+          </div>
+        </section>
+
+        <!-- Authenticated Empty State (No Space Selected Yet) -->
+        <section id="chatEmptySpaceView" class="gchat-auth-card hidden" style="text-align:center; align-items:center;">
+          <div class="brand-mark" style="display:inline-grid; width:54px; height:54px; border-radius:15px; font-size:1.3rem;">GC</div>
+          <h2 style="font-size:1.35rem; font-weight:800; margin:0;">Select a Google Chat Space</h2>
+          <p style="color:var(--text-secondary); font-size:0.9rem; max-width:480px; margin:0;">
+            Choose any Space or Direct Message from the sidebar to read messages, react, manage members, or create a brand-new Space for your PocketShift team.
+          </p>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center;">
+            <button id="emptyCreateSpaceBtn" type="button" class="btn btn-primary">+ Create New Space</button>
+            <button id="emptyRefreshSpacesBtn" type="button" class="btn btn-ghost">Reload Spaces</button>
+          </div>
+        </section>
+
+        <!-- Active Space Messages Feed -->
+        <section id="chatMessagesView" class="gpt-messages hidden" aria-live="polite"></section>
+      </div>
+
+      <!-- Sticky Message Composer (visible only when a space is active) -->
+      <div id="chatComposerDock" class="gpt-composer-dock hidden">
+        <div class="gpt-composer-box">
+          <textarea
+            id="chatMessageInput"
+            rows="1"
+            placeholder="Write a message to this Google Chat space... (asks confirmation before sending)"
+            aria-label="Message Google Chat space"
+          ></textarea>
+          <div class="gpt-composer-actions">
+            <button id="chatSendBtn" type="button" class="btn btn-primary btn-sm">
+              Send Message
+            </button>
+          </div>
+        </div>
+        <div style="max-width:820px; margin:7px auto 0; text-align:center; font-size:0.74rem; color:var(--text-muted);">
+          Connected directly to Google Chat API v1. You will be asked to confirm before posting, editing, reacting, or deleting.
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Create Space Modal -->
+  <div id="createSpaceModal" class="gchat-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="createSpaceTitle">
+    <div class="gchat-modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2 id="createSpaceTitle" style="font-size:1.15rem; font-weight:800; margin:0;">Create Google Chat Space</h2>
+        <button id="closeCreateSpaceBtn" type="button" class="gchat-mini-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label for="newSpaceNameInput">Space Display Name *</label>
+        <input id="newSpaceNameInput" type="text" placeholder="e.g., PocketShift Weekend Crew" maxlength="128" />
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label for="newSpaceDescInput">Description (Optional)</label>
+        <input id="newSpaceDescInput" type="text" placeholder="Shift schedules, check-ins, and merchant updates" maxlength="150" />
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:4px;">
+        <button id="cancelCreateSpaceBtn" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+        <button id="submitCreateSpaceBtn" type="button" class="btn btn-primary btn-sm">Review &amp; Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Members Modal -->
+  <div id="membersModal" class="gchat-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="membersModalTitle">
+    <div class="gchat-modal-card" style="max-width:560px;">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2 id="membersModalTitle" style="font-size:1.15rem; font-weight:800; margin:0;">Space Members</h2>
+        <button id="closeMembersModalBtn" type="button" class="gchat-mini-btn" aria-label="Close">✕</button>
+      </div>
+
+      <div style="display:flex; gap:8px;">
+        <input
+          id="addMemberInput"
+          type="text"
+          placeholder="Workspace email or users/{id}"
+          aria-label="Workspace email or user ID"
+          style="flex:1;"
+        />
+        <button id="addMemberBtn" type="button" class="btn btn-primary btn-sm">Add Member</button>
+      </div>
+
+      <div id="membersListContainer" style="display:flex; flex-direction:column; gap:8px; max-height:300px; overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <!-- Edit Message Modal -->
+  <div id="editMessageModal" class="gchat-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="editMessageTitle">
+    <div class="gchat-modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2 id="editMessageTitle" style="font-size:1.15rem; font-weight:800; margin:0;">Edit Message</h2>
+        <button id="closeEditMessageBtn" type="button" class="gchat-mini-btn" aria-label="Close">✕</button>
+      </div>
+      <textarea
+        id="editMessageTextarea"
+        rows="4"
+        style="width:100%; border-radius:10px; border:1px solid var(--border-subtle); background:rgba(15,23,42,0.85); color:#f8fafc; padding:10px 12px; font-family:inherit; font-size:0.9rem;"
+      ></textarea>
+      <div style="display:flex; justify-content:flex-end; gap:10px;">
+        <button id="cancelEditMessageBtn" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+        <button id="submitEditMessageBtn" type="button" class="btn btn-primary btn-sm">Review &amp; Update</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mandatory User Confirmation Dialog for ALL Mutating & Destructive Google Chat Actions -->
+  <div id="chatConfirmModal" class="gchat-modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="chatConfirmTitle" aria-describedby="chatConfirmDesc">
+    <div class="gchat-modal-card">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+        <span id="chatConfirmBadge" class="eyebrow eyebrow-amber">Confirm Action</span>
+        <button id="chatConfirmCloseBtn" type="button" class="gchat-mini-btn" aria-label="Cancel">✕</button>
+      </div>
+      <h2 id="chatConfirmTitle" style="font-size:1.18rem; font-weight:800; margin:0;">Confirm Google Chat Action</h2>
+      <p id="chatConfirmDesc" style="margin:0; font-size:0.89rem; color:var(--text-secondary); line-height:1.5;"></p>
+      <div id="chatConfirmPreview" class="gchat-preview-box hidden"></div>
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:4px;">
+        <button id="chatConfirmCancelBtn" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+        <button id="chatConfirmProceedBtn" type="button" class="btn btn-primary btn-sm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/shared/ui.js"></script>
+  <script src="/shared/i18n.js"></script>
+  <script src="/shared/ai_fx.js"></script>
+  <script src="/shared/firebase-bundle.js"></script>
+  <script src="js/google_chat.js"></script>
+</body>
+</html>

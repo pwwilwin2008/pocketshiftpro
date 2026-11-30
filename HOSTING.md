@@ -2,13 +2,13 @@
 
 PocketShift includes a complete **Python FastAPI + SQL (SQLAlchemy)** backend inside the **`backend/`** folder with **`requirements.txt`**, **`runtime.txt`**, **`render.yaml`**, **`Procfile`**, and **`backend/schema.sql`** ready for live deployment on Render.
 
-## 1. Deploy on Render (Recommended — One-Click Blueprint)
+## 1. Deploy 100% Free on Render (Recommended — One-Click Blueprint)
 
-1. Push this repository to GitHub or GitLab.
-2. In your Render Dashboard, click **New + -> Blueprint** and select your repository.
-3. Render automatically reads **`render.yaml`**, which provisions:
-   - **`pocketshift-db`**: Managed PostgreSQL SQL database (`DATABASE_URL` is auto-linked).
-   - **`pocketshift-web`**: Python 3.11 Web Service running `backend.main:app` with `requirements.txt` and health check `/api/health`.
+1. Push this repository to GitHub (public or private).
+2. Go to [render.com](https://render.com) -> Sign up / Log in with GitHub -> click **New + -> Blueprint** and select your repository.
+3. Render automatically reads **`render.yaml`**, which provisions both services on the **Free plan ($0/month)**:
+   - **`pocketshift-db`**: Free Managed PostgreSQL SQL database (`DATABASE_URL` is auto-linked).
+   - **`pocketshift-web`**: Free Python 3.11 Web Service running `backend.main:app` with `requirements.txt` and health check `/api/health`.
 4. Add your secret environment variables in **Render Dashboard -> Environment** (never commit real secrets to Git):
 
 | Variable | Required | Description |
@@ -23,11 +23,12 @@ PocketShift includes a complete **Python FastAPI + SQL (SQLAlchemy)** backend in
 | `GOOGLE_CLIENT_ID` | Optional | Google OAuth Web Client ID for student/merchant sign-in. |
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` | Optional | Razorpay credentials for automated UPI checkout/webhooks. |
 
-## 2. Manual Render Web Service Settings (If Not Using Blueprint)
+## 2. Manual Free Render Web Service Settings (No Credit Card Required)
 
+- **Instance Type:** Free ($0/month)
 - **Runtime:** Python 3 (`runtime.txt` sets `python-3.11.11`)
 - **Build Command:** `pip install --upgrade pip && pip install -r requirements.txt`
-- **Start Command:** `gunicorn -k uvicorn.workers.UvicornWorker backend.main:app --bind 0.0.0.0:$PORT --workers 2`
+- **Start Command:** `gunicorn -k uvicorn.workers.UvicornWorker backend.main:app --bind 0.0.0.0:$PORT --workers 1`
 - **Health Check Path:** `/api/health`
 - **SQL Tables:** Created automatically on startup by SQLAlchemy (`backend/models.py`), with reference DDL in `backend/schema.sql`.
 
