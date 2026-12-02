@@ -1,4 +1,9 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import {
+  evaluateShopRatingAndComplaint,
+  type ShopComplaintEvaluationInput,
+  type ShopComplaintEvaluationResult,
+} from "./domain.ts";
 
 export const SUPPORTED_26_LANGUAGES: Record<string, string> = {
   en: "English",
@@ -800,4 +805,85 @@ export async function askLandingConcierge(params: {
 
   return { answer: (response.text ?? "").trim() };
 }
+
+export async function analyzeShopComplaintWithAi(
+  input: ShopComplaintEvaluationInput & {
+    shopName?: string;
+    shiftTitle?: string;
+  }
+): Promise<ShopComplaintEvaluationResult> {
+  // Always run deterministic baseline evaluation first
+  const baseline = evaluateShopRatingAndComplaint(input);
+  if (baseline.stars >= 1) {
+    return baseline;
+  }
+
+  const ai = getGeminiClient();
+  if (!ai || !input.problemFromMerchantSide || String(input.privateReason || "").trim().length < 15) {
+    return baseline;
+  }
+
+  try {
+    const response = await ai.models.generateContent({
+      model: MODEL_FAST,
+      contents: JSON.stringify({
+        stars: input.stars,
+        shop_name: input.shopName || "Merchant Shop",
+        shift_title: input.shiftTitle || "Student Shift",
+        problem_from_merchant_side: input.problemFromMerchantSide,
+        student_marked_big_problem: input.isBigProblem,
+        has_verified_shift_relationship: input.hasShiftRelationship,
+        prior_major_strikes: input.priorMajorStrikes,
+        private_student_reason: input.privateReason,
+      }),
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        systemInstruction:
+          "You are PocketShift's AI Workplace Safety & Truth Verification Engine. " +
+          "A student gave a 0-star review to a shop. " +
+          "1) Verify whether the complaint is genuine/credible (is_credible: true if it describes a real, specific workplace problem such as unpaid wages, harassment, unsafe conditions, fraud, asking for illegal fees, or labor misuse; false if it is gibberish, test spam, or unrelated to the merchant). " +
+          "2) Classify severity as 'major', 'minor', or 'unverified'. " +
+          "3) Write a 2-sentence public verdict for the student (ai_public_verdict) confirming that their reason is 100% private and stating the exact action taken (1-year vacancy suspension on 1st major strike; permanent account ban on 2nd major strike). NEVER repeat the student's private reason text inside merchant_policy_notice.",
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            is_credible: { type: Type.BOOLEAN },
+            credibility_score: { type: Type.INTEGER },
+            severity: { type: Type.STRING },
+            detected_categories: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+          },
+          required: ["is_credible", "credibility_score", "severity", "detected_categories"],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? "{}").trim()) as {
+      is_credible?: boolean;
+      credibility_score?: number;
+      severity?: string;
+      detected_categories?: string[];
+    };
+
+    const aiCredible = Boolean(parsed.is_credible) && baseline.credibility_score >= 45;
+    const aiIsMajor =
+      aiCredible && (parsed.severity === "major" || input.isBigProblem || baseline.severity === "major");
+
+    // Re-evaluate with AI-refined severity while preserving strict 1-year / permanent strike math
+    const finalEval = evaluateShopRatingAndComplaint({
+      ...input,
+      isBigProblem: aiIsMajor,
+    });
+    if (Array.isArray(parsed.detected_categories) && parsed.detected_categories.length > 0) {
+      finalEval.detected_categories = parsed.detected_categories;
+    }
+    return finalEval;
+  } catch {
+    return baseline;
+  }
+}
+
 

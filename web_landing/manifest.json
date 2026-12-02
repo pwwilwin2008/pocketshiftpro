@@ -1,17 +1,31 @@
 {
-  "name": "PocketShift — Verified Student Shifts & Dual UPI",
+  "id": "/",
+  "name": "PocketShift",
   "short_name": "PocketShift",
+  "description": "Installable Student and Merchant shift hiring, work progress reports, Dual UPI wallets, and PocketShift AI.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#0d2369",
   "theme_color": "#0d2369",
-  "description": "Verified student shifts, merchant hiring, D3 work progress reports, Dual UPI wallets, and PocketShift AI.",
   "icons": [
     {
-      "src": "/favicon.ico",
+      "src": "/shared/icons/student-192.png",
       "sizes": "192x192",
-      "type": "image/jpeg"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/shared/icons/student-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/shared/icons/student-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

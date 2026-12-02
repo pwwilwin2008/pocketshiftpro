@@ -43,9 +43,11 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     res.status(401).json({ detail: "User not found" });
     return;
   }
-  if (user.account_suspended) {
+  if (user.permanently_banned || user.account_suspended) {
     res.status(403).json({
-      detail: "This account has been suspended by the administrator. Please contact support.",
+      detail: user.permanently_banned
+        ? "This account has been permanently blocked and suspended from PocketShift due to repeated verified safety/policy violations."
+        : "This account has been suspended by the administrator. Please contact support.",
     });
     return;
   }

@@ -1,7 +1,13 @@
 import { Router, type Request, type Response } from "express";
+import QRCode from "qrcode";
+import { analyzeShopComplaintWithAi } from "../ai.ts";
 import { requireAuth, type AuthenticatedRequest } from "../auth.ts";
+import { buildUpiPaymentUri, isValidUtrNumber, normalizeUtrNumber } from "../domain.ts";
+import { encryptSensitiveValue } from "../security.ts";
 import {
+  formatDateTime,
   isAccountSubscriptionActive,
+  isMerchantVacancySuspended,
   isStudentSubscriptionActive,
   maskPhone,
   recordTransaction,
@@ -9,6 +15,7 @@ import {
   store,
   type ShiftApplicationRecord,
   type ShiftRecord,
+  type ShopReviewRecord,
 } from "../store.ts";
 
 export const shiftsRouter = Router();
@@ -59,6 +66,11 @@ function serializeShift(s: ShiftRecord, options?: { includeArrivalOtp?: boolean;
     shopkeeper_kyc_verified: Boolean(
       shopkeeper && shopkeeper.kyc_verified && shopkeeper.kyc_status === "verified"
     ),
+    shopkeeper_rating_average:
+      shopkeeper && typeof shopkeeper.rating_average === "number"
+        ? Math.round(shopkeeper.rating_average * 10) / 10
+        : 5.0,
+    shopkeeper_rating_count: shopkeeper ? Math.max(0, Number(shopkeeper.rating_count) || 0) : 0,
     shopkeeper_phone: options?.includeMerchantPhone && shopkeeper ? shopkeeper.phone : "",
     title: s.title,
     category: s.category,
@@ -85,7 +97,11 @@ function serializeShift(s: ShiftRecord, options?: { includeArrivalOtp?: boolean;
 shiftsRouter.get("/live-feed", (_req: Request, res: Response) => {
   expirePastShifts();
   const openShifts = Array.from(store.shifts.values())
-    .filter((s) => s.status === "open")
+    .filter((s) => {
+      if (s.status !== "open") return false;
+      const merchant = store.users.get(s.shopkeeper_id);
+      return !merchant || !isMerchantVacancySuspended(merchant);
+    })
     .sort((a, b) => b.id - a.id);
 
   const latest = openShifts[0];
@@ -100,6 +116,20 @@ shiftsRouter.post("/create", requireAuth, (req: AuthenticatedRequest, res: Respo
   const user = req.currentUser!;
   if (user.role !== "shopkeeper") {
     res.status(403).json({ detail: "Only merchants/employers can post vacancies." });
+    return;
+  }
+  if (user.permanently_banned || user.account_suspended) {
+    res.status(403).json({
+      detail:
+        "Permanent Account Suspension: Your merchant account has been permanently blocked and suspended from PocketShift due to repeated verified student safety/policy violations.",
+    });
+    return;
+  }
+  if (isMerchantVacancySuspended(user)) {
+    const untilDate = (user.vacancy_suspended_until || "").split("T")[0] || "1 Year";
+    res.status(403).json({
+      detail: `1-Year Vacancy Posting Suspension: Your merchant account is suspended from posting any vacancy in this app or website for 1 year (until ${untilDate}) due to a verified student complaint analyzed by PocketShift AI. A repeat violation will permanently ban your account.`,
+    });
     return;
   }
   if (!isAccountSubscriptionActive(user)) {
@@ -198,7 +228,11 @@ shiftsRouter.get("/open", (req: Request, res: Response) => {
   const needTerm =
     typeof req.query.q_needed === "string" ? req.query.q_needed.trim().toLowerCase() : "";
 
-  let shifts = Array.from(store.shifts.values()).filter((s) => s.status === "open");
+  let shifts = Array.from(store.shifts.values()).filter((s) => {
+    if (s.status !== "open") return false;
+    const merchant = store.users.get(s.shopkeeper_id);
+    return !merchant || !isMerchantVacancySuspended(merchant);
+  });
   if (jobMode === "offline" || jobMode === "online") {
     shifts = shifts.filter((s) => s.job_mode === jobMode);
   }
@@ -473,6 +507,71 @@ shiftsRouter.post(
   }
 );
 
+// Free Direct Bank-to-Bank UPI Shift Wage Link (upi://pay) — Straight into Student's Bank Account at ₹0 Fee!
+shiftsRouter.get(
+  "/:shift_id/direct-upi-payout",
+  requireAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const shiftId = Number.parseInt(String(req.params.shift_id), 10);
+    const shift = store.shifts.get(shiftId);
+
+    if (!shift || shift.shopkeeper_id !== user.id) {
+      res.status(403).json({ detail: "Access denied: Only the owning shop can generate direct wage UPI links." });
+      return;
+    }
+    if (shift.assigned_student_id === null) {
+      res.status(400).json({ detail: "No student is assigned to this shift yet." });
+      return;
+    }
+
+    const student = store.users.get(shift.assigned_student_id);
+    if (!student) {
+      res.status(404).json({ detail: "Assigned student account not found." });
+      return;
+    }
+
+    const studentBankUpi = student.bank_upi_id || student.autopay_upi_id || student.upi_id || "";
+    const hasPersonalBankUpi = Boolean(student.bank_upi_id || student.autopay_upi_id);
+    const upiIntentUrl = buildUpiPaymentUri({
+      pa: studentBankUpi,
+      pn: student.name,
+      am: shift.pay_amount,
+      tr: `PSSHIFT${shift.id}`,
+      tn: `PocketShift Wage: ${shift.title}`.slice(0, 48),
+    });
+
+    let qrDataUrl = "";
+    try {
+      qrDataUrl = await QRCode.toDataURL(upiIntentUrl, {
+        width: 260,
+        margin: 2,
+        color: { dark: "#0F172A", light: "#FFFFFF" },
+      });
+    } catch {}
+
+    res.json({
+      shift_id: shift.id,
+      shift_title: shift.title,
+      pay_amount: shift.pay_amount,
+      student_id: student.id,
+      student_name: student.name,
+      student_bank_upi_id: studentBankUpi,
+      has_personal_bank_upi: hasPersonalBankUpi,
+      upi_intent_url: upiIntentUrl,
+      qr_data_url: qrDataUrl,
+      app_links: {
+        gpay: upiIntentUrl.replace(/^upi:\/\//, "tez://upi/"),
+        phonepe: upiIntentUrl.replace(/^upi:\/\//, "phonepe://"),
+        paytm: upiIntentUrl.replace(/^upi:\/\//, "paytmmp://"),
+        bhim: upiIntentUrl,
+      },
+      rbi_notice:
+        "100% Direct Bank-to-Bank UPI: Payment goes straight from your UPI app into the student's own bank account instantly with ₹0 payout fees.",
+    });
+  }
+);
+
 shiftsRouter.post("/:shift_id/complete", requireAuth, (req: AuthenticatedRequest, res: Response) => {
   const user = req.currentUser!;
   const shiftId = Number.parseInt(String(req.params.shift_id), 10);
@@ -483,22 +582,313 @@ shiftsRouter.post("/:shift_id/complete", requireAuth, (req: AuthenticatedRequest
     return;
   }
 
+  const body = (req.body || {}) as Record<string, unknown>;
+  const rawUtr = String(body.utr_number || "").trim();
+  const cleanUtr = rawUtr ? normalizeUtrNumber(rawUtr) : null;
+  if (cleanUtr && !isValidUtrNumber(cleanUtr)) {
+    res.status(400).json({
+      detail: "Optional UTR number must be a valid 12-digit NPCI UPI reference number.",
+    });
+    return;
+  }
+
   shift.status = "completed";
   shift.completed_at = new Date().toISOString();
+  let studentBankUpi: string | null = null;
   if (shift.assigned_student_id !== null) {
     const assignedStudent = store.users.get(shift.assigned_student_id);
     if (assignedStudent) {
-      assignedStudent.wallet_balance = (assignedStudent.wallet_balance || 0) + shift.pay_amount;
+      studentBankUpi =
+        assignedStudent.bank_upi_id || assignedStudent.autopay_upi_id || assignedStudent.upi_id;
+      assignedStudent.total_bank_wages_earned =
+        Math.round(((assignedStudent.total_bank_wages_earned || 0) + shift.pay_amount) * 100) / 100;
+      assignedStudent.wallet_balance =
+        Math.round(((assignedStudent.wallet_balance || 0) + shift.pay_amount) * 100) / 100;
       recordTransaction(
         assignedStudent.id,
         "credit",
-        `Shift Payout: ${shift.title}`,
+        `Direct Bank UPI Wage: ${shift.title} (Instant Bank Account · ₹0 Fee)`,
         shift.pay_amount,
-        "pocketshift@payouts"
+        studentBankUpi,
+        `SHIFT${shift.id}`,
+        cleanUtr
+      );
+      recordTransaction(
+        user.id,
+        "debit",
+        `Direct Bank UPI Shift Wage Paid: ${shift.title} (${assignedStudent.name})`,
+        shift.pay_amount,
+        studentBankUpi,
+        `SHIFT${shift.id}`,
+        cleanUtr
       );
     }
   }
   saveStoreToDisk();
 
-  res.json({ message: "Completed! Student's Pocket UPI Wallet has been credited." });
+  res.json({
+    message: `Shift completed! ₹${shift.pay_amount} Direct Bank UPI wage logged on the student's Earnings Dashboard (₹0 payout fee).`,
+    student_bank_upi_id: studentBankUpi,
+  });
 });
+
+// STUDENT SHOP RATING & CONFIDENTIAL 0-STAR AI SAFETY ENGINE
+shiftsRouter.get("/my-reviews", requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const user = req.currentUser!;
+  if (user.role !== "student") {
+    res.status(403).json({ detail: "Only students can access shop ratings." });
+    return;
+  }
+
+  // Build list of shops/shifts the student has applied to or worked with (plus any active shops)
+  const myApps = Array.from(store.applications.values())
+    .filter((a) => a.student_id === user.id)
+    .sort((a, b) => b.id - a.id);
+
+  const eligibleShopsMap = new Map<
+    string,
+    {
+      shift_id: number | null;
+      shift_title: string;
+      shopkeeper_id: number;
+      shopkeeper_name: string;
+      location: string;
+      relationship: string;
+      shop_rating_average: number;
+      shop_rating_count: number;
+    }
+  >();
+
+  for (const app of myApps) {
+    const shift = store.shifts.get(app.shift_id);
+    if (!shift) continue;
+    const merchant = store.users.get(shift.shopkeeper_id);
+    if (!merchant) continue;
+    const key = `shift_${shift.id}`;
+    eligibleShopsMap.set(key, {
+      shift_id: shift.id,
+      shift_title: shift.title,
+      shopkeeper_id: merchant.id,
+      shopkeeper_name: merchant.business_name || merchant.name,
+      location: shift.location || merchant.location || "Kerala",
+      relationship:
+        shift.assigned_student_id === user.id
+          ? `Assigned / Worked (${shift.status})`
+          : `Applied (${app.status})`,
+      shop_rating_average:
+        typeof merchant.rating_average === "number"
+          ? Math.round(merchant.rating_average * 10) / 10
+          : 5.0,
+      shop_rating_count: Math.max(0, Number(merchant.rating_count) || 0),
+    });
+  }
+
+  // Also include all registered merchants so a student who visited a shop can select it directly
+  for (const u of store.users.values()) {
+    if (u.role !== "shopkeeper") continue;
+    const alreadyHasShift = Array.from(eligibleShopsMap.values()).some(
+      (item) => item.shopkeeper_id === u.id
+    );
+    if (!alreadyHasShift) {
+      eligibleShopsMap.set(`shop_${u.id}`, {
+        shift_id: null,
+        shift_title: "Direct Shop Visit / Shift",
+        shopkeeper_id: u.id,
+        shopkeeper_name: u.business_name || u.name,
+        location: u.location || "Kerala",
+        relationship: "Visited Shop",
+        shop_rating_average:
+          typeof u.rating_average === "number" ? Math.round(u.rating_average * 10) / 10 : 5.0,
+        shop_rating_count: Math.max(0, Number(u.rating_count) || 0),
+      });
+    }
+  }
+
+  // Student's submitted reviews (NEVER expose raw private_reason_enc in API responses so privacy is absolute)
+  const myReviews = Array.from(store.shopReviews.values())
+    .filter((r) => r.student_id === user.id)
+    .sort((a, b) => b.id - a.id)
+    .map((r) => {
+      const merchant = store.users.get(r.shopkeeper_id);
+      const shift = r.shift_id ? store.shifts.get(r.shift_id) : undefined;
+      return {
+        id: r.id,
+        shift_id: r.shift_id,
+        shift_title: shift ? shift.title : "Shop Visit",
+        shopkeeper_id: r.shopkeeper_id,
+        shopkeeper_name: merchant ? merchant.business_name || merchant.name : `Shop #${r.shopkeeper_id}`,
+        stars: r.stars,
+        problem_from_merchant_side: r.problem_from_merchant_side,
+        is_big_problem: r.is_big_problem,
+        reason_privacy_shield: r.private_reason_enc
+          ? "Encrypted & 100% Private (Visible to nobody — analyzed by AI only)"
+          : "No complaint reason required (Happy Rating)",
+        ai_credible: r.ai_credible,
+        ai_credibility_score: r.ai_credibility_score,
+        ai_severity: r.ai_severity,
+        ai_detected_categories: r.ai_detected_categories,
+        ai_action_taken: r.ai_action_taken,
+        ai_public_verdict: r.ai_public_verdict,
+        created_at: formatDateTime(r.created_at),
+      };
+    });
+
+  res.json({
+    eligible_shops: Array.from(eligibleShopsMap.values()),
+    my_reviews: myReviews,
+  });
+});
+
+shiftsRouter.post("/rate-shop", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const user = req.currentUser!;
+  if (user.role !== "student") {
+    res.status(403).json({ detail: "Only students can submit shop ratings and safety reports." });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const rawShiftId = body.shift_id ? Number.parseInt(String(body.shift_id), 10) : null;
+  const shift = rawShiftId && !Number.isNaN(rawShiftId) ? store.shifts.get(rawShiftId) : undefined;
+  const rawShopkeeperId = body.shopkeeper_id
+    ? Number.parseInt(String(body.shopkeeper_id), 10)
+    : shift
+      ? shift.shopkeeper_id
+      : NaN;
+
+  const merchant = !Number.isNaN(rawShopkeeperId) ? store.users.get(rawShopkeeperId) : undefined;
+  if (!merchant || merchant.role !== "shopkeeper") {
+    res.status(404).json({ detail: "Please select a valid shop/merchant to rate." });
+    return;
+  }
+
+  const rawStars = Number(body.stars);
+  if (!Number.isFinite(rawStars) || rawStars < 0 || rawStars > 5) {
+    res.status(400).json({ detail: "Star rating must be between 0 Stars and 5 Stars." });
+    return;
+  }
+  const stars = Math.round(rawStars);
+  const problemFromMerchantSide =
+    stars === 0 ? body.problem_from_merchant_side !== false : false;
+  const isBigProblem = stars === 0 ? Boolean(body.is_big_problem) : false;
+  const privateReason = String(body.private_reason || body.reason || "").trim();
+
+  if (stars === 0 && problemFromMerchantSide && !privateReason) {
+    res.status(400).json({
+      detail:
+        "Please enter the reason for your 0-Star rating. Your reason is 100% private — no one can see it, and our AI will automatically analyze the problem and take action if the merchant is misusing this opportunity.",
+    });
+    return;
+  }
+
+  // Check if student applied to or worked on any shift with this merchant
+  const hasShiftRelationship =
+    Boolean(shift && shift.shopkeeper_id === merchant.id) ||
+    Array.from(store.applications.values()).some((a) => {
+      if (a.student_id !== user.id) return false;
+      const s = store.shifts.get(a.shift_id);
+      return Boolean(s && s.shopkeeper_id === merchant.id);
+    });
+
+  const priorStrikes = Math.max(0, Number(merchant.violation_strike_count) || 0);
+
+  const evaluation = await analyzeShopComplaintWithAi({
+    stars,
+    problemFromMerchantSide,
+    isBigProblem,
+    privateReason,
+    hasShiftRelationship,
+    priorMajorStrikes: priorStrikes,
+    shopName: merchant.business_name || merchant.name,
+    shiftTitle: shift ? shift.title : "Shop Visit",
+  });
+
+  // Update merchant's public star average ONLY when the rating/complaint is credible
+  if (evaluation.is_credible) {
+    const prevCount = Math.max(0, Number(merchant.rating_count) || 0);
+    const prevAvg = typeof merchant.rating_average === "number" ? merchant.rating_average : 5.0;
+    const newCount = prevCount + 1;
+    const newAvg = (prevAvg * prevCount + stars) / newCount;
+    merchant.rating_count = newCount;
+    merchant.rating_average = Math.round(newAvg * 100) / 100;
+  }
+
+  // Enforce 1-Year Vacancy Posting Suspension (1st big problem) or Permanent Ban (2nd big problem)
+  let closedVacanciesCount = 0;
+  if (evaluation.action_taken === "suspended_1_year") {
+    merchant.violation_strike_count = evaluation.new_strike_count;
+    merchant.vacancy_suspended_until = evaluation.vacancy_suspended_until;
+    merchant.suspension_public_notice = evaluation.merchant_policy_notice;
+    for (const s of store.shifts.values()) {
+      if (s.shopkeeper_id === merchant.id && s.status === "open") {
+        s.status = "expired";
+        closedVacanciesCount++;
+      }
+    }
+  } else if (evaluation.action_taken === "banned_permanently") {
+    merchant.violation_strike_count = evaluation.new_strike_count;
+    merchant.vacancy_suspended_until = evaluation.vacancy_suspended_until;
+    merchant.permanently_banned = true;
+    merchant.account_suspended = true;
+    merchant.suspension_public_notice = evaluation.merchant_policy_notice;
+    for (const s of store.shifts.values()) {
+      if (s.shopkeeper_id === merchant.id && s.status === "open") {
+        s.status = "expired";
+        closedVacanciesCount++;
+      }
+    }
+  } else if (evaluation.action_taken === "minor_warning_logged") {
+    merchant.suspension_public_notice = evaluation.merchant_policy_notice;
+  }
+
+  // Encrypt the student's private reason at rest so neither the merchant nor public API can ever read it
+  const encryptedPrivateReason =
+    stars === 0 && privateReason ? encryptSensitiveValue(privateReason) : null;
+
+  const reviewId = store.nextIds.shopReview++;
+  const reviewRecord: ShopReviewRecord = {
+    id: reviewId,
+    shift_id: shift ? shift.id : null,
+    shopkeeper_id: merchant.id,
+    student_id: user.id,
+    stars,
+    problem_from_merchant_side: problemFromMerchantSide,
+    is_big_problem: isBigProblem,
+    private_reason_enc: encryptedPrivateReason,
+    ai_credible: evaluation.is_credible,
+    ai_credibility_score: evaluation.credibility_score,
+    ai_severity: evaluation.severity,
+    ai_detected_categories: evaluation.detected_categories,
+    ai_action_taken: evaluation.action_taken,
+    ai_public_verdict: evaluation.ai_public_verdict,
+    created_at: new Date(),
+  };
+  store.shopReviews.set(reviewId, reviewRecord);
+  saveStoreToDisk();
+
+  res.json({
+    message: evaluation.ai_public_verdict,
+    privacy_guaranteed: true,
+    privacy_notice:
+      "Your complaint reason is encrypted and 100% private. Neither the merchant nor any other user can see the reason you provided.",
+    evaluation: {
+      review_id: reviewId,
+      stars: evaluation.stars,
+      is_credible: evaluation.is_credible,
+      credibility_score: evaluation.credibility_score,
+      severity: evaluation.severity,
+      detected_categories: evaluation.detected_categories,
+      action_taken: evaluation.action_taken,
+      merchant_strike_count: merchant.violation_strike_count || 0,
+      vacancy_suspended_until: merchant.vacancy_suspended_until || null,
+      permanently_banned: Boolean(merchant.permanently_banned),
+      closed_open_vacancies: closedVacanciesCount,
+      shop_rating_average:
+        typeof merchant.rating_average === "number"
+          ? Math.round(merchant.rating_average * 10) / 10
+          : 5.0,
+      shop_rating_count: merchant.rating_count || 0,
+      ai_public_verdict: evaluation.ai_public_verdict,
+    },
+  });
+});
+

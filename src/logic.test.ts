@@ -3,15 +3,23 @@ import assert from "node:assert/strict";
 import {
   build30DayCompletionTrend,
   buildUpiPaymentUri,
+  calculateAutoRenewalSplit,
+  calculateCreditSubscriptionRedemption,
   calculateMonthlyUpiFee,
   calculateProgressAnalytics,
+  calculateStudentReferralReward,
+  calculateStudentReferralWalletBreakdown,
   computeAnnualExpiryIso,
+  computeMonthlyExpiryIso,
   escapeCsvCell,
+  evaluateShopRatingAndComplaint,
   evaluateSubscription,
+  generateStudentReferralCode,
   isIsoDateInRange,
   isValidUtrNumber,
   matchFreeRegistrationPass,
   parseUpiQrPayload,
+  pickNextGlobalReferralResetThreshold,
 } from "./domain.ts";
 import {
   validateAadhaar,
@@ -615,6 +623,305 @@ test("Google Chat helpers validate user OAuth scopes, Console URL, 404/403 diagn
     { title: "Direct Message (DM987654)", badge: "DM" }
   );
 });
+
+test("evaluateShopRatingAndComplaint verifies 0★ truth, hides private reason, suspends 1 year on Strike 1, and permanently bans on Strike 2", () => {
+  const fixedNow = Date.UTC(2026, 11, 1, 10, 0, 0);
+
+  // 1. Happy 5★ review -> no penalty
+  const happy = evaluateShopRatingAndComplaint({
+    stars: 5,
+    problemFromMerchantSide: false,
+    isBigProblem: false,
+    privateReason: "",
+    hasShiftRelationship: true,
+    priorMajorStrikes: 0,
+    nowMs: fixedNow,
+  });
+  assert.equal(happy.stars, 5);
+  assert.equal(happy.is_five_star, true);
+  assert.equal(happy.action_taken, "none");
+  assert.equal(happy.new_strike_count, 0);
+
+  // 2. 0★ spam / vague complaint -> rejected by AI truth check, no suspension
+  const spam = evaluateShopRatingAndComplaint({
+    stars: 0,
+    problemFromMerchantSide: true,
+    isBigProblem: true,
+    privateReason: "asdfasdf",
+    hasShiftRelationship: true,
+    priorMajorStrikes: 0,
+    nowMs: fixedNow,
+  });
+  assert.equal(spam.is_credible, false);
+  assert.equal(spam.action_taken, "unverified_no_penalty");
+  assert.equal(spam.vacancy_suspended_until, null);
+
+  // 3. 0★ issue NOT from merchant side -> no penalty
+  const notMerchant = evaluateShopRatingAndComplaint({
+    stars: 0,
+    problemFromMerchantSide: false,
+    isBigProblem: true,
+    privateReason: "Heavy rain delayed my bus and I reached the shop very late today.",
+    hasShiftRelationship: true,
+    priorMajorStrikes: 0,
+    nowMs: fixedNow,
+  });
+  assert.equal(notMerchant.action_taken, "unverified_no_penalty");
+
+  // 4. 1st credible BIG problem from merchant side -> 1-Year (365-day) Vacancy Suspension; private reason NEVER leaked
+  const secretReason =
+    "The shop owner refused to pay my ₹700 shift wage after I worked 8 hours and threatened me when I asked.";
+  const strike1 = evaluateShopRatingAndComplaint({
+    stars: 0,
+    problemFromMerchantSide: true,
+    isBigProblem: true,
+    privateReason: secretReason,
+    hasShiftRelationship: true,
+    priorMajorStrikes: 0,
+    nowMs: fixedNow,
+  });
+  assert.equal(strike1.is_credible, true);
+  assert.equal(strike1.severity, "major");
+  assert.equal(strike1.action_taken, "suspended_1_year");
+  assert.equal(strike1.new_strike_count, 1);
+  assert.equal(strike1.permanently_banned, false);
+  assert.equal(strike1.account_suspended, false);
+  assert.ok(strike1.vacancy_suspended_until);
+  assert.equal(
+    Math.round((Date.parse(strike1.vacancy_suspended_until!) - fixedNow) / (24 * 3600 * 1000)),
+    365
+  );
+  assert.equal(strike1.merchant_policy_notice?.includes("₹700"), false);
+  assert.equal(strike1.merchant_policy_notice?.includes("threatened"), false);
+
+  // 5. 2nd credible BIG problem from same merchant -> Permanent Block & Suspension
+  const strike2 = evaluateShopRatingAndComplaint({
+    stars: 0,
+    problemFromMerchantSide: true,
+    isBigProblem: true,
+    privateReason: "Merchant asked for illegal deposit fee and harassed another student worker during shift.",
+    hasShiftRelationship: true,
+    priorMajorStrikes: 1,
+    nowMs: fixedNow,
+  });
+  assert.equal(strike2.is_credible, true);
+  assert.equal(strike2.action_taken, "banned_permanently");
+  assert.equal(strike2.new_strike_count, 2);
+  assert.equal(strike2.permanently_banned, true);
+  assert.equal(strike2.account_suspended, true);
+});
+
+test("calculateStudentReferralReward enforces RBI-legal subscription-only credits with randomized 30–45 reset cycle and ₹25 on >10 then restart from 1st", () => {
+  assert.equal(generateStudentReferralCode(12, "9847004321"), "PSREF124321");
+
+  // Randomized threshold picker always stays within [30, 45] inclusive
+  assert.equal(pickNextGlobalReferralResetThreshold(0), 30);
+  assert.equal(pickNextGlobalReferralResetThreshold(0.5), 38);
+  assert.equal(pickNextGlobalReferralResetThreshold(0.999999), 45);
+  for (let i = 0; i < 40; i++) {
+    const picked = pickNextGlobalReferralResetThreshold();
+    assert.ok(picked >= 30 && picked <= 45, `Expected 30..45, got ${picked}`);
+  }
+
+  // Cycle 1 with randomized threshold = 38: referrals 1..37 MUST strictly award ₹5–₹15 (never ₹20)
+  for (let step = 0; step < 37; step++) {
+    const r = calculateStudentReferralReward({
+      globalReferralsBefore: step,
+      globalCycleCountBefore: step,
+      globalResetThreshold: 38,
+      studentCycleCountBefore: step % 10,
+      randomRoll: 0.99,
+    });
+    assert.equal(r.withdrawable_as_cash, false);
+    assert.equal(r.credit_type, "pocket_shift_credits_subscription_only");
+    assert.equal(r.unlocked_20_tier_active, false);
+    assert.equal(r.global_cycle_reset, false);
+    assert.equal(r.next_global_cycle_count, step + 1);
+    assert.equal(r.next_global_reset_threshold, 38);
+    assert.ok(r.reward_amount_inr >= 5 && r.reward_amount_inr <= 15);
+    assert.notEqual(r.reward_amount_inr, 20);
+  }
+
+  // Referral #38 hits the 38 threshold -> awards ₹20, resets global cycle to 0, and picks a fresh 30..45 threshold (e.g. 43)
+  const hitCycle1 = calculateStudentReferralReward({
+    globalReferralsBefore: 37,
+    globalCycleCountBefore: 37,
+    globalResetThreshold: 38,
+    studentCycleCountBefore: 2,
+    randomRoll: 0.1,
+    nextThresholdRoll: 0.85, // 30 + floor(0.85 * 16) = 43
+  });
+  assert.equal(hitCycle1.tier, "unlocked_20_after_30_global");
+  assert.equal(hitCycle1.reward_amount_inr, 20);
+  assert.equal(hitCycle1.unlocked_20_tier_active, true);
+  assert.equal(hitCycle1.global_cycle_reset, true);
+  assert.equal(hitCycle1.next_global_cycle_count, 0);
+  assert.equal(hitCycle1.next_global_reset_threshold, 43);
+
+  // Referral #39 (step 1 of Cycle 2 with threshold 43) -> back to ₹5–₹15 after reset!
+  const cycle2First = calculateStudentReferralReward({
+    globalReferralsBefore: hitCycle1.global_referral_number,
+    globalCycleCountBefore: hitCycle1.next_global_cycle_count,
+    globalResetThreshold: hitCycle1.next_global_reset_threshold,
+    studentCycleCountBefore: 0,
+    randomRoll: 0.95,
+  });
+  assert.equal(cycle2First.global_cycle_step_completed, 1);
+  assert.equal(cycle2First.next_global_cycle_count, 1);
+  assert.equal(cycle2First.global_cycle_reset, false);
+  assert.equal(cycle2First.tier, "standard_5_to_15");
+  assert.ok(cycle2First.reward_amount_inr >= 5 && cycle2First.reward_amount_inr <= 15);
+
+  // Referral #81 (step 43 of Cycle 2) -> awards ₹20 and resets again with a new 30..45 threshold (e.g. 30)
+  const hitCycle2 = calculateStudentReferralReward({
+    globalReferralsBefore: 80,
+    globalCycleCountBefore: 42,
+    globalResetThreshold: 43,
+    studentCycleCountBefore: 4,
+    nextThresholdRoll: 0.0, // 30
+  });
+  assert.equal(hitCycle2.reward_amount_inr, 20);
+  assert.equal(hitCycle2.global_cycle_reset, true);
+  assert.equal(hitCycle2.next_global_cycle_count, 0);
+  assert.equal(hitCycle2.next_global_reset_threshold, 30);
+
+  // Same student refers MORE than 10 students (11th referral in cycle) -> ₹25 for 1 time, then restarts from 1st
+  const milestone11 = calculateStudentReferralReward({
+    globalReferralsBefore: 10,
+    globalCycleCountBefore: 10,
+    globalResetThreshold: 35,
+    studentCycleCountBefore: 10,
+    randomRoll: 0.2,
+  });
+  assert.equal(milestone11.tier, "milestone_25_over_10");
+  assert.equal(milestone11.reward_amount_inr, 25);
+  assert.equal(milestone11.student_cycle_step_completed, 11);
+  assert.equal(milestone11.next_student_cycle_count, 0);
+  assert.equal(milestone11.restarted_cycle, true);
+  assert.equal(milestone11.global_cycle_reset, false);
+  assert.equal(milestone11.next_global_cycle_count, 11);
+
+  // Next referral (12th overall) restarts student's personal counter from 1st in the new cycle
+  const restartFirst = calculateStudentReferralReward({
+    globalReferralsBefore: 11,
+    globalCycleCountBefore: milestone11.next_global_cycle_count,
+    globalResetThreshold: milestone11.next_global_reset_threshold,
+    studentCycleCountBefore: milestone11.next_student_cycle_count,
+    randomRoll: 0.5,
+  });
+  assert.equal(restartFirst.student_cycle_step_completed, 1);
+  assert.equal(restartFirst.next_student_cycle_count, 1);
+  assert.equal(restartFirst.restarted_cycle, false);
+  assert.ok(restartFirst.reward_amount_inr >= 5 && restartFirst.reward_amount_inr <= 15);
+});
+
+test("calculateCreditSubscriptionRedemption & computeMonthlyExpiryIso apply credits strictly toward ₹100/month plan", () => {
+  const partial = calculateCreditSubscriptionRedemption(65, 100);
+  assert.equal(partial.credits_applied, 65);
+  assert.equal(partial.remaining_upi_payable, 35);
+  assert.equal(partial.remaining_credits_after, 0);
+  assert.equal(partial.fully_covered_by_credits, false);
+
+  const full = calculateCreditSubscriptionRedemption(125, 100);
+  assert.equal(full.credits_applied, 100);
+  assert.equal(full.remaining_upi_payable, 0);
+  assert.equal(full.remaining_credits_after, 25);
+  assert.equal(full.fully_covered_by_credits, true);
+
+  const now = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const monthCycle = computeMonthlyExpiryIso(null, now);
+  assert.equal(
+    Math.round((Date.parse(monthCycle.expiresAt) - now) / (24 * 3600 * 1000)),
+    30
+  );
+});
+
+test("calculateStudentReferralWalletBreakdown locks first ₹100 for next renewal and makes anything above ₹100 withdrawable for any purpose", () => {
+  const zero = calculateStudentReferralWalletBreakdown(0);
+  assert.equal(zero.reserved_for_renewal_inr, 0);
+  assert.equal(zero.withdrawable_available_inr, 0);
+  assert.equal(zero.shortfall_for_next_renewal_inr, 100);
+
+  // Under ₹100: cannot withdraw anything (locked for next month renewal)
+  const under100 = calculateStudentReferralWalletBreakdown(85);
+  assert.equal(under100.reserved_for_renewal_inr, 85);
+  assert.equal(under100.withdrawable_available_inr, 0);
+  assert.equal(under100.shortfall_for_next_renewal_inr, 15);
+
+  // Exactly ₹100: first ₹100 locked for renewal, ₹0 withdrawable
+  const exact100 = calculateStudentReferralWalletBreakdown(100);
+  assert.equal(exact100.reserved_for_renewal_inr, 100);
+  assert.equal(exact100.withdrawable_available_inr, 0);
+  assert.equal(exact100.shortfall_for_next_renewal_inr, 0);
+
+  // Above ₹100 (e.g. ₹145): first ₹100 locked, ₹45 withdrawable or usable for any purpose
+  const over100 = calculateStudentReferralWalletBreakdown(145);
+  assert.equal(over100.reserved_for_renewal_inr, 100);
+  assert.equal(over100.withdrawable_available_inr, 45);
+  assert.equal(over100.shortfall_for_next_renewal_inr, 0);
+});
+
+test("calculateAutoRenewalSplit deducts ₹100 from wallet first, splits ₹10/₹20 wallet + Auto-Pay balance, or full ₹100 via Auto-Pay", () => {
+  // 1. Wallet already has >= ₹100 -> deduct ₹100 from wallet even if Auto-Pay is off
+  const fullWallet = calculateAutoRenewalSplit({
+    walletBalanceInr: 135,
+    autopayEnabled: false,
+    autopayUpiId: null,
+  });
+  assert.equal(fullWallet.can_auto_renew, true);
+  assert.equal(fullWallet.mode, "wallet_full_100");
+  assert.equal(fullWallet.wallet_deducted_inr, 100);
+  assert.equal(fullWallet.autopay_deducted_inr, 0);
+  assert.equal(fullWallet.remaining_wallet_after_inr, 35);
+
+  // 2. Wallet has ₹20 + Auto-Pay enabled -> deduct ₹20 from wallet + ₹80 balance from Auto-Pay UPI
+  const partial20 = calculateAutoRenewalSplit({
+    walletBalanceInr: 20,
+    autopayEnabled: true,
+    autopayUpiId: "diya@okaxis",
+  });
+  assert.equal(partial20.can_auto_renew, true);
+  assert.equal(partial20.mode, "wallet_plus_autopay_split");
+  assert.equal(partial20.wallet_deducted_inr, 20);
+  assert.equal(partial20.autopay_deducted_inr, 80);
+  assert.equal(partial20.remaining_wallet_after_inr, 0);
+
+  // 3. Wallet has ₹10 + Auto-Pay enabled -> deduct ₹10 from wallet + ₹90 balance from Auto-Pay UPI
+  const partial10 = calculateAutoRenewalSplit({
+    walletBalanceInr: 10,
+    autopayEnabled: true,
+    autopayUpiId: "diya@okaxis",
+  });
+  assert.equal(partial10.can_auto_renew, true);
+  assert.equal(partial10.mode, "wallet_plus_autopay_split");
+  assert.equal(partial10.wallet_deducted_inr, 10);
+  assert.equal(partial10.autopay_deducted_inr, 90);
+  assert.equal(partial10.remaining_wallet_after_inr, 0);
+
+  // 4. Wallet has ₹0 + Auto-Pay enabled -> deduct full ₹100 from Auto-Pay UPI
+  const emptyWallet = calculateAutoRenewalSplit({
+    walletBalanceInr: 0,
+    autopayEnabled: true,
+    autopayUpiId: "diya@okaxis",
+  });
+  assert.equal(emptyWallet.can_auto_renew, true);
+  assert.equal(emptyWallet.mode, "autopay_full_100");
+  assert.equal(emptyWallet.wallet_deducted_inr, 0);
+  assert.equal(emptyWallet.autopay_deducted_inr, 100);
+  assert.equal(emptyWallet.remaining_wallet_after_inr, 0);
+
+  // 5. Wallet < ₹100 and Auto-Pay not configured -> flags balance needed via Auto-Pay
+  const needsAutopay = calculateAutoRenewalSplit({
+    walletBalanceInr: 20,
+    autopayEnabled: false,
+    autopayUpiId: null,
+  });
+  assert.equal(needsAutopay.can_auto_renew, false);
+  assert.equal(needsAutopay.mode, "needs_autopay_for_balance");
+  assert.equal(needsAutopay.wallet_deducted_inr, 20);
+  assert.equal(needsAutopay.autopay_deducted_inr, 80);
+});
+
 
 
 

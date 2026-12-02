@@ -950,6 +950,12 @@ textarea {
   gap: 16px;
 }
 
+.grid-2 > *,
+.grid-3 > *,
+.grid-4 > * {
+  min-width: 0;
+}
+
 .kpi-card {
   background: var(--bg-canvas-alt);
   border: 1px solid var(--border-subtle);
@@ -2397,7 +2403,9 @@ body.landing-royal .eyebrow-amber {
     gap: 8px;
   }
   .site-header .status-label,
-  .site-header #headerVerifiedBadge {
+  .site-header #headerVerifiedBadge,
+  body.portal-bright .site-header [data-pwa-install-btn],
+  body.portal-bright .site-header a[href="/chat/"] {
     display: none !important;
   }
   .brand-link {
@@ -2411,9 +2419,10 @@ body.landing-royal .eyebrow-amber {
   }
   .header-actions {
     gap: 6px;
+    min-width: 0;
   }
   .lang-select {
-    max-width: 108px;
+    max-width: 92px;
     padding: 6px 8px;
     font-size: 0.78rem;
   }

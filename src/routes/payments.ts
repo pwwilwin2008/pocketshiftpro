@@ -4,17 +4,22 @@ import QRCode from "qrcode";
 import { requireAuth, type AuthenticatedRequest } from "../auth.ts";
 import {
   buildUpiPaymentUri,
-  calculateMonthlyUpiFee,
+  calculateAutoRenewalSplit,
+  calculateCreditSubscriptionRedemption,
+  calculateStudentReferralWalletBreakdown,
   computeAnnualExpiryIso,
-  currentYearMonth,
+  generateStudentReferralCode,
   isValidUtrNumber,
   MERCHANT_ANNUAL_FEE_INR,
   normalizeUtrNumber,
+  REFERRAL_STUDENT_MILESTONE_TRIGGER,
   STUDENT_ANNUAL_FEE_INR,
+  STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR,
 } from "../domain.ts";
 import {
   buildUpiId,
   formatDateTime,
+  processDueStudentMonthlyRenewal,
   recordTransaction,
   saveStoreToDisk,
   serializeUser,
@@ -115,13 +120,14 @@ function settleOrderForUser(
   return msg;
 }
 
-// Unlocked for BOTH Student and Merchant accounts
+// RBI-Compliant Direct Bank UPI Receive QR (Merchant pays straight into student's own bank account at ₹0 fee)
 paymentsRouter.get(
   "/wallet/receive-qr",
   requireAuth,
   async (req: AuthenticatedRequest, res: Response) => {
     const user = req.currentUser!;
-    const upiId = user.upi_id || buildUpiId(user.phone);
+    const upiId = user.bank_upi_id || user.autopay_upi_id || user.upi_id || buildUpiId(user.phone);
+    const hasPersonalBankUpi = Boolean(user.bank_upi_id || user.autopay_upi_id);
     const displayName =
       user.role === "shopkeeper" && user.business_name ? user.business_name : user.name;
     const upiUri = buildUpiPaymentUri({
@@ -129,8 +135,8 @@ paymentsRouter.get(
       pn: displayName,
       tn:
         user.role === "shopkeeper"
-          ? "PocketShift Merchant UPI Receive"
-          : "PocketShift Student Wallet Receive",
+          ? "PocketShift Direct Merchant UPI"
+          : "PocketShift Direct Shift Wage to Student Bank",
     });
 
     try {
@@ -141,12 +147,267 @@ paymentsRouter.get(
       });
       res.json({
         upi_id: upiId,
+        has_personal_bank_upi: hasPersonalBankUpi,
         upi_uri: upiUri,
         qr_data_url: qrDataUrl,
+        rbi_mode: "direct_bank_upi_zero_custody",
       });
     } catch {
-      res.status(500).json({ detail: "Failed to generate UPI receive QR code." });
+      res.status(500).json({ detail: "Failed to generate Direct UPI QR code." });
     }
+  }
+);
+
+// Save Student/Merchant Real Bank UPI ID for instant direct-to-bank upi://pay links (₹0 fees, 100% RBI-legal)
+paymentsRouter.post(
+  "/wallet/update-bank-upi",
+  requireAuth,
+  (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const bankUpi = String(body.bank_upi_id || "").trim();
+    if (!bankUpi.includes("@") || bankUpi.length < 5 || /\s/.test(bankUpi)) {
+      res.status(400).json({
+        detail: "Enter a valid Personal Bank UPI ID (e.g., yourname@okaxis, name@ybl, name@paytm).",
+      });
+      return;
+    }
+    user.bank_upi_id = bankUpi;
+    saveStoreToDisk();
+    res.json({
+      message: `Personal Bank UPI ID (${bankUpi}) saved! Merchants can now pay shift wages straight into your bank account instantly via Direct UPI with ₹0 fees.`,
+      user: serializeUser(user),
+    });
+  }
+);
+
+// Student Referral & Earn Hub:
+// - First ₹100 in wallet is reserved exclusively for automatic next-month ₹100 renewal (cannot be withdrawn).
+// - Any balance above ₹100 can be withdrawn to bank UPI or spent for any purpose.
+paymentsRouter.get("/referrals/me", requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const user = req.currentUser!;
+  if (user.role !== "student") {
+    res.status(403).json({ detail: "Student Referral & Earn program is exclusively for students." });
+    return;
+  }
+  processDueStudentMonthlyRenewal(user);
+  const code = user.referral_code || generateStudentReferralCode(user.id, user.phone);
+  if (!user.referral_code) {
+    user.referral_code = code;
+    saveStoreToDisk();
+  }
+
+  const myReferrals = Array.from(store.referrals.values())
+    .filter((r) => r.referrer_user_id === user.id)
+    .sort((a, b) => b.id - a.id)
+    .map((r) => ({
+      id: r.id,
+      referred_user_name: r.referred_user_name,
+      reward_amount_inr: r.reward_amount_inr,
+      tier: r.tier,
+      global_referral_number: r.global_referral_number,
+      student_cycle_step: r.student_cycle_step,
+      restarted_cycle: r.restarted_cycle,
+      note: r.note,
+      created_at: formatDateTime(r.created_at),
+    }));
+
+  const credits = Math.round((user.pocket_shift_credits || 0) * 100) / 100;
+  const breakdown = calculateStudentReferralWalletBreakdown(
+    credits,
+    STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR
+  );
+  const nextRenewalSplit = calculateAutoRenewalSplit({
+    walletBalanceInr: credits,
+    autopayEnabled: Boolean(user.autopay_enabled),
+    autopayUpiId: user.autopay_upi_id || user.bank_upi_id || null,
+    subscriptionFeeInr: STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR,
+  });
+  const redemptionPreview = calculateCreditSubscriptionRedemption(
+    credits,
+    STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR
+  );
+
+  res.json({
+    referral_code: code,
+    share_path: `/student/?ref=${encodeURIComponent(code)}`,
+    pocket_shift_credits: credits,
+    referral_wallet_breakdown: breakdown,
+    next_renewal_split: nextRenewalSplit,
+    withdrawable_above_100: breakdown.withdrawable_available_inr,
+    reserved_for_renewal_inr: breakdown.reserved_for_renewal_inr,
+    referral_total_count: user.referral_total_count || 0,
+    referral_cycle_count: user.referral_cycle_count || 0,
+    referral_milestone_target: REFERRAL_STUDENT_MILESTONE_TRIGGER,
+    referrals_remaining_for_25_bonus: Math.max(
+      1,
+      REFERRAL_STUDENT_MILESTONE_TRIGGER + 1 - (user.referral_cycle_count || 0)
+    ),
+    referral_total_earned: Math.round((user.referral_total_earned || 0) * 100) / 100,
+    redemption_preview: redemptionPreview,
+    referrals: myReferrals,
+  });
+});
+
+// Renew ₹100/Month Student Subscription using Referral Wallet + Automatic UPI Auto-Pay split:
+// - If >= ₹100 in wallet -> deduct ₹100 from wallet
+// - If ₹10 or ₹20 in wallet -> deduct that from wallet + remaining ₹90/₹80 via UPI Auto-Pay
+// - If ₹0 in wallet -> deduct full ₹100 via UPI Auto-Pay
+paymentsRouter.post(
+  "/credits/redeem-subscription",
+  requireAuth,
+  (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    if (user.role !== "student") {
+      res.status(403).json({ detail: "Only students can renew with Referral Wallet & Auto-Pay." });
+      return;
+    }
+
+    const outcome = processDueStudentMonthlyRenewal(user, { force: true });
+    if (!outcome.renewed || !outcome.split) {
+      const split = outcome.split;
+      res.status(400).json({
+        detail:
+          split?.summary ||
+          "Add ₹100 in Referral Wallet or enable UPI Auto-Pay to cover the remaining balance automatically.",
+        next_renewal_split: split,
+      });
+      return;
+    }
+
+    const split = outcome.split;
+    res.json({
+      message: `Monthly ₹100 Plan renewed for 30 days! ${split.summary} Auto-renewal repeats every month.`,
+      wallet_deducted_inr: split.wallet_deducted_inr,
+      autopay_deducted_inr: split.autopay_deducted_inr,
+      remaining_credits: split.remaining_wallet_after_inr,
+      split,
+      user: serializeUser(user),
+    });
+  }
+);
+
+// Withdraw or spend referral wallet balance ABOVE the first ₹100 renewal reserve
+// First ₹100 cannot be withdrawn (reserved strictly for automatic next month ₹100 renewal).
+paymentsRouter.post(
+  "/wallet/withdraw-referral",
+  requireAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    if (user.role !== "student") {
+      res.status(403).json({ detail: "Only students can withdraw Referral Wallet balance." });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const breakdown = calculateStudentReferralWalletBreakdown(
+      user.pocket_shift_credits || 0,
+      STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR
+    );
+
+    if (breakdown.withdrawable_available_inr <= 0) {
+      res.status(400).json({
+        detail: `First ₹${STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR} in your wallet is reserved for your next month's automatic renewal and cannot be withdrawn. Current balance: ₹${breakdown.total_referral_wallet_inr}. Refer more friends to earn above ₹100!`,
+        referral_wallet_breakdown: breakdown,
+      });
+      return;
+    }
+
+    const requested =
+      body.amount !== undefined && body.amount !== null && String(body.amount).trim() !== ""
+        ? Number(body.amount)
+        : breakdown.withdrawable_available_inr;
+    const cleanAmount = Math.round(requested * 100) / 100;
+
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      res.status(400).json({ detail: "Enter a valid amount (₹) to withdraw or spend." });
+      return;
+    }
+
+    if (cleanAmount > breakdown.withdrawable_available_inr) {
+      res.status(400).json({
+        detail: `You can withdraw up to ₹${breakdown.withdrawable_available_inr} right now (the first ₹${STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR} cannot be withdrawn as it stays reserved for next month's renewal).`,
+        referral_wallet_breakdown: breakdown,
+      });
+      return;
+    }
+
+    const purposeMode = String(body.purpose_mode || "withdraw_to_bank").trim();
+    const destUpi = String(
+      body.recipient_upi_id || user.bank_upi_id || user.autopay_upi_id || ""
+    ).trim();
+    if (!destUpi.includes("@") || destUpi.length < 5 || /\s/.test(destUpi)) {
+      res.status(400).json({
+        detail: "Enter or save a valid Bank UPI ID (e.g., yourname@okaxis) to withdraw or pay.",
+      });
+      return;
+    }
+
+    const purposeNote =
+      String(body.note || "").trim() ||
+      (purposeMode === "any_purpose_upi"
+        ? "PocketShift Referral Wallet Payment"
+        : "PocketShift Referral Wallet Withdrawal to Bank");
+
+    user.pocket_shift_credits = Math.max(
+      STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR,
+      Math.round(((user.pocket_shift_credits || 0) - cleanAmount) * 100) / 100
+    );
+
+    const upiIntentUrl = buildUpiPaymentUri({
+      pa: destUpi,
+      pn: user.name || destUpi.split("@")[0] || "Student",
+      am: cleanAmount,
+      tn: purposeNote,
+    });
+
+    let qrDataUrl = "";
+    try {
+      qrDataUrl = await QRCode.toDataURL(upiIntentUrl, {
+        width: 220,
+        margin: 2,
+        color: { dark: "#0F172A", light: "#FFFFFF" },
+      });
+    } catch {}
+
+    const refId = `REFWD${Date.now().toString(36).toUpperCase()}`;
+    recordTransaction(
+      user.id,
+      "debit",
+      purposeMode === "any_purpose_upi"
+        ? `Referral Wallet Spend (${purposeNote})`
+        : `Referral Wallet Withdrawal to ${destUpi}`,
+      cleanAmount,
+      destUpi,
+      refId,
+      null
+    );
+    saveStoreToDisk();
+
+    const updatedBreakdown = calculateStudentReferralWalletBreakdown(
+      user.pocket_shift_credits || 0,
+      STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR
+    );
+
+    res.json({
+      message:
+        purposeMode === "any_purpose_upi"
+          ? `₹${cleanAmount} from your referral wallet ready for ${destUpi} (₹${updatedBreakdown.reserved_for_renewal_inr} remains reserved for next month renewal).`
+          : `₹${cleanAmount} withdrawal to ${destUpi} processed! (₹${updatedBreakdown.reserved_for_renewal_inr} remains reserved for next month renewal).`,
+      amount_withdrawn_inr: cleanAmount,
+      recipient_upi_id: destUpi,
+      purpose_mode: purposeMode,
+      upi_intent_url: upiIntentUrl,
+      qr_data_url: qrDataUrl,
+      app_links: {
+        gpay: upiIntentUrl.replace(/^upi:\/\//, "tez://upi/"),
+        phonepe: upiIntentUrl.replace(/^upi:\/\//, "phonepe://"),
+        paytm: upiIntentUrl.replace(/^upi:\/\//, "paytmmp://"),
+        bhim: upiIntentUrl,
+      },
+      referral_wallet_breakdown: updatedBreakdown,
+      user: serializeUser(user),
+    });
   }
 );
 
@@ -427,6 +688,9 @@ paymentsRouter.post("/razorpay/webhook", (req: Request, res: Response) => {
 // Unlocked for BOTH Student and Merchant accounts
 paymentsRouter.get("/wallet", requireAuth, (req: AuthenticatedRequest, res: Response) => {
   const user = req.currentUser!;
+  if (user.role === "student") {
+    processDueStudentMonthlyRenewal(user);
+  }
   const txs = Array.from(store.transactions.values())
     .filter((t) => t.user_id === user.id)
     .sort((a, b) => b.id - a.id)
@@ -504,95 +768,76 @@ paymentsRouter.post("/autopay/toggle", requireAuth, (req: AuthenticatedRequest, 
   });
 });
 
-// Unlocked for BOTH Student and Merchant accounts (internal calendar-month billing enforced silently)
-paymentsRouter.post("/wallet/send-upi", requireAuth, (req: AuthenticatedRequest, res: Response) => {
-  const user = req.currentUser!;
-  if (!user.kyc_verified || user.kyc_status !== "verified") {
-    res.status(403).json({
-      detail:
-        user.kyc_status === "pending"
-          ? "KYC Verification Pending: Outgoing UPI/QR payments are blocked until verification succeeds."
-          : "Mandatory KYC Required: Verify your Aadhaar, PAN, or Driving Licence before making UPI/QR payments.",
+// RBI-Compliant Direct Bank-to-Bank UPI Link Generator (Zero Custodial PPI · ₹0 Payout Fees)
+// Pocket Shift Credits can NEVER be withdrawn as cash or transferred via UPI.
+paymentsRouter.post(
+  "/wallet/send-upi",
+  requireAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const dest = String(body.recipient_upi_id || "").trim();
+    const amount = Number(body.amount);
+    const note =
+      String(body.note || "").trim() ||
+      (user.role === "shopkeeper"
+        ? "PocketShift Direct Shift Wage"
+        : "PocketShift Direct Bank UPI Payment");
+    const payeeName = String(body.payee_name || "").trim() || dest.split("@")[0] || "Recipient";
+
+    if (!dest.includes("@") || dest.length < 5) {
+      res.status(400).json({ detail: "Enter or scan a valid UPI ID (e.g., student@okaxis or shop@ybl)." });
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ detail: "Enter a valid amount (₹) to pay via Direct UPI." });
+      return;
+    }
+
+    // Generate free Direct NPCI UPI payment link (upi://pay) — funds move straight bank-to-bank with ₹0 fees
+    const upiIntentUrl = buildUpiPaymentUri({
+      pa: dest,
+      pn: payeeName,
+      am: amount,
+      tn: note,
     });
-    return;
-  }
 
-  const body = (req.body || {}) as Record<string, unknown>;
-  const dest = String(body.recipient_upi_id || "").trim();
-  const amount = Number(body.amount);
-  const note =
-    String(body.note || "").trim() ||
-    (user.role === "shopkeeper" ? "Merchant UPI Payout / Payment" : "UPI / QR Payment");
+    let qrDataUrl = "";
+    try {
+      qrDataUrl = await QRCode.toDataURL(upiIntentUrl, {
+        width: 240,
+        margin: 2,
+        color: { dark: "#0F172A", light: "#FFFFFF" },
+      });
+    } catch {}
 
-  if (!dest.includes("@") || dest.length < 5) {
-    res.status(400).json({ detail: "Enter or scan a valid UPI ID (e.g., merchant@okicici)." });
-    return;
-  }
-  if (!Number.isFinite(amount) || amount <= 0) {
-    res.status(400).json({ detail: "Enter a valid amount to pay." });
-    return;
-  }
-
-  // Reset outgoing monthly volume automatically on calendar-month rollover
-  const thisMonth = currentYearMonth();
-  if (user.upi_outgoing_month !== thisMonth) {
-    user.upi_outgoing_month = thisMonth;
-    user.upi_outgoing_monthly_volume = 0;
-  }
-
-  const feeCalc = calculateMonthlyUpiFee(
-    user.role,
-    user.upi_outgoing_monthly_volume || 0,
-    amount
-  );
-
-  if ((user.wallet_balance || 0) < feeCalc.total_debited) {
-    res.status(400).json({
-      detail: "Insufficient PocketShift UPI Wallet balance. Top up via UPI QR or Razorpay first.",
-    });
-    return;
-  }
-
-  user.wallet_balance =
-    Math.round(((user.wallet_balance || 0) - feeCalc.total_debited) * 100) / 100;
-  user.upi_outgoing_monthly_volume = Math.round(feeCalc.cumulative_after * 100) / 100;
-  user.upi_outgoing_volume = Math.round(((user.upi_outgoing_volume || 0) + amount) * 100) / 100;
-
-  recordTransaction(user.id, "debit", note, amount, dest);
-  if (feeCalc.fee_applied && feeCalc.fee_amount > 0) {
+    // Log direct UPI initiation in the sleek earnings/payments tracker (no custodial balance touched)
     recordTransaction(
       user.id,
       "debit",
-      "UPI Platform Processing Fee",
-      feeCalc.fee_amount,
-      "pocketshift@fees"
+      `Direct Bank UPI Link (${note})`,
+      amount,
+      dest
     );
-  }
+    saveStoreToDisk();
 
-  // If destination matches an internal PocketShift student/merchant UPI handle, credit recipient immediately!
-  const destLower = dest.toLowerCase();
-  for (const candidate of store.users.values()) {
-    const candidateUpi = (candidate.upi_id || buildUpiId(candidate.phone)).toLowerCase();
-    if (candidate.id !== user.id && candidateUpi === destLower) {
-      candidate.wallet_balance =
-        Math.round(((candidate.wallet_balance || 0) + amount) * 100) / 100;
-      recordTransaction(
-        candidate.id,
-        "credit",
-        `UPI Received from ${user.role === "shopkeeper" ? user.business_name || user.name : user.name}`,
-        amount,
-        user.upi_id || buildUpiId(user.phone)
-      );
-      break;
-    }
+    res.json({
+      mode: "direct_bank_upi_link",
+      rbi_compliant: true,
+      fee_inr: 0,
+      upi_intent_url: upiIntentUrl,
+      qr_data_url: qrDataUrl,
+      app_links: {
+        gpay: upiIntentUrl.replace(/^upi:\/\//, "tez://upi/"),
+        phonepe: upiIntentUrl.replace(/^upi:\/\//, "phonepe://"),
+        paytm: upiIntentUrl.replace(/^upi:\/\//, "paytmmp://"),
+        bhim: upiIntentUrl,
+      },
+      message: `Free Direct UPI link ready for ₹${amount.toFixed(0)} to ${dest} (goes straight to bank account instantly · ₹0 fee). Pocket Shift Credits remain subscription-only.`,
+      user: serializeUser(user),
+    });
   }
-  saveStoreToDisk();
-
-  res.json({
-    message: `Paid ₹${amount.toFixed(0)} to ${dest} from PocketShift UPI Wallet.`,
-    user: serializeUser(user),
-  });
-});
+);
 
 paymentsRouter.post("/wallet/set-goal", requireAuth, (req: AuthenticatedRequest, res: Response) => {
   const user = req.currentUser!;

@@ -3,9 +3,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDataDir, normalizeAdminPhone } from "./config.ts";
 import {
+  calculateAutoRenewalSplit,
+  calculateStudentReferralWalletBreakdown,
+  computeMonthlyExpiryIso,
   currentYearMonth,
   evaluateSubscription,
+  generateStudentReferralCode,
   MERCHANT_FREE_YEAR_DAYS,
+  pickNextGlobalReferralResetThreshold,
+  REFERRAL_GLOBAL_UNLOCK_20_MAX,
+  REFERRAL_GLOBAL_UNLOCK_20_MIN,
+  STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR,
+  type AutoRenewalSplitResult,
+  type ComplaintSeverity,
+  type MerchantEnforcementAction,
   type SubscriptionPlanType,
 } from "./domain.ts";
 import { ADMIN_OWNER_EMAIL, registerAdminTeamEmailsResolver } from "./security.ts";
@@ -58,11 +69,20 @@ export interface UserRecord {
   autopay_next_charge_at?: string | null;
 
   upi_id: string | null;
+  bank_upi_id?: string | null; // Personal bank UPI ID (e.g. name@okaxis) for instant Direct UPI shift wages
   wallet_balance: number;
+  total_bank_wages_earned?: number; // Tracks every rupee paid directly to student's bank via Direct upi://pay
+  pocket_shift_credits?: number; // Non-withdrawable closed-loop credits strictly for ₹100/month subscription (100% RBI-legal)
   pocket_goal: number;
   upi_outgoing_volume: number;
   upi_outgoing_month?: string;
   upi_outgoing_monthly_volume?: number;
+
+  referral_code?: string | null;
+  referred_by_user_id?: number | null;
+  referral_total_count?: number;
+  referral_cycle_count?: number; // 0..10; resets to 0 right after 11th referral awards ₹25
+  referral_total_earned?: number;
 
   business_name: string | null;
 
@@ -87,6 +107,45 @@ export interface UserRecord {
   kyc_documents: KycDocumentsBundle;
 
   account_suspended?: boolean;
+  permanently_banned?: boolean;
+  violation_strike_count?: number;
+  vacancy_suspended_until?: string | null;
+  suspension_public_notice?: string | null;
+  rating_average?: number;
+  rating_count?: number;
+  created_at: Date;
+}
+
+export interface ShopReviewRecord {
+  id: number;
+  shift_id: number | null;
+  shopkeeper_id: number;
+  student_id: number;
+  stars: number; // 0 to 5
+  problem_from_merchant_side: boolean;
+  is_big_problem: boolean;
+  private_reason_enc: string | null; // Strictly encrypted at rest — never exposed to merchant or public
+  ai_credible: boolean;
+  ai_credibility_score: number;
+  ai_severity: ComplaintSeverity;
+  ai_detected_categories: string[];
+  ai_action_taken: MerchantEnforcementAction;
+  ai_public_verdict: string;
+  created_at: Date;
+}
+
+export interface ReferralRecord {
+  id: number;
+  referrer_user_id: number;
+  referred_user_id: number;
+  referred_user_name: string;
+  referral_code_used: string;
+  reward_amount_inr: number;
+  tier: "standard_5_to_15" | "unlocked_20_after_30_global" | "milestone_25_over_10";
+  global_referral_number: number;
+  student_cycle_step: number;
+  restarted_cycle: boolean;
+  note: string;
   created_at: Date;
 }
 
@@ -252,6 +311,13 @@ export const store = {
   maskedCalls: new Map<number, MaskedCallLogRecord>(),
   workReports: new Map<number, WorkProgressReportRecord>(),
   freePasses: new Map<number, FreeRegistrationPassRecord>(),
+  shopReviews: new Map<number, ShopReviewRecord>(),
+  referrals: new Map<number, ReferralRecord>(),
+  referralStats: {
+    total_platform_referrals: 0,
+    global_cycle_count: 0,
+    global_reset_threshold: pickNextGlobalReferralResetThreshold(),
+  },
   adminConfig: {
     owner_email: ADMIN_OWNER_EMAIL,
     owner_phone: normalizeAdminPhone(process.env.ADMIN_OWNER_PHONE || "") || (null as string | null),
@@ -270,6 +336,8 @@ export const store = {
     maskedCall: 1,
     workReport: 1,
     freePass: 1,
+    shopReview: 1,
+    referral: 1,
   },
 };
 
@@ -299,6 +367,9 @@ export function saveStoreToDisk(): void {
       maskedCalls: Array.from(store.maskedCalls.values()),
       workReports: Array.from(store.workReports.values()),
       freePasses: Array.from(store.freePasses.values()),
+      shopReviews: Array.from(store.shopReviews.values()),
+      referrals: Array.from(store.referrals.values()),
+      referralStats: store.referralStats,
     };
     const tmpFile = `${DB_FILE}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
@@ -336,6 +407,13 @@ export function loadStoreFromDisk(): void {
       maskedCalls?: Array<MaskedCallLogRecord & { created_at: string }>;
       workReports?: Array<WorkProgressReportRecord & { created_at: string; updated_at: string }>;
       freePasses?: Array<FreeRegistrationPassRecord & { created_at: string }>;
+      shopReviews?: Array<ShopReviewRecord & { created_at: string }>;
+      referrals?: Array<ReferralRecord & { created_at: string }>;
+      referralStats?: {
+        total_platform_referrals?: number;
+        global_cycle_count?: number;
+        global_reset_threshold?: number;
+      };
     };
 
     store.users.clear();
@@ -347,6 +425,26 @@ export function loadStoreFromDisk(): void {
     store.maskedCalls.clear();
     store.workReports.clear();
     store.freePasses.clear();
+    store.shopReviews.clear();
+    store.referrals.clear();
+    store.referralStats.total_platform_referrals = Math.max(
+      0,
+      Number(parsed.referralStats?.total_platform_referrals) || 0
+    );
+    const savedThreshold = Number(parsed.referralStats?.global_reset_threshold);
+    store.referralStats.global_reset_threshold =
+      Number.isFinite(savedThreshold) &&
+      savedThreshold >= REFERRAL_GLOBAL_UNLOCK_20_MIN &&
+      savedThreshold <= REFERRAL_GLOBAL_UNLOCK_20_MAX
+        ? Math.floor(savedThreshold)
+        : pickNextGlobalReferralResetThreshold();
+    store.referralStats.global_cycle_count = Math.max(
+      0,
+      Math.min(
+        store.referralStats.global_reset_threshold - 1,
+        Math.floor(Number(parsed.referralStats?.global_cycle_count) || 0)
+      )
+    );
 
     if (parsed.adminConfig) {
       const envPhone = normalizeAdminPhone(process.env.ADMIN_OWNER_PHONE || "");
@@ -388,6 +486,8 @@ export function loadStoreFromDisk(): void {
         maskedCall: parsed.nextIds.maskedCall || 1,
         workReport: parsed.nextIds.workReport || 1,
         freePass: parsed.nextIds.freePass || 1,
+        shopReview: parsed.nextIds.shopReview || 1,
+        referral: parsed.nextIds.referral || 1,
       };
     }
 
@@ -441,6 +541,16 @@ export function loadStoreFromDisk(): void {
         upi_outgoing_volume: Number(u.upi_outgoing_volume) || 0,
         upi_outgoing_month: activeMonth,
         upi_outgoing_monthly_volume: monthlyVol,
+        bank_upi_id: u.bank_upi_id ?? u.autopay_upi_id ?? null,
+        total_bank_wages_earned: Math.max(0, Number(u.total_bank_wages_earned ?? u.wallet_balance ?? 0) || 0),
+        pocket_shift_credits: Math.max(0, Number(u.pocket_shift_credits) || 0),
+        referral_code:
+          u.referral_code ||
+          (u.role === "student" ? generateStudentReferralCode(u.id, u.phone) : null),
+        referred_by_user_id: u.referred_by_user_id ?? null,
+        referral_total_count: Math.max(0, Number(u.referral_total_count) || 0),
+        referral_cycle_count: Math.max(0, Number(u.referral_cycle_count) || 0),
+        referral_total_earned: Math.max(0, Number(u.referral_total_earned) || 0),
         kyc_selected_doc_type: u.kyc_selected_doc_type ?? null,
         kyc_original_number_enc: u.kyc_original_number_enc ?? null,
         kyc_photo_proof_file: u.kyc_photo_proof_file ?? null,
@@ -449,6 +559,12 @@ export function loadStoreFromDisk(): void {
         kyc_reviewed_by: u.kyc_reviewed_by ?? null,
         kyc_review_note: u.kyc_review_note ?? null,
         account_suspended: Boolean(u.account_suspended),
+        permanently_banned: Boolean(u.permanently_banned),
+        violation_strike_count: Math.max(0, Number(u.violation_strike_count) || 0),
+        vacancy_suspended_until: u.vacancy_suspended_until ?? null,
+        suspension_public_notice: u.suspension_public_notice ?? null,
+        rating_average: typeof u.rating_average === "number" ? u.rating_average : 5.0,
+        rating_count: Math.max(0, Number(u.rating_count) || 0),
         kyc_documents: u.kyc_documents || createEmptyKycDocuments(),
         created_at: createdAtDate,
       });
@@ -525,6 +641,35 @@ export function loadStoreFromDisk(): void {
         created_at: new Date(fp.created_at || Date.now()),
       });
     }
+    for (const sr of parsed.shopReviews || []) {
+      store.shopReviews.set(sr.id, {
+        ...sr,
+        shift_id: sr.shift_id ?? null,
+        stars: Math.max(0, Math.min(5, Number(sr.stars) || 0)),
+        problem_from_merchant_side: Boolean(sr.problem_from_merchant_side),
+        is_big_problem: Boolean(sr.is_big_problem),
+        private_reason_enc: sr.private_reason_enc ?? null,
+        ai_credible: Boolean(sr.ai_credible),
+        ai_credibility_score: Number(sr.ai_credibility_score) || 0,
+        ai_severity: sr.ai_severity || "none",
+        ai_detected_categories: Array.isArray(sr.ai_detected_categories)
+          ? sr.ai_detected_categories
+          : [],
+        ai_action_taken: sr.ai_action_taken || "none",
+        ai_public_verdict: String(sr.ai_public_verdict || ""),
+        created_at: new Date(sr.created_at || Date.now()),
+      });
+    }
+    for (const ref of parsed.referrals || []) {
+      store.referrals.set(ref.id, {
+        ...ref,
+        reward_amount_inr: Math.max(0, Number(ref.reward_amount_inr) || 0),
+        created_at: new Date(ref.created_at || Date.now()),
+      });
+    }
+    if (store.referrals.size > store.referralStats.total_platform_referrals) {
+      store.referralStats.total_platform_referrals = store.referrals.size;
+    }
   } catch (err) {
     console.warn("PocketShift load warning:", err instanceof Error ? err.message : err);
   }
@@ -584,6 +729,13 @@ export function isStudentSubscriptionActive(user: UserRecord): boolean {
   return isAccountSubscriptionActive(user);
 }
 
+export function isMerchantVacancySuspended(user: UserRecord, nowMs: number = Date.now()): boolean {
+  if (user.permanently_banned || user.account_suspended) return true;
+  if (!user.vacancy_suspended_until) return false;
+  const untilMs = Date.parse(user.vacancy_suspended_until);
+  return !Number.isNaN(untilMs) && untilMs > nowMs;
+}
+
 export function serializeUser(user: UserRecord) {
   const sub = evaluateSubscription(
     user.role,
@@ -594,6 +746,7 @@ export function serializeUser(user: UserRecord) {
   );
   const kycVerified = user.kyc_status === "verified" && user.kyc_verified;
   const outgoingVol = Math.round((user.upi_outgoing_volume || 0) * 100) / 100;
+  const vacancySuspended = isMerchantVacancySuspended(user);
 
   return {
     id: user.id,
@@ -622,7 +775,30 @@ export function serializeUser(user: UserRecord) {
     autopay_upi_app: user.autopay_upi_app || null,
     autopay_next_charge_at: user.autopay_next_charge_at || null,
     upi_id: user.upi_id || buildUpiId(user.phone),
+    bank_upi_id: user.bank_upi_id || user.autopay_upi_id || null,
     wallet_balance: Math.round((user.wallet_balance || 0) * 100) / 100,
+    total_bank_wages_earned:
+      Math.round((user.total_bank_wages_earned ?? user.wallet_balance ?? 0) * 100) / 100,
+    pocket_shift_credits: Math.round((user.pocket_shift_credits || 0) * 100) / 100,
+    referral_wallet_breakdown:
+      user.role === "student"
+        ? calculateStudentReferralWalletBreakdown(user.pocket_shift_credits || 0)
+        : null,
+    next_renewal_split:
+      user.role === "student"
+        ? calculateAutoRenewalSplit({
+            walletBalanceInr: user.pocket_shift_credits || 0,
+            autopayEnabled: Boolean(user.autopay_enabled),
+            autopayUpiId: user.autopay_upi_id || user.bank_upi_id || null,
+          })
+        : null,
+    referral_code:
+      user.referral_code ||
+      (user.role === "student" ? generateStudentReferralCode(user.id, user.phone) : null),
+    referred_by_user_id: user.referred_by_user_id ?? null,
+    referral_total_count: Math.max(0, Number(user.referral_total_count) || 0),
+    referral_cycle_count: Math.max(0, Number(user.referral_cycle_count) || 0),
+    referral_total_earned: Math.round((user.referral_total_earned || 0) * 100) / 100,
     pocket_goal: Math.round((user.pocket_goal || 3000) * 100) / 100,
     upi_outgoing_volume: outgoingVol,
     business_name: user.business_name,
@@ -642,6 +818,13 @@ export function serializeUser(user: UserRecord) {
     kyc_review_note: user.kyc_review_note || null,
     kyc_documents: user.kyc_documents,
     account_suspended: Boolean(user.account_suspended),
+    permanently_banned: Boolean(user.permanently_banned),
+    violation_strike_count: Math.max(0, Number(user.violation_strike_count) || 0),
+    vacancy_suspended_until: user.vacancy_suspended_until || null,
+    is_vacancy_suspended: vacancySuspended,
+    suspension_public_notice: user.suspension_public_notice || null,
+    rating_average: typeof user.rating_average === "number" ? Math.round(user.rating_average * 10) / 10 : 5.0,
+    rating_count: Math.max(0, Number(user.rating_count) || 0),
   };
 }
 
@@ -685,4 +868,111 @@ export function findUserByEmail(email: string): UserRecord | undefined {
     if (user.email === email) return user;
   }
   return undefined;
+}
+
+export function findUserByReferralCode(code: string): UserRecord | undefined {
+  const clean = String(code || "").trim().toUpperCase();
+  if (!clean) return undefined;
+  for (const user of store.users.values()) {
+    if (user.role !== "student") continue;
+    const userCode = (
+      user.referral_code || generateStudentReferralCode(user.id, user.phone)
+    ).toUpperCase();
+    if (userCode === clean) return user;
+  }
+  return undefined;
+}
+
+export interface StudentAutoRenewalOutcome {
+  renewed: boolean;
+  reason: "not_due" | "waived" | "autopay_required" | "renewed";
+  split: AutoRenewalSplitResult | null;
+}
+
+/**
+ * Automatically processes a student's ₹100/month renewal (either when due/expired or explicitly requested):
+ * - Deducts ₹100 from referral wallet if >= ₹100 is available.
+ * - If ₹10 or ₹20 (partial) is in wallet, deducts that amount from wallet + remaining balance from UPI Auto-Pay.
+ * - If ₹0 is in wallet, deducts full ₹100 via UPI Auto-Pay.
+ * - Extends subscription by 30 days and schedules the next automatic cycle (repeating every month).
+ */
+export function processDueStudentMonthlyRenewal(
+  user: UserRecord,
+  options: { force?: boolean; nowMs?: number } = {}
+): StudentAutoRenewalOutcome {
+  if (user.role !== "student") {
+    return { renewed: false, reason: "not_due", split: null };
+  }
+  if (user.subscription_waived_by_admin) {
+    return { renewed: false, reason: "waived", split: null };
+  }
+
+  const nowMs = options.nowMs ?? Date.now();
+  const expiryMs = user.subscription_expires_at ? Date.parse(user.subscription_expires_at) : NaN;
+  const isExpired = !Number.isNaN(expiryMs) && expiryMs <= nowMs;
+  if (!options.force && !isExpired) {
+    return { renewed: false, reason: "not_due", split: null };
+  }
+
+  const split = calculateAutoRenewalSplit({
+    walletBalanceInr: user.pocket_shift_credits || 0,
+    autopayEnabled: Boolean(user.autopay_enabled),
+    autopayUpiId: user.autopay_upi_id || user.bank_upi_id || null,
+    subscriptionFeeInr: STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR,
+  });
+
+  if (!split.can_auto_renew) {
+    return { renewed: false, reason: "autopay_required", split };
+  }
+
+  const cycle = computeMonthlyExpiryIso(user.subscription_expires_at, nowMs);
+  user.pocket_shift_credits = split.remaining_wallet_after_inr;
+  user.subscription_plan = "student_annual_100";
+  user.subscription_started_at = cycle.startedAt;
+  user.subscription_expires_at = cycle.expiresAt;
+  user.registration_fee_paid = true;
+  if (user.autopay_enabled) {
+    user.autopay_next_charge_at = cycle.expiresAt;
+  }
+
+  const renewalRef = `REN${Date.now().toString(36).toUpperCase()}`;
+  if (split.wallet_deducted_inr > 0) {
+    recordTransaction(
+      user.id,
+      "debit",
+      split.autopay_deducted_inr > 0
+        ? `Auto-Renewal Wallet Deduction (₹${split.wallet_deducted_inr} of ₹100 Plan)`
+        : "Auto-Renewal Wallet Deduction — ₹100/Month Plan (30 Days)",
+      split.wallet_deducted_inr,
+      "wallet@pocketshift",
+      renewalRef,
+      null
+    );
+  }
+  if (split.autopay_deducted_inr > 0) {
+    recordTransaction(
+      user.id,
+      "debit",
+      split.wallet_deducted_inr > 0
+        ? `Auto-Renewal UPI Auto-Pay Balance (${split.autopay_upi_id || "UPI"})`
+        : `Auto-Renewal UPI Auto-Pay — ₹100/Month Plan (${split.autopay_upi_id || "UPI"})`,
+      split.autopay_deducted_inr,
+      split.autopay_upi_id || user.upi_id,
+      renewalRef,
+      null
+    );
+  }
+
+  saveStoreToDisk();
+  return { renewed: true, reason: "renewed", split };
+}
+
+export function runScheduledStudentAutoRenewals(nowMs: number = Date.now()): number {
+  let count = 0;
+  for (const user of store.users.values()) {
+    if (user.role !== "student") continue;
+    const result = processDueStudentMonthlyRenewal(user, { force: false, nowMs });
+    if (result.renewed) count += 1;
+  }
+  return count;
 }

@@ -9,6 +9,7 @@
   let selectedKycDocType = "";
   let kycFlowOpen = false;
   let kycPhotoProofDataUrl = "";
+  let selectedRatingStars = 5;
 
   const KYC_DOC_META = {
     aadhaar: {
@@ -64,6 +65,7 @@
     if (viewId === "viewOnline") loadShifts("online");
     if (viewId === "viewProgress") loadStudentReports();
     if (viewId === "viewWallet") loadWallet();
+    if (viewId === "viewReferrals") loadStudentReferrals();
     if (viewId === "viewApps") loadMyApplications();
     if (viewId === "viewKyc") loadKycStatus();
   }
@@ -94,10 +96,26 @@
       currentUser.institution_type || "College Student"
     } · ${currentUser.location || ""} · Skills: ${currentUser.skills || "General"}`;
 
-    document.getElementById("kpiBalance").textContent = `₹${Number(
-      currentUser.wallet_balance || 0
-    ).toFixed(0)}`;
-    document.getElementById("kpiUpiHandle").textContent = currentUser.upi_id || "";
+    const bankWages = Number(
+      currentUser.total_bank_wages_earned ?? currentUser.wallet_balance ?? 0
+    );
+    const credits = Number(currentUser.pocket_shift_credits || 0);
+    const breakdown = currentUser.referral_wallet_breakdown || {
+      reserved_for_renewal_inr: Math.min(credits, 100),
+      withdrawable_available_inr: Math.max(0, credits - 100),
+    };
+    document.getElementById("kpiBalance").textContent = `₹${bankWages.toFixed(0)}`;
+    document.getElementById("kpiUpiHandle").textContent =
+      currentUser.bank_upi_id || currentUser.autopay_upi_id || currentUser.upi_id || "Set Bank UPI in Wallet";
+
+    const kpiCreditsEl = document.getElementById("kpiCreditsBalance");
+    if (kpiCreditsEl) kpiCreditsEl.textContent = `₹${credits.toFixed(0)}`;
+    const kpiCreditsSub = document.getElementById("kpiCreditsSub");
+    if (kpiCreditsSub) {
+      kpiCreditsSub.textContent = `₹${Number(breakdown.reserved_for_renewal_inr || 0).toFixed(0)}/₹100 lock · ₹${Number(breakdown.withdrawable_available_inr || 0).toFixed(0)} withdrawable`;
+    }
+    const sideCreditsBadge = document.getElementById("badgeReferralCredits");
+    if (sideCreditsBadge) sideCreditsBadge.textContent = `₹${credits.toFixed(0)}`;
 
     const subStatusEl = document.getElementById("kpiSubStatus");
     const subSubEl = document.getElementById("kpiSubSub");
@@ -176,6 +194,7 @@
     loadShifts("online");
     loadStudentReports();
     loadWallet();
+    loadStudentReferrals();
     loadKycStatus();
   }
 
@@ -255,6 +274,13 @@
               <div style="display:flex; align-items:center; gap:8px; margin-top:4px; flex-wrap:wrap; font-size:0.84rem; color:var(--text-secondary);">
                 <span>${window.escapeHtml(s.shopkeeper_name)}</span>
                 ${merchantBadge}
+                ${
+                  Number(s.shopkeeper_rating_count || 0) > 0
+                    ? `<span class="mono" style="font-size:0.78rem; font-weight:700; color:var(--amber);">★ ${Number(
+                        s.shopkeeper_rating_average ?? 5
+                      ).toFixed(1)} (${Number(s.shopkeeper_rating_count)})</span>`
+                    : `<span class="mono" style="font-size:0.75rem; color:var(--text-muted);">★ New Shop</span>`
+                }
               </div>
             </div>
             <div style="text-align:right;">
@@ -693,8 +719,67 @@
       }
       document.getElementById("studentReceiveUpiLabel").textContent = qrData.upi_id || "";
 
+      const bankUpiIn = document.getElementById("studentBankUpiInput");
+      if (bankUpiIn) {
+        bankUpiIn.value = currentUser.bank_upi_id || currentUser.autopay_upi_id || "";
+      }
+
+      const credits = Number(currentUser.pocket_shift_credits || 0);
+      const breakdown = currentUser.referral_wallet_breakdown || {
+        reserved_for_renewal_inr: Math.min(credits, 100),
+        withdrawable_available_inr: Math.max(0, credits - 100),
+      };
+      const split = currentUser.next_renewal_split || null;
+      const creditsAmtEl = document.getElementById("walletCreditsAmount");
+      const reservedEl = document.getElementById("walletReservedAmount");
+      const withdrawableEl = document.getElementById("walletWithdrawableAmount");
+      const creditsNoteEl = document.getElementById("walletCreditsNote");
+      const splitNoteEl = document.getElementById("walletRenewalSplitNote");
+      const redeemBtn = document.getElementById("redeemCreditsSubBtn");
+      const withdrawUpiEl = document.getElementById("withdrawRefUpi");
+      const withdrawAmtEl = document.getElementById("withdrawRefAmount");
+
+      if (creditsAmtEl) creditsAmtEl.textContent = `₹${credits.toFixed(0)}`;
+      if (reservedEl) {
+        reservedEl.textContent = `₹${Number(breakdown.reserved_for_renewal_inr || 0).toFixed(0)} / ₹100`;
+      }
+      if (withdrawableEl) {
+        withdrawableEl.textContent = `₹${Number(breakdown.withdrawable_available_inr || 0).toFixed(0)}`;
+      }
+      if (withdrawUpiEl && !withdrawUpiEl.value) {
+        withdrawUpiEl.value = currentUser.bank_upi_id || currentUser.autopay_upi_id || "";
+      }
+      if (withdrawAmtEl) {
+        const maxWd = Number(breakdown.withdrawable_available_inr || 0);
+        withdrawAmtEl.max = String(maxWd);
+        withdrawAmtEl.placeholder = maxWd > 0 ? `Max ₹${maxWd.toFixed(0)}` : "Earn above ₹100";
+      }
+      if (creditsNoteEl) {
+        const wd = Number(breakdown.withdrawable_available_inr || 0);
+        creditsNoteEl.textContent =
+          wd > 0
+            ? `First ₹100 stays locked for your next ₹100/month renewal. You can withdraw or spend ₹${wd.toFixed(0)} for any purpose right now!`
+            : `First ₹100 cannot be withdrawn and auto-renews your ₹100/month plan. Earn above ₹100 to withdraw or spend for any purpose.`;
+      }
+      if (splitNoteEl && split) {
+        splitNoteEl.textContent = `Auto-Renewal Split: ${split.summary}`;
+      }
+      if (redeemBtn) {
+        const canRenew = split ? Boolean(split.can_auto_renew) : credits >= 100;
+        redeemBtn.disabled = !canRenew;
+        if (credits >= 100) {
+          redeemBtn.textContent = "Renew ₹100/Mo Plan from Wallet (₹0 UPI)";
+        } else if (canRenew && split && split.wallet_deducted_inr > 0) {
+          redeemBtn.textContent = `Renew ₹100/Mo (₹${split.wallet_deducted_inr} Wallet + ₹${split.autopay_deducted_inr} Auto-Pay)`;
+        } else if (canRenew) {
+          redeemBtn.textContent = "Renew ₹100/Mo via UPI Auto-Pay";
+        } else {
+          redeemBtn.textContent = "Link UPI Auto-Pay or Reach ₹100 Wallet";
+        }
+      }
+
       const goal = Number(currentUser.pocket_goal || 3000);
-      const bal = Number(currentUser.wallet_balance || 0);
+      const bal = Number(currentUser.total_bank_wages_earned ?? currentUser.wallet_balance ?? 0);
       const pct = Math.min(100, Math.round((bal / Math.max(1, goal)) * 100));
       document.getElementById("goalInput").value = String(goal);
       document.getElementById("goalProgressFill").style.width = `${pct}%`;
@@ -730,6 +815,141 @@
           </div>`;
         })
         .join("");
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  // --- STUDENT REFERRAL & EARN (NON-WITHDRAWABLE POCKET SHIFT CREDITS) ---
+  async function loadStudentReferrals() {
+    try {
+      const data = await apiFetch("/api/payments/referrals/me", { headers: authHeaders() });
+      const credits = Number(data.pocket_shift_credits || 0);
+      const breakdown = data.referral_wallet_breakdown || {
+        reserved_for_renewal_inr: Math.min(credits, 100),
+        withdrawable_available_inr: Math.max(0, credits - 100),
+      };
+      const split = data.next_renewal_split || null;
+      const totalCount = Number(data.referral_total_count || 0);
+      const cycleCount = Number(data.referral_cycle_count || 0);
+      const target = Number(data.referral_milestone_target || 10);
+      const totalEarned = Number(data.referral_total_earned || 0);
+
+      if (currentUser) {
+        currentUser.pocket_shift_credits = credits;
+        currentUser.referral_wallet_breakdown = breakdown;
+        currentUser.next_renewal_split = split;
+        currentUser.referral_code = data.referral_code;
+      }
+
+      const sideBadge = document.getElementById("badgeReferralCredits");
+      if (sideBadge) sideBadge.textContent = `₹${credits.toFixed(0)}`;
+      const kpiCredits = document.getElementById("kpiCreditsBalance");
+      if (kpiCredits) kpiCredits.textContent = `₹${credits.toFixed(0)}`;
+
+      const statCredits = document.getElementById("refStatCredits");
+      if (statCredits) statCredits.textContent = `₹${credits.toFixed(0)}`;
+      const statBreakdownSub = document.getElementById("refStatBreakdownSub");
+      if (statBreakdownSub) {
+        statBreakdownSub.textContent = `₹${Number(breakdown.reserved_for_renewal_inr || 0).toFixed(0)} / ₹100 locked for renewal`;
+      }
+      const statWithdrawable = document.getElementById("refStatWithdrawable");
+      if (statWithdrawable) {
+        statWithdrawable.textContent = `₹${Number(breakdown.withdrawable_available_inr || 0).toFixed(0)}`;
+      }
+      const statTotal = document.getElementById("refStatTotalCount");
+      if (statTotal) statTotal.textContent = String(totalCount);
+      const statEarned = document.getElementById("refStatTotalEarned");
+      if (statEarned) statEarned.textContent = `₹${totalEarned.toFixed(0)} total earned`;
+      const statCycle = document.getElementById("refStatCycle");
+      if (statCycle) statCycle.textContent = `${cycleCount} / ${target}`;
+
+      const codeEl = document.getElementById("myReferralCodeText");
+      if (codeEl) codeEl.textContent = data.referral_code || "PSREF";
+
+      const shareUrl = `${window.location.origin}${data.share_path || `/student/?ref=${encodeURIComponent(data.referral_code || "")}`}`;
+      const waBtn = document.getElementById("shareRefWhatsappBtn");
+      if (waBtn) {
+        const msg = `Join PocketShift for verified local student part-time shifts with instant Direct Bank UPI wages! Use my Referral Code ${data.referral_code} when registering: ${shareUrl}`;
+        waBtn.href = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+      }
+
+      const pct = Math.min(100, Math.round((cycleCount / Math.max(1, target)) * 100));
+      const pctLabel = document.getElementById("refCyclePctLabel");
+      if (pctLabel) {
+        pctLabel.textContent =
+          cycleCount >= target
+            ? `10 / 10 complete — ₹25 Direct Bonus ready!`
+            : `${cycleCount} / ${target} students referred`;
+      }
+      const pctFill = document.getElementById("refCycleProgressFill");
+      if (pctFill) pctFill.style.width = `${pct}%`;
+
+      const refRedeemBtn = document.getElementById("refRedeemSubBtn");
+      if (refRedeemBtn) {
+        const canRenew = split ? Boolean(split.can_auto_renew) : credits >= 100;
+        refRedeemBtn.disabled = !canRenew;
+        if (credits >= 100) {
+          refRedeemBtn.textContent = "Renew ₹100/Mo Plan from Wallet";
+        } else if (canRenew && split && split.wallet_deducted_inr > 0) {
+          refRedeemBtn.textContent = `Renew ₹100/Mo (₹${split.wallet_deducted_inr} Wallet + ₹${split.autopay_deducted_inr} Auto-Pay)`;
+        } else if (canRenew) {
+          refRedeemBtn.textContent = "Renew ₹100/Mo via Auto-Pay";
+        } else {
+          refRedeemBtn.textContent = `Renewal Wallet (₹${credits.toFixed(0)} / ₹100)`;
+        }
+      }
+
+      const listEl = document.getElementById("studentReferralsList");
+      if (listEl) {
+        const rows = data.referrals || [];
+        if (!rows.length) {
+          listEl.innerHTML = `<p style="color:var(--text-secondary); font-size:0.88rem;">No referrals yet. Share your Referral Code <strong class="mono">${window.escapeHtml(
+            data.referral_code || ""
+          )}</strong> with classmates to earn up to ₹20 per friend and get ₹25 directly for every 10 students you refer!</p>`;
+        } else {
+          listEl.innerHTML = rows
+            .map((r) => {
+              const tierLabel =
+                r.tier === "milestone_25_over_10"
+                  ? `<span class="status-label verified">₹25 Direct Bonus</span>`
+                  : `<span class="status-label brand">Referral Bonus</span>`;
+              return `
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px 14px; border:1px solid var(--border-subtle); border-radius:10px; flex-wrap:wrap;">
+                <div>
+                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <strong style="font-size:0.92rem;">${window.escapeHtml(r.referred_user_name)}</strong>
+                    ${tierLabel}
+                  </div>
+                  <div class="mono" style="font-size:0.75rem; color:var(--text-muted); margin-top:3px;">
+                    ${window.escapeHtml(r.created_at)}
+                  </div>
+                </div>
+                <div class="mono" style="font-weight:800; font-size:1.05rem; color:var(--brand-primary);">
+                  +₹${Number(r.reward_amount_inr).toFixed(0)} Credits
+                </div>
+              </div>`;
+            })
+            .join("");
+        }
+      }
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  async function redeemCreditsForSubscription() {
+    try {
+      const resp = await apiFetch("/api/payments/credits/redeem-subscription", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({}),
+      });
+      currentUser = resp.user;
+      renderUserChrome();
+      loadWallet();
+      loadStudentReferrals();
+      window.psToast(resp.message, "success");
     } catch (err) {
       window.psToast(err.message, "error");
     }
@@ -774,6 +994,8 @@
               ? `<button type="button" class="btn btn-outline btn-sm goto-progress-btn" data-shift-id="${s.id}">Submit Work Progress Report</button>`
               : "";
 
+          const rateShopBtn = `<button type="button" class="btn btn-indigo btn-sm rate-shop-card-btn" data-shift-id="${s.id}" data-shopkeeper-id="${s.shopkeeper_id}">★ Rate Shop (0★ / 5★)</button>`;
+
           return `
           <article class="item-card">
             <div class="item-header">
@@ -799,11 +1021,7 @@
                 : ""
             }
             ${otpSection}
-            ${
-              contactBtns || progressShortcut
-                ? `<div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">${contactBtns}${progressShortcut}</div>`
-                : ""
-            }
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">${contactBtns}${progressShortcut}${rateShopBtn}</div>
           </article>`;
         })
         .join("");
@@ -832,9 +1050,154 @@
           switchView("viewProgress");
         });
       });
+
+      el.querySelectorAll(".rate-shop-card-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          openRateShopModal(btn.dataset.shiftId || "", btn.dataset.shopkeeperId || "");
+        });
+      });
     } catch (err) {
       window.psToast(err.message, "error");
     }
+  }
+
+  // --- STUDENT SHOP RATING & CONFIDENTIAL 0-STAR AI SAFETY ENGINE ---
+  function selectRatingStars(stars) {
+    selectedRatingStars = Math.max(0, Math.min(5, Number(stars)));
+    const zeroBox = document.getElementById("zeroStarProblemBox");
+    const submitBtn = document.getElementById("submitShopRatingBtn");
+    const btn5 = document.getElementById("rateBtn5Star");
+    const btn0 = document.getElementById("rateBtn0Star");
+
+    document.querySelectorAll("[data-rate-stars]").forEach((b) => {
+      const val = Number(b.dataset.rateStars);
+      const isSelected = val === selectedRatingStars;
+      b.style.outline = isSelected ? "2px solid var(--brand-primary)" : "none";
+      b.style.outlineOffset = isSelected ? "2px" : "0";
+    });
+
+    if (btn5) {
+      btn5.className = selectedRatingStars === 5 ? "btn btn-emerald" : "btn btn-outline";
+    }
+    if (btn0) {
+      btn0.className = selectedRatingStars === 0 ? "btn btn-primary" : "btn btn-outline";
+      if (selectedRatingStars === 0) {
+        btn0.style.background = "var(--danger)";
+        btn0.style.borderColor = "var(--danger)";
+        btn0.style.color = "#ffffff";
+      } else {
+        btn0.style.background = "";
+        btn0.style.borderColor = "var(--danger)";
+        btn0.style.color = "var(--danger)";
+      }
+    }
+
+    if (selectedRatingStars === 0) {
+      zeroBox?.classList.remove("hidden");
+      if (submitBtn) {
+        submitBtn.textContent = "Submit 0★ Private Complaint for AI Safety Analysis";
+      }
+    } else {
+      zeroBox?.classList.add("hidden");
+      if (submitBtn) {
+        submitBtn.textContent =
+          selectedRatingStars === 5
+            ? "Submit 5★ Happy Shop Rating"
+            : `Submit ${selectedRatingStars}★ Shop Rating`;
+      }
+    }
+  }
+
+  async function loadStudentShopReviews(preselectShiftId, preselectShopkeeperId) {
+    const sel = document.getElementById("rateShopSelect");
+    const listEl = document.getElementById("studentPastReviewsList");
+    try {
+      const data = await apiFetch("/api/shifts/my-reviews", { headers: authHeaders() });
+      const shops = data.eligible_shops || [];
+      const reviews = data.my_reviews || [];
+
+      if (sel) {
+        if (!shops.length) {
+          sel.innerHTML = `<option value="">No registered shops available yet</option>`;
+        } else {
+          sel.innerHTML = shops
+            .map((sh) => {
+              const val = `${sh.shopkeeper_id}|${sh.shift_id || ""}`;
+              const label = `${sh.shopkeeper_name} — ${sh.shift_title} (${sh.location}) · ★ ${Number(
+                sh.shop_rating_average ?? 5
+              ).toFixed(1)}`;
+              return `<option value="${window.escapeHtml(val)}">${window.escapeHtml(label)}</option>`;
+            })
+            .join("");
+
+          if (preselectShopkeeperId) {
+            const exact = `${preselectShopkeeperId}|${preselectShiftId || ""}`;
+            const fallback = shops.find((s) => String(s.shopkeeper_id) === String(preselectShopkeeperId));
+            if (Array.from(sel.options).some((o) => o.value === exact)) {
+              sel.value = exact;
+            } else if (fallback) {
+              sel.value = `${fallback.shopkeeper_id}|${fallback.shift_id || ""}`;
+            }
+          }
+        }
+      }
+
+      if (listEl) {
+        if (!reviews.length) {
+          listEl.innerHTML = `<p style="font-size:0.82rem; color:var(--text-muted);">No shop ratings submitted yet. Give 5★ to great shops or 0★ privately if you faced a problem.</p>`;
+        } else {
+          listEl.innerHTML = reviews
+            .map((r) => {
+              const isZero = r.stars === 0;
+              const actionBadge =
+                r.ai_action_taken === "banned_permanently"
+                  ? `<span class="status-label blocked">Merchant Permanently Banned (Strike 2)</span>`
+                  : r.ai_action_taken === "suspended_1_year"
+                  ? `<span class="status-label blocked">Merchant Suspended 1 Year (Strike 1)</span>`
+                  : r.ai_action_taken === "minor_warning_logged"
+                  ? `<span class="status-label pending">Warning Logged</span>`
+                  : r.ai_action_taken === "unverified_no_penalty"
+                  ? `<span class="status-label">Unverified — No Penalty</span>`
+                  : `<span class="status-label verified">${r.stars}★ Rating Saved</span>`;
+
+              return `
+              <div style="border:1px solid var(--border-subtle); border-radius:10px; padding:10px 12px; background:var(--bg-canvas); font-size:0.82rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong>${window.escapeHtml(r.shopkeeper_name)} (${r.stars}★)</strong>
+                  ${actionBadge}
+                </div>
+                <div style="color:var(--text-secondary); margin-top:4px;">${window.escapeHtml(
+                  r.ai_public_verdict
+                )}</div>
+                ${
+                  isZero
+                    ? `<div style="color:var(--brand-primary); font-size:0.75rem; margin-top:4px;">🔒 ${window.escapeHtml(
+                        r.reason_privacy_shield
+                      )}</div>`
+                    : ""
+                }
+              </div>`;
+            })
+            .join("");
+        }
+      }
+    } catch (err) {
+      window.psToast(err.message, "error");
+    }
+  }
+
+  async function openRateShopModal(preselectShiftId = "", preselectShopkeeperId = "") {
+    const modal = document.getElementById("rateShopModal");
+    const banner = document.getElementById("rateShopVerdictBanner");
+    if (banner) {
+      banner.classList.add("hidden");
+      banner.textContent = "";
+    }
+    const reasonInput = document.getElementById("ratePrivateReasonInput");
+    if (reasonInput) reasonInput.value = "";
+    selectRatingStars(5);
+    modal?.classList.remove("hidden");
+    await loadStudentShopReviews(preselectShiftId, preselectShopkeeperId);
   }
 
   // --- INTERACTIVE KYC FLOWCHART ---
@@ -1240,6 +1603,18 @@
 
     window.psWirePasswordToggles();
 
+    // Auto-fill student referral code from ?ref=CODE link if present
+    try {
+      const refParam = (new URLSearchParams(window.location.search).get("ref") || "").trim().toUpperCase();
+      if (refParam) {
+        const refInput = document.getElementById("regReferralCode");
+        if (refInput) {
+          refInput.value = refParam;
+          window.psToast(`Referral code ${refParam} applied!`, "info");
+        }
+      }
+    } catch {}
+
     // Terms & Conditions modal + Auto-Pay toggle on registration
     document.getElementById("openStudentTermsBtn")?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -1277,6 +1652,12 @@
         window.psToast("Password and Confirm Password do not match.", "error");
         return;
       }
+      const bankUpiId = (document.getElementById("regBankUpi")?.value || "").trim();
+      const referralCode = (document.getElementById("regReferralCode")?.value || "").trim().toUpperCase();
+      if (bankUpiId && (!bankUpiId.includes("@") || bankUpiId.length < 5 || /\s/.test(bankUpiId))) {
+        window.psToast("Enter a valid Personal Bank UPI ID (e.g., yourname@okaxis) or leave it blank for now.", "warning");
+        return;
+      }
       const sendAutopay = autopayEnabled && autopayUpiId.includes("@") && autopayUpiId.length >= 5;
       try {
         const data = await apiFetch("/api/auth/student-register", {
@@ -1289,6 +1670,8 @@
             institution_type: document.getElementById("regInst").value,
             location: document.getElementById("regLocation").value,
             skills: document.getElementById("regSkills").value,
+            bank_upi_id: bankUpiId,
+            referral_code: referralCode,
             password,
             terms_accepted: true,
             autopay_enabled: sendAutopay,
@@ -1303,6 +1686,9 @@
         document.getElementById("regPassword").value = "";
         document.getElementById("regConfirmPassword").value = "";
         showDashboard();
+        if (data.referral_reward_message) {
+          window.psToast(data.referral_reward_message, "success");
+        }
         if (data.free_registration_applied) {
           window.psToast(
             data.free_registration_message ||
@@ -1631,6 +2017,120 @@
       }
     });
 
+    // Save Personal Bank UPI ID for Instant Direct-to-Bank Shift Wages (₹0 Fees)
+    document.getElementById("saveStudentBankUpiBtn")?.addEventListener("click", async () => {
+      const bank_upi_id = (document.getElementById("studentBankUpiInput")?.value || "").trim();
+      if (!bank_upi_id || !bank_upi_id.includes("@")) {
+        window.psToast("Enter a valid Personal Bank UPI ID (e.g., yourname@okaxis, name@ybl).", "warning");
+        return;
+      }
+      try {
+        const resp = await apiFetch("/api/payments/wallet/update-bank-upi", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ bank_upi_id }),
+        });
+        currentUser = resp.user;
+        renderUserChrome();
+        loadWallet();
+        window.psToast(resp.message, "success");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Referral Wallet Renewal & Withdrawal/Spend Above ₹100
+    document.getElementById("redeemCreditsSubBtn")?.addEventListener("click", redeemCreditsForSubscription);
+    document.getElementById("refRedeemSubBtn")?.addEventListener("click", redeemCreditsForSubscription);
+    document.getElementById("openReferralsShortcutBtn")?.addEventListener("click", () => {
+      switchView("viewReferrals");
+    });
+
+    async function handleReferralWalletWithdrawOrSpend(purposeMode) {
+      const amountVal = Number(document.getElementById("withdrawRefAmount")?.value || 0);
+      const upiVal = (document.getElementById("withdrawRefUpi")?.value || "").trim();
+      const noteVal = (document.getElementById("withdrawRefNote")?.value || "").trim();
+      try {
+        const resp = await apiFetch("/api/payments/wallet/withdraw-referral", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            amount: amountVal > 0 ? amountVal : undefined,
+            recipient_upi_id: upiVal || undefined,
+            note: noteVal || undefined,
+            purpose_mode: purposeMode,
+          }),
+        });
+        currentUser = resp.user;
+        const box = document.getElementById("withdrawRefLinksBox");
+        if (box && resp.upi_intent_url) {
+          box.classList.remove("hidden");
+          box.innerHTML = `
+            <div style="font-weight:700; margin-bottom:6px; color:var(--emerald);">✓ ${window.escapeHtml(resp.message)}</div>
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              ${
+                resp.qr_data_url
+                  ? `<img src="${resp.qr_data_url}" alt="Referral Payout QR" style="width:92px; height:92px; border-radius:8px; border:1px solid var(--border-subtle); background:#fff; padding:4px;" />`
+                  : ""
+              }
+              <div style="display:grid; grid-template-columns:repeat(2,1fr); gap:6px; flex:1; min-width:170px;">
+                <a href="${window.escapeHtml(resp.app_links?.gpay || resp.upi_intent_url)}" class="btn btn-primary btn-sm" data-no-i18n="true">GPay</a>
+                <a href="${window.escapeHtml(resp.app_links?.phonepe || resp.upi_intent_url)}" class="btn btn-indigo btn-sm" data-no-i18n="true">PhonePe</a>
+                <a href="${window.escapeHtml(resp.app_links?.paytm || resp.upi_intent_url)}" class="btn btn-outline btn-sm" data-no-i18n="true">Paytm</a>
+                <a href="${window.escapeHtml(resp.app_links?.bhim || resp.upi_intent_url)}" class="btn btn-outline btn-sm" data-no-i18n="true">BHIM / UPI</a>
+              </div>
+            </div>`;
+        }
+        const amtInput = document.getElementById("withdrawRefAmount");
+        if (amtInput) amtInput.value = "";
+        const noteInput = document.getElementById("withdrawRefNote");
+        if (noteInput) noteInput.value = "";
+        renderUserChrome();
+        loadWallet();
+        loadStudentReferrals();
+        window.psToast(resp.message, "success");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    }
+
+    document
+      .getElementById("withdrawRefBankBtn")
+      ?.addEventListener("click", () => handleReferralWalletWithdrawOrSpend("withdraw_to_bank"));
+    document
+      .getElementById("spendRefAnyPurposeBtn")
+      ?.addEventListener("click", () => handleReferralWalletWithdrawOrSpend("any_purpose_upi"));
+
+    // Copy Referral Code & Share Link
+    const copyTextSafely = async (text, successMsg) => {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          ta.remove();
+        }
+        window.psToast(successMsg, "success");
+      } catch {
+        window.psToast(`Copy this code: ${text}`, "info");
+      }
+    };
+
+    document.getElementById("copyRefCodeBtn")?.addEventListener("click", () => {
+      const code = (document.getElementById("myReferralCodeText")?.textContent || currentUser?.referral_code || "").trim();
+      if (code) copyTextSafely(code, `Referral Code ${code} copied!`);
+    });
+    document.getElementById("copyRefLinkBtn")?.addEventListener("click", () => {
+      const code = (document.getElementById("myReferralCodeText")?.textContent || currentUser?.referral_code || "").trim();
+      const url = `${window.location.origin}/student/?ref=${encodeURIComponent(code)}`;
+      if (code) copyTextSafely(url, "Referral invite link copied!");
+    });
+
+    // Free Direct Bank UPI Link Generator (₹0 Fees, Never Touches Pocket Shift Credits)
     document.getElementById("sendUpiPayBtn").addEventListener("click", async () => {
       try {
         const resp = await apiFetch("/api/payments/wallet/send-upi", {
@@ -1643,6 +2143,28 @@
           }),
         });
         currentUser = resp.user;
+        const box = document.getElementById("studentDirectPayLinksBox");
+        if (box && resp.upi_intent_url) {
+          box.classList.remove("hidden");
+          box.innerHTML = `
+            <div style="font-weight:700; margin-bottom:6px; color:var(--emerald);">✓ Free Direct Bank UPI Link Ready (₹0 Fee · Instant Bank Transfer)</div>
+            <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+              ${
+                resp.qr_data_url
+                  ? `<img src="${resp.qr_data_url}" alt="Direct UPI QR" style="width:110px; height:110px; border-radius:8px; border:1px solid var(--border-subtle); background:#fff; padding:4px;" />`
+                  : ""
+              }
+              <div style="flex:1; min-width:180px;">
+                <div style="font-size:0.8rem; margin-bottom:8px;">Tap your preferred UPI app to pay straight from your bank account:</div>
+                <div style="display:grid; grid-template-columns:repeat(2,1fr); gap:6px;">
+                  <a href="${window.escapeHtml(resp.app_links?.gpay || resp.upi_intent_url)}" class="btn btn-primary btn-sm" data-no-i18n="true">Open GPay</a>
+                  <a href="${window.escapeHtml(resp.app_links?.phonepe || resp.upi_intent_url)}" class="btn btn-indigo btn-sm" data-no-i18n="true">Open PhonePe</a>
+                  <a href="${window.escapeHtml(resp.app_links?.paytm || resp.upi_intent_url)}" class="btn btn-outline btn-sm" data-no-i18n="true">Open Paytm</a>
+                  <a href="${window.escapeHtml(resp.app_links?.bhim || resp.upi_intent_url)}" class="btn btn-outline btn-sm" data-no-i18n="true">BHIM / UPI</a>
+                </div>
+              </div>
+            </div>`;
+        }
         document.getElementById("payAmount").value = "";
         document.getElementById("payNote").value = "";
         loadWallet();
@@ -1773,6 +2295,92 @@
         loadKycStatus();
       } catch (err) {
         window.psToast(err.message, "error");
+      }
+    });
+
+    // Shop Rating & 0-Star AI Safety Modal Events
+    document.getElementById("openRateShopModalBtn")?.addEventListener("click", () => {
+      openRateShopModal();
+    });
+    document.getElementById("appsOpenRateShopBtn")?.addEventListener("click", () => {
+      openRateShopModal();
+    });
+    document.getElementById("closeRateShopModalBtn")?.addEventListener("click", () => {
+      document.getElementById("rateShopModal")?.classList.add("hidden");
+    });
+    document.querySelectorAll("[data-rate-stars]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectRatingStars(Number(btn.dataset.rateStars));
+      });
+    });
+
+    document.getElementById("submitShopRatingBtn")?.addEventListener("click", async () => {
+      const selVal = document.getElementById("rateShopSelect")?.value || "";
+      if (!selVal) {
+        window.psToast("Please select a shop to rate first.", "warning");
+        return;
+      }
+      const [shopkeeperIdRaw, shiftIdRaw] = selVal.split("|");
+      const problemFromMerchantSide =
+        selectedRatingStars === 0
+          ? document.getElementById("rateMerchantSideSelect")?.value !== "no"
+          : false;
+      const isBigProblem =
+        selectedRatingStars === 0
+          ? document.getElementById("rateProblemSeveritySelect")?.value === "big"
+          : false;
+      const privateReason = (document.getElementById("ratePrivateReasonInput")?.value || "").trim();
+
+      if (selectedRatingStars === 0 && problemFromMerchantSide && !privateReason) {
+        window.psToast(
+          "Please describe the problem faced. Your reason is 100% private and analyzed only by AI.",
+          "warning"
+        );
+        return;
+      }
+
+      const btn = document.getElementById("submitShopRatingBtn");
+      if (btn) btn.disabled = true;
+      try {
+        const resp = await apiFetch("/api/shifts/rate-shop", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            shopkeeper_id: Number(shopkeeperIdRaw),
+            shift_id: shiftIdRaw ? Number(shiftIdRaw) : null,
+            stars: selectedRatingStars,
+            problem_from_merchant_side: problemFromMerchantSide,
+            is_big_problem: isBigProblem,
+            private_reason: privateReason,
+          }),
+        });
+
+        const banner = document.getElementById("rateShopVerdictBanner");
+        if (banner) {
+          const action = resp.evaluation?.action_taken;
+          banner.className = `notice ${
+            action === "suspended_1_year" || action === "banned_permanently"
+              ? "notice-amber"
+              : "notice-emerald"
+          }`;
+          banner.innerHTML = `<strong>${
+            selectedRatingStars === 0 ? "AI Safety Analysis Result:" : "Rating Recorded:"
+          }</strong> ${window.escapeHtml(resp.message)}<div style="font-size:0.76rem; margin-top:4px;">🔒 ${window.escapeHtml(
+            resp.privacy_notice || ""
+          )}</div>`;
+          banner.classList.remove("hidden");
+        }
+
+        const reasonEl = document.getElementById("ratePrivateReasonInput");
+        if (reasonEl) reasonEl.value = "";
+        window.psToast(resp.message, "success");
+        await loadStudentShopReviews(shiftIdRaw || "", shopkeeperIdRaw || "");
+        loadShifts("offline");
+        loadShifts("online");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      } finally {
+        if (btn) btn.disabled = false;
       }
     });
 

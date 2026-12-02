@@ -4,7 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <link rel="icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" href="./shared/icons/apple-touch-icon.png" />
   <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#1e1b4b" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="PS Merchant" />
   <title>PocketShift — Merchant Hiring &amp; UPI Console (Year 1 Free)</title>
   <link rel="stylesheet" href="./shared/theme.css" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -29,7 +35,8 @@
 
       <div class="header-actions">
         <span id="i18nStatusIndicator" style="font-size:0.78rem; color:var(--brand-primary); font-weight:600;"></span>
-        <a href="/chat/" class="btn btn-outline btn-sm">Google Chat</a>
+        <button type="button" class="btn btn-indigo btn-sm" data-pwa-install-btn data-pwa-role="merchant">Install Merchant App</button>
+        <a href="/chat/" class="btn btn-outline btn-sm">PocketShift AI</a>
         <select id="headerLangSelect" class="lang-select" aria-label="Select Language"></select>
         <span id="headerVerifiedBadge" class="hidden"></span>
         <button id="logoutBtn" class="btn btn-ghost btn-sm hidden" type="button">Logout</button>
@@ -212,10 +219,10 @@
         </button>
 
         <div class="sidebar-section-label" style="margin-top:12px;">Switch Portal</div>
-        <a href="/chat/" class="sidebar-btn"><span>Google Chat</span></a>
-        <a href="/ai/" class="sidebar-btn"><span>PocketShift AI</span></a>
+        <a href="/chat/" class="sidebar-btn"><span>PocketShift AI</span></a>
         <a href="/" class="sidebar-btn"><span>Home Page</span></a>
         <a href="/student/" class="sidebar-btn"><span>Student Portal</span></a>
+        <button type="button" class="sidebar-btn" data-pwa-install-btn data-pwa-role="merchant"><span>Install Merchant App (Android/iOS)</span></button>
       </aside>
 
       <main class="workspace-main">
@@ -452,35 +459,36 @@
               </div>
             </div>
 
-            <!-- Merchant Send UPI / Scan QR -->
+            <!-- Merchant Send Direct Bank UPI / Scan QR -->
             <div class="panel">
               <div class="item-header" style="margin-bottom:12px;">
                 <div>
-                  <span class="eyebrow">Instant Payouts &amp; Transfers</span>
-                  <h3 style="font-size:1.2rem; margin-top:4px;">Scan QR or Pay UPI ID</h3>
+                  <span class="eyebrow eyebrow-emerald">RBI-Compliant Direct Bank UPI · ₹0 Fee</span>
+                  <h3 style="font-size:1.2rem; margin-top:4px;">Pay Student Bank UPI Directly</h3>
                 </div>
                 <button id="openMerchantQrScannerBtn" type="button" class="btn btn-indigo btn-sm">Open QR Scanner</button>
               </div>
 
               <div class="form-group">
-                <label for="mPayRecipientUpi">Student or Supplier UPI ID *</label>
-                <input id="mPayRecipientUpi" type="text" placeholder="Scan QR or enter student@pocketshift" />
+                <label for="mPayRecipientUpi">Student Bank UPI ID (or Scan QR) *</label>
+                <input id="mPayRecipientUpi" type="text" placeholder="Scan QR or enter student@okaxis / student@ybl" />
               </div>
               <div class="grid-2">
                 <div class="form-group">
-                  <label for="mPayAmount">Amount (₹) *</label>
+                  <label for="mPayAmount">Wage / Payout Amount (₹) *</label>
                   <input id="mPayAmount" type="number" min="1" placeholder="e.g., 600" />
                 </div>
                 <div class="form-group">
                   <label for="mPayNote">Payout Note</label>
-                  <input id="mPayNote" type="text" placeholder="Shift payout, bonus, invoice" />
+                  <input id="mPayNote" type="text" placeholder="Shift wage, bonus, invoice" />
                 </div>
               </div>
               <button id="sendMerchantUpiBtn" type="button" class="btn btn-emerald" style="width:100%;">
-                Send Instant UPI Payment
+                Generate Free Direct UPI Pay Link (upi://pay · ₹0 Fee)
               </button>
+              <div id="merchantDirectPayLinksBox" class="notice notice-emerald hidden" style="margin-top:12px;"></div>
               <p style="font-size:0.76rem; color:var(--text-muted); margin-top:8px;">
-                Transfers to PocketShift student UPI handles credit their wallet immediately. Requires verified KYC.
+                100% RBI-legal Direct Bank-to-Bank UPI: Opens GPay, PhonePe, Paytm, or BHIM to send wages straight into the student's own bank account instantly with ₹0 payout fees.
               </p>
             </div>
           </div>
@@ -783,6 +791,58 @@
     </div>
   </div>
 
+  <!-- DIRECT BANK UPI SHIFT WAGE PAYOUT MODAL (upi://pay · ₹0 Fee · Instant Student Bank Credit) -->
+  <div id="directWageUpiModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="directWageModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow eyebrow-emerald">RBI-Compliant Direct Bank-to-Bank UPI · ₹0 Fee</span>
+          <h3 id="directWageModalTitle" style="font-size:1.22rem; margin-top:4px;">Pay Shift Wage Straight to Student's Bank</h3>
+        </div>
+        <button id="closeDirectWageModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close direct wage modal">✕</button>
+      </div>
+
+      <div class="notice notice-emerald" style="margin-bottom:14px; font-size:0.83rem;">
+        <strong>100% Direct Bank Payout:</strong> Your payment goes straight from your UPI app into the student's own bank account instantly — they can spend it anywhere or withdraw cash from an ATM right away, with <strong>₹0 payout fees</strong>.
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border:1px solid var(--border-subtle); border-radius:10px; margin-bottom:14px; flex-wrap:wrap;">
+        <div>
+          <div id="dwStudentName" style="font-weight:700; font-size:0.95rem;">Student</div>
+          <div id="dwShiftTitle" style="font-size:0.8rem; color:var(--text-secondary);">Shift</div>
+        </div>
+        <div class="mono" id="dwWageAmount" style="font-size:1.35rem; font-weight:800; color:var(--emerald);">₹0</div>
+      </div>
+
+      <div style="text-align:center; margin-bottom:14px;">
+        <div class="qr-display-box">
+          <img id="dwQrImg" src="" alt="Scan to pay student shift wage via Direct UPI" />
+          <span style="font-size:0.8rem; color:var(--text-secondary);">Student Bank UPI: <strong id="dwStudentUpi" class="mono" data-no-i18n="true"></strong></span>
+        </div>
+      </div>
+
+      <div style="margin-bottom:14px;">
+        <div style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); margin-bottom:8px;">Tap to open directly in your UPI App (upi://pay):</div>
+        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:8px;">
+          <a id="dwLinkGpay" href="#" class="btn btn-primary btn-sm" data-no-i18n="true">GPay</a>
+          <a id="dwLinkPhonepe" href="#" class="btn btn-indigo btn-sm" data-no-i18n="true">PhonePe</a>
+          <a id="dwLinkPaytm" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">Paytm</a>
+          <a id="dwLinkBhim" href="#" class="btn btn-outline btn-sm" data-no-i18n="true">BHIM</a>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border-subtle); padding-top:12px;">
+        <div class="form-group">
+          <label for="dwOptionalUtrInput">Optional 12-Digit UPI UTR Reference (for Earnings Receipt)</label>
+          <input id="dwOptionalUtrInput" type="text" maxlength="16" placeholder="e.g., 516273849506 (optional)" class="mono" />
+        </div>
+        <button id="confirmDirectWagePaidBtn" type="button" class="btn btn-emerald btn-lg" style="width:100%;">
+          Confirm Direct UPI Paid &amp; Complete Shift
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Mobile iOS & Android Bottom Navigation Bar -->
   <nav id="merchantMobileNav" class="mobile-bottom-nav hidden" aria-label="Mobile Navigation">
     <button type="button" class="mobile-nav-btn active" data-view="viewOfflinePost">
@@ -808,10 +868,10 @@
   </nav>
 
   <script src="./shared/mobile.js"></script>
+  <script src="./shared/pwa_install.js"></script>
   <script src="./shared/ui.js"></script>
   <script src="./shared/i18n.js"></script>
   <script src="./shared/ai_fx.js"></script>
   <script src="js/shopkeeper.js"></script>
-  <script src="./shared/ai_widget.js" data-default-mode="merchant"></script>
 </body>
 </html>

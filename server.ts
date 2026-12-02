@@ -19,7 +19,12 @@ import {
 import { requireAuth, type AuthenticatedRequest } from "./src/auth.ts";
 import { getDataDir, getPublicPort, isOriginAllowed, isProduction } from "./src/config.ts";
 import { createRateLimiter, securityHeadersMiddleware } from "./src/security.ts";
-import { loadStoreFromDisk, saveStoreToDisk, store } from "./src/store.ts";
+import {
+  loadStoreFromDisk,
+  runScheduledStudentAutoRenewals,
+  saveStoreToDisk,
+  store,
+} from "./src/store.ts";
 import { authRouter } from "./src/routes/auth.ts";
 import { paymentsRouter } from "./src/routes/payments.ts";
 import { shiftsRouter } from "./src/routes/shifts.ts";
@@ -106,7 +111,7 @@ app.get("/robots.txt", (req: Request, res: Response) => {
 
 app.get("/sitemap.xml", (req: Request, res: Response) => {
   const origin = resolveSafeOrigin(req);
-  const publicRoutes = ["/", "/student/", "/shopkeeper/", "/ai/", "/chat/"];
+  const publicRoutes = ["/", "/student/", "/shopkeeper/", "/chat/"];
   const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
@@ -332,7 +337,6 @@ const assetsDir = path.join(BASE_DIR, "src", "assets");
 const sharedDir = path.join(BASE_DIR, "shared");
 const studentDir = path.join(BASE_DIR, "student_app");
 const shopkeeperDir = path.join(BASE_DIR, "shopkeeper_app");
-const aiDir = path.join(BASE_DIR, "ai_app");
 const chatDir = path.join(BASE_DIR, "chat_app");
 const adminDir = path.join(BASE_DIR, "admin_app");
 const landingDir = path.join(BASE_DIR, "web_landing");
@@ -349,11 +353,9 @@ if (fs.existsSync(studentDir)) {
 if (fs.existsSync(shopkeeperDir)) {
   app.use("/shopkeeper", express.static(shopkeeperDir, { index: "index.html" }));
 }
-if (fs.existsSync(aiDir)) {
-  app.use("/ai", express.static(aiDir, { index: "index.html" }));
-}
 if (fs.existsSync(chatDir)) {
   app.use("/chat", express.static(chatDir, { index: "index.html" }));
+  app.use("/ai", express.static(chatDir, { index: "index.html" }));
 }
 if (fs.existsSync(adminDir)) {
   // Private Owner Admin Vault — intentionally never linked from any public page
@@ -393,8 +395,7 @@ app.use((_req: Request, res: Response) => {
       <a href="/" class="btn btn-primary">Home Page</a>
       <a href="/student/" class="btn btn-ghost" style="color:#fff; border-color:rgba(255,255,255,0.3);">Student Portal</a>
       <a href="/shopkeeper/" class="btn btn-ghost" style="color:#fff; border-color:rgba(255,255,255,0.3);">Merchant Console</a>
-      <a href="/ai/" class="btn btn-ghost" style="color:#fff; border-color:rgba(255,255,255,0.3);">PocketShift AI</a>
-      <a href="/chat/" class="btn btn-ghost" style="color:#fff; border-color:rgba(255,255,255,0.3);">Google Chat</a>
+      <a href="/chat/" class="btn btn-ghost" style="color:#fff; border-color:rgba(255,255,255,0.3);">PocketShift AI</a>
     </div>
   </main>
 </body>
@@ -416,6 +417,10 @@ const HOST = "0.0.0.0";
 
 const httpServer = app.listen(PORT, HOST, () => {
   console.log(`PocketShift Node.js server listening on http://${HOST}:${PORT}`);
+  runScheduledStudentAutoRenewals();
+  setInterval(() => {
+    runScheduledStudentAutoRenewals();
+  }, 60 * 60 * 1000).unref();
 });
 
 function gracefulShutdown(signal: string): void {

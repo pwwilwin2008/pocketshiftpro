@@ -929,6 +929,11 @@ adminRouter.post(
       return;
     }
     user.account_suspended = !user.account_suspended;
+    if (!user.account_suspended) {
+      user.permanently_banned = false;
+      user.vacancy_suspended_until = null;
+      user.suspension_public_notice = null;
+    }
     saveStoreToDisk();
     res.json({
       message: user.account_suspended

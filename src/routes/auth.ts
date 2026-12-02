@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { createAccessToken, requireAuth, type AuthenticatedRequest } from "../auth.ts";
-import { computeAnnualExpiryIso, currentYearMonth, matchFreeRegistrationPass } from "../domain.ts";
+import {
+  calculateStudentReferralReward,
+  computeAnnualExpiryIso,
+  currentYearMonth,
+  generateStudentReferralCode,
+  matchFreeRegistrationPass,
+} from "../domain.ts";
 import { checkOrConfirmKycProviderStatus, submitKycVerification } from "../kyc.ts";
 import {
   ADMIN_OWNER_EMAIL,
@@ -15,10 +21,13 @@ import {
   createEmptyKycDocuments,
   findUserByEmail,
   findUserByPhone,
+  findUserByReferralCode,
+  processDueStudentMonthlyRenewal,
   recordTransaction,
   saveStoreToDisk,
   serializeUser,
   store,
+  type ReferralRecord,
   type UserRecord,
 } from "../store.ts";
 
@@ -110,13 +119,20 @@ authRouter.post("/google-signin", authRateLimit, async (req: Request, res: Respo
     return;
   }
 
-  if (user.account_suspended) {
-    res.status(403).json({ detail: "This account is currently suspended by the administrator." });
+  if (user.permanently_banned || user.account_suspended) {
+    res.status(403).json({
+      detail: user.permanently_banned
+        ? "This account has been permanently blocked and suspended from PocketShift due to repeated verified safety/policy violations."
+        : "This account is currently suspended by the administrator.",
+    });
     return;
   }
 
   if (googleSub) user.google_sub = googleSub;
   if (preferredLang) user.preferred_lang = preferredLang;
+  if (user.role === "student") {
+    processDueStudentMonthlyRenewal(user);
+  }
   saveStoreToDisk();
 
   const token = createAccessToken({ sub: String(user.id), role: user.role });
@@ -145,6 +161,8 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
   const autopayEnabled = Boolean(body.autopay_enabled);
   const autopayUpiId = String(body.autopay_upi_id || "").trim();
   const autopayUpiApp = String(body.autopay_upi_app || "GPay").trim() || "GPay";
+  const bankUpiId = String(body.bank_upi_id || autopayUpiId || "").trim() || null;
+  const referralCodeInput = String(body.referral_code || "").trim().toUpperCase();
 
   if (!name || phone.length < 8) {
     res.status(400).json({ detail: "Please enter your full name and valid mobile number." });
@@ -152,6 +170,12 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
   }
   if (!inst || !skills || !loc) {
     res.status(400).json({ detail: "Please fill in all required student details." });
+    return;
+  }
+  if (bankUpiId && (!bankUpiId.includes("@") || bankUpiId.length < 5)) {
+    res.status(400).json({
+      detail: "Enter a valid Personal Bank UPI ID (e.g., yourname@okaxis, yourname@ybl) for instant Direct UPI shift wages.",
+    });
     return;
   }
   if (!termsAccepted) {
@@ -208,9 +232,21 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
     passes: Array.from(store.freePasses.values()),
   });
 
+  let referrer: UserRecord | undefined;
+  if (referralCodeInput) {
+    referrer = findUserByReferralCode(referralCodeInput);
+    if (!referrer) {
+      res.status(400).json({
+        detail: `Referral code "${referralCodeInput}" was not found. Double-check your friend's student referral code or leave it blank.`,
+      });
+      return;
+    }
+  }
+
   const nowIso = new Date().toISOString();
   const freeCycle = freeMatch.waived ? computeAnnualExpiryIso(null) : null;
   const id = store.nextIds.user++;
+  const ownReferralCode = generateStudentReferralCode(id, phone);
   const user: UserRecord = {
     id,
     name,
@@ -224,6 +260,7 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
     location: loc,
     preferred_lang: preferredLang,
     upi_id: buildUpiId(phone),
+    bank_upi_id: bankUpiId,
     registration_completed: true,
     registration_fee_paid: freeMatch.waived,
     subscription_plan: freeMatch.waived ? "admin_free_annual" : "student_annual_100",
@@ -240,6 +277,13 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
     autopay_upi_app: autopayEnabled ? autopayUpiApp : null,
     autopay_next_charge_at: autopayEnabled && freeCycle ? freeCycle.expiresAt : null,
     wallet_balance: 0.0,
+    total_bank_wages_earned: 0.0,
+    pocket_shift_credits: 0.0,
+    referral_code: ownReferralCode,
+    referred_by_user_id: referrer ? referrer.id : null,
+    referral_total_count: 0,
+    referral_cycle_count: 0,
+    referral_total_earned: 0.0,
     pocket_goal: 3000.0,
     upi_outgoing_volume: 0.0,
     upi_outgoing_month: currentYearMonth(),
@@ -270,6 +314,67 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
   };
   store.users.set(id, user);
 
+  // Automatic Student Referral Reward -> Non-Withdrawable Pocket Shift Credits (Subscription-Only, 100% RBI-Legal)
+  let referralSummary: {
+    referrer_name: string;
+    reward_amount_inr: number;
+    tier: string;
+    restarted_cycle: boolean;
+  } | null = null;
+  if (referrer && referrer.id !== id) {
+    const reward = calculateStudentReferralReward({
+      globalReferralsBefore: store.referralStats.total_platform_referrals,
+      globalCycleCountBefore: store.referralStats.global_cycle_count || 0,
+      globalResetThreshold: store.referralStats.global_reset_threshold,
+      studentCycleCountBefore: referrer.referral_cycle_count || 0,
+    });
+    store.referralStats.total_platform_referrals = reward.global_referral_number;
+    store.referralStats.global_cycle_count = reward.next_global_cycle_count;
+    store.referralStats.global_reset_threshold = reward.next_global_reset_threshold;
+    referrer.pocket_shift_credits =
+      Math.round(((referrer.pocket_shift_credits || 0) + reward.reward_amount_inr) * 100) / 100;
+    referrer.referral_total_count = (referrer.referral_total_count || 0) + 1;
+    referrer.referral_cycle_count = reward.next_student_cycle_count;
+    referrer.referral_total_earned =
+      Math.round(((referrer.referral_total_earned || 0) + reward.reward_amount_inr) * 100) / 100;
+
+    const refId = store.nextIds.referral++;
+    const refRecord: ReferralRecord = {
+      id: refId,
+      referrer_user_id: referrer.id,
+      referred_user_id: id,
+      referred_user_name: name,
+      referral_code_used: referralCodeInput,
+      reward_amount_inr: reward.reward_amount_inr,
+      tier: reward.tier,
+      global_referral_number: reward.global_referral_number,
+      student_cycle_step: reward.student_cycle_step_completed,
+      restarted_cycle: reward.restarted_cycle,
+      note: reward.note,
+      created_at: new Date(),
+    };
+    store.referrals.set(refId, refRecord);
+    recordTransaction(
+      referrer.id,
+      "credit",
+      `Referral Bonus: ${name} joined (${
+        reward.tier === "milestone_25_over_10"
+          ? "₹25 Direct Bonus — Pocket Shift Credits"
+          : "Pocket Shift Credits"
+      })`,
+      reward.reward_amount_inr,
+      "credits@pocketshift",
+      `REF${refId}`,
+      null
+    );
+    referralSummary = {
+      referrer_name: referrer.name,
+      reward_amount_inr: reward.reward_amount_inr,
+      tier: reward.tier,
+      restarted_cycle: reward.restarted_cycle,
+    };
+  }
+
   if (freeMatch.waived) {
     if (freeMatch.passId !== null) {
       const passObj = store.freePasses.get(freeMatch.passId);
@@ -287,7 +392,7 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
     recordTransaction(
       id,
       "credit",
-      `${reasonLabel} — Free 365-Day Student Pass (₹0 Paid)`,
+      `${reasonLabel} — Free Student Pass (₹0 Paid)`,
       0,
       "admin@pocketshift",
       `FREEREG${id}`,
@@ -303,6 +408,8 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
     free_registration_applied: freeMatch.waived,
     free_registration_reason: freeMatch.reason,
     free_pass_code_used: freeMatch.passCode,
+    referral_applied: Boolean(referralSummary),
+    referral_summary: referralSummary,
     user: serializeUser(user),
   });
 });
@@ -355,6 +462,7 @@ authRouter.post("/student-login", authRateLimit, (req: Request, res: Response) =
     user.preferred_lang = preferredLang;
     saveStoreToDisk();
   }
+  processDueStudentMonthlyRenewal(user);
 
   const token = createAccessToken({ sub: String(user.id), role: "student" });
   res.json({ access_token: token, token_type: "bearer", user: serializeUser(user) });
@@ -536,8 +644,12 @@ authRouter.post("/merchant-login", authRateLimit, (req: Request, res: Response) 
       .json({ detail: "Role isolation block: This account belongs to a Student, not a Merchant." });
     return;
   }
-  if (user.account_suspended) {
-    res.status(403).json({ detail: "This merchant account has been suspended by the administrator." });
+  if (user.permanently_banned || user.account_suspended) {
+    res.status(403).json({
+      detail: user.permanently_banned
+        ? "This merchant account has been permanently blocked and suspended from PocketShift due to repeated verified safety/policy violations."
+        : "This merchant account has been suspended by the administrator.",
+    });
     return;
   }
   if (!user.password_hash || !verifyPassword(password, user.password_hash)) {
@@ -590,7 +702,11 @@ authRouter.post("/set-language", requireAuth, (req: AuthenticatedRequest, res: R
 });
 
 authRouter.get("/me", requireAuth, (req: AuthenticatedRequest, res: Response) => {
-  res.json({ user: serializeUser(req.currentUser!) });
+  const user = req.currentUser!;
+  if (user.role === "student") {
+    processDueStudentMonthlyRenewal(user);
+  }
+  res.json({ user: serializeUser(user) });
 });
 
 authRouter.get("/kyc-status", requireAuth, (req: AuthenticatedRequest, res: Response) => {

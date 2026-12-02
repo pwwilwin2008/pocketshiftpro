@@ -310,7 +310,7 @@
     openCreateSpaceBtn.disabled = true;
     refreshSpacesBtn.disabled = true;
 
-    activeSpaceTitle.textContent = "Google Chat Workspace";
+    activeSpaceTitle.textContent = "PocketShift AI";
     activeSpaceSubtitle.textContent = "Connect with Google Workspace OAuth";
 
     authView.classList.remove("hidden");

@@ -9,6 +9,7 @@
   let selectedKycDocType = "";
   let kycFlowOpen = false;
   let kycPhotoProofDataUrl = "";
+  let activeDirectWageShiftId = null;
 
   const KYC_DOC_META = {
     aadhaar: {
@@ -89,9 +90,13 @@
       headerBadge.classList.add("hidden");
     }
 
+    const ratingSnippet =
+      Number(currentUser.rating_count || 0) > 0
+        ? ` · ★ ${Number(currentUser.rating_average ?? 5).toFixed(1)} (${Number(currentUser.rating_count)} reviews)`
+        : "";
     document.getElementById("shopMetaLine").textContent = `Owner: ${currentUser.name} · ${
       currentUser.location || ""
-    } · Phone: ${currentUser.phone}`;
+    } · Phone: ${currentUser.phone}${ratingSnippet}`;
 
     if (!document.getElementById("offLocation").value) {
       document.getElementById("offLocation").value = currentUser.location || "";
@@ -148,21 +153,53 @@
       sideKyc.style.color = "var(--danger)";
     }
 
-    if (isPlanExpired) {
+    const pubOffBtn = document.getElementById("publishOfflineBtn");
+    const pubOnBtn = document.getElementById("publishOnlineBtn");
+    const isVacancySuspended = Boolean(currentUser.is_vacancy_suspended);
+
+    if (pubOffBtn) {
+      pubOffBtn.disabled = isVacancySuspended;
+      pubOffBtn.textContent = isVacancySuspended
+        ? "Vacancy Posting Suspended (1 Year)"
+        : "Publish Offline Vacancy";
+    }
+    if (pubOnBtn) {
+      pubOnBtn.disabled = isVacancySuspended;
+      pubOnBtn.textContent = isVacancySuspended
+        ? "Vacancy Posting Suspended (1 Year)"
+        : "Publish Online Vacancy";
+    }
+
+    if (isVacancySuspended) {
+      banner.className = "notice notice-danger";
+      banner.classList.remove("hidden");
+      bannerText.textContent =
+        currentUser.suspension_public_notice ||
+        `1-Year Vacancy Posting Suspension active until ${String(
+          currentUser.vacancy_suspended_until || ""
+        ).slice(0, 10)}. You cannot publish new vacancies during this suspension. A repeat violation will result in permanent account termination.`;
+      if (bannerBtn) {
+        bannerBtn.classList.add("hidden");
+      }
+    } else if (isPlanExpired) {
+      banner.className = "notice notice-amber";
       banner.classList.remove("hidden");
       bannerText.textContent =
         "Your Merchant Year 1 Free / Annual Plan has expired. Renew your Merchant Console for ₹100/year (365 days) to keep publishing vacancies.";
       if (bannerBtn) {
+        bannerBtn.classList.remove("hidden");
         bannerBtn.textContent = "Renew ₹100/yr";
         bannerBtn.onclick = () => openMerchantPaymentModal("merchant_annual_100");
       }
     } else if (!isVerified) {
+      banner.className = "notice notice-amber";
       banner.classList.remove("hidden");
       bannerText.textContent =
         currentUser.kyc_status === "pending"
           ? "KYC Verification Pending: Your ID & photo proof are under review by the PocketShift Admin Team. Once approved, your Verified Shield Badge will unlock automatically."
           : "Mandatory KYC Required: Submit Aadhaar, PAN, or Driving Licence with photo proof for Admin Panel verification.";
       if (bannerBtn) {
+        bannerBtn.classList.remove("hidden");
         bannerBtn.textContent = "View KYC Status";
         bannerBtn.onclick = () => switchView("viewKyc");
       }
@@ -290,9 +327,9 @@
 
           const completeBtn =
             s.status === "assigned" || s.status === "in_progress"
-              ? `<button type="button" class="btn btn-primary btn-sm complete-shift-btn" data-shift-id="${s.id}">Complete &amp; Release ₹${Number(
+              ? `<button type="button" class="btn btn-emerald btn-sm complete-shift-btn" data-shift-id="${s.id}">Pay ₹${Number(
                   s.pay_amount
-                ).toFixed(0)} Payout</button>`
+                ).toFixed(0)} via Direct UPI (₹0 Fee)</button>`
               : "";
 
           return `
@@ -366,13 +403,23 @@
 
       container.querySelectorAll(".complete-shift-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
+          const shiftId = Number(btn.dataset.shiftId);
           try {
-            const resp = await apiFetch(`/api/shifts/${btn.dataset.shiftId}/complete`, {
-              method: "POST",
+            const info = await apiFetch(`/api/shifts/${shiftId}/direct-upi-payout`, {
               headers: authHeaders(),
             });
-            window.psToast(resp.message, "success");
-            loadPostedShifts();
+            activeDirectWageShiftId = shiftId;
+            document.getElementById("dwStudentName").textContent = info.student_name || "Assigned Student";
+            document.getElementById("dwShiftTitle").textContent = info.shift_title || "Shift";
+            document.getElementById("dwWageAmount").textContent = `₹${Number(info.pay_amount || 0).toFixed(0)}`;
+            document.getElementById("dwStudentUpi").textContent = info.student_bank_upi_id || "";
+            document.getElementById("dwQrImg").src = info.qr_data_url || "";
+            document.getElementById("dwLinkGpay").href = info.app_links?.gpay || info.upi_intent_url;
+            document.getElementById("dwLinkPhonepe").href = info.app_links?.phonepe || info.upi_intent_url;
+            document.getElementById("dwLinkPaytm").href = info.app_links?.paytm || info.upi_intent_url;
+            document.getElementById("dwLinkBhim").href = info.app_links?.bhim || info.upi_intent_url;
+            document.getElementById("dwOptionalUtrInput").value = "";
+            document.getElementById("directWageUpiModal").classList.remove("hidden");
           } catch (err) {
             window.psToast(err.message, "error");
           }
@@ -1284,10 +1331,56 @@
           }),
         });
         currentUser = resp.user;
+        const box = document.getElementById("merchantDirectPayLinksBox");
+        if (box && resp.upi_intent_url) {
+          box.classList.remove("hidden");
+          box.innerHTML = `
+            <div style="font-weight:700; margin-bottom:6px; color:var(--emerald);">✓ Free Direct Bank UPI Link Ready (₹0 Fee · Instant Student Bank Credit)</div>
+            <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+              ${
+                resp.qr_data_url
+                  ? `<img src="${resp.qr_data_url}" alt="Direct UPI QR" style="width:110px; height:110px; border-radius:8px; border:1px solid var(--border-subtle); background:#fff; padding:4px;" />`
+                  : ""
+              }
+              <div style="flex:1; min-width:180px;">
+                <div style="font-size:0.8rem; margin-bottom:8px;">Open in your UPI app to transfer straight to the student's bank account:</div>
+                <div style="display:grid; grid-template-columns:repeat(2,1fr); gap:6px;">
+                  <a href="${window.escapeHtml(resp.app_links?.gpay || resp.upi_intent_url)}" class="btn btn-primary btn-sm" data-no-i18n="true">Open GPay</a>
+                  <a href="${window.escapeHtml(resp.app_links?.phonepe || resp.upi_intent_url)}" class="btn btn-indigo btn-sm" data-no-i18n="true">Open PhonePe</a>
+                  <a href="${window.escapeHtml(resp.app_links?.paytm || resp.upi_intent_url)}" class="btn btn-outline btn-sm" data-no-i18n="true">Open Paytm</a>
+                  <a href="${window.escapeHtml(resp.app_links?.bhim || resp.upi_intent_url)}" class="btn btn-outline btn-sm" data-no-i18n="true">BHIM / UPI</a>
+                </div>
+              </div>
+            </div>`;
+        }
         document.getElementById("mPayAmount").value = "";
         document.getElementById("mPayNote").value = "";
         loadMerchantWallet();
         window.psToast(resp.message, "success");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Direct Bank UPI Shift Wage Modal Events
+    document.getElementById("closeDirectWageModalBtn")?.addEventListener("click", () => {
+      document.getElementById("directWageUpiModal")?.classList.add("hidden");
+    });
+
+    document.getElementById("confirmDirectWagePaidBtn")?.addEventListener("click", async () => {
+      if (!activeDirectWageShiftId) return;
+      const utr_number = (document.getElementById("dwOptionalUtrInput")?.value || "").trim();
+      try {
+        const resp = await apiFetch(`/api/shifts/${activeDirectWageShiftId}/complete`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ utr_number }),
+        });
+        document.getElementById("directWageUpiModal")?.classList.add("hidden");
+        activeDirectWageShiftId = null;
+        window.psToast(resp.message, "success");
+        loadPostedShifts();
+        loadMerchantWallet();
       } catch (err) {
         window.psToast(err.message, "error");
       }

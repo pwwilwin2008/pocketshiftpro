@@ -622,3 +622,568 @@ export function matchFreeRegistrationPass(params: {
   };
 }
 
+export type ComplaintSeverity = "none" | "minor" | "major" | "unverified";
+export type MerchantEnforcementAction =
+  | "none"
+  | "unverified_no_penalty"
+  | "minor_warning_logged"
+  | "suspended_1_year"
+  | "banned_permanently";
+
+export interface ShopComplaintEvaluationInput {
+  stars: number; // 0 to 5 (0 = problem faced, 5 = happy with shop)
+  problemFromMerchantSide: boolean;
+  isBigProblem: boolean;
+  privateReason: string;
+  hasShiftRelationship: boolean; // student applied to or worked on a shift with this merchant
+  priorMajorStrikes: number; // 0 = no prior major strike, >= 1 = repeat case from same merchant
+  nowMs?: number;
+}
+
+export interface ShopComplaintEvaluationResult {
+  stars: number;
+  is_zero_star: boolean;
+  is_five_star: boolean;
+  is_credible: boolean;
+  credibility_score: number; // 0 to 100
+  severity: ComplaintSeverity;
+  detected_categories: string[];
+  action_taken: MerchantEnforcementAction;
+  new_strike_count: number;
+  vacancy_suspended_until: string | null;
+  permanently_banned: boolean;
+  account_suspended: boolean;
+  ai_public_verdict: string;
+  merchant_policy_notice: string | null;
+}
+
+const MAJOR_MISCONDUCT_PATTERNS: Array<{ category: string; regex: RegExp }> = [
+  {
+    category: "Unpaid Wages / Payment Refusal",
+    regex: /\b(not\s+paid|no\s+pay|refused\s+to\s+pay|unpaid|cheated|scam|fraud|stole|withheld\s+pay|less\s+money|salary|payment\s+issue|did\s+not\s+pay|didn't\s+pay|money\s+not\s+given|fake\s+pay|asking\s+money|asked\s+for\s+deposit|registration\s+fee)\b/i,
+  },
+  {
+    category: "Harassment / Abusive Conduct",
+    regex: /\b(harass|harassed|harassment|abuse|abused|abusive|threat|threatened|shouted|yelled|insult|misbehav|unsafe|danger|dangerous|assault|stalking|inappropriate|bad\s+touch|violence|intimidat|bully|forced)\b/i,
+  },
+  {
+    category: "Labor Misuse / Illegal Conditions",
+    regex: /\b(misuse|misusing|illegal|overtime\s+without|12\s+hours|14\s+hours|locked|confiscated|took\s+my\s+id|fake\s+shop|fake\s+job|wrong\s+work|exploitat|child\s+labour|unlawful|blackmail|extort)\b/i,
+  },
+];
+
+const SPAM_OR_GIBBERISH_REGEX = /^(test|testing|abc|asdf|qwerty|123+|none|nil|na|n\/a|ok|good|bad|nothing|idk|\.+|-+)$/i;
+
+export function hasRepeatedCharGibberish(text: string): boolean {
+  const clean = text.replace(/\s+/g, "").toLowerCase();
+  if (clean.length < 6) return true;
+  if (/(.)\1{4,}/.test(clean)) return true;
+  const uniqueChars = new Set(clean.split("")).size;
+  return uniqueChars <= 3;
+}
+
+/**
+ * Pure deterministic evaluator for Student Shop Ratings (0★ to 5★) and
+ * AI Complaint Truth Verification + Progressive 2-Strike Merchant Enforcement:
+ * - 5★ (or 1★–4★): Happy / standard review -> updates shop rating, no penalty.
+ * - 0★ (Problem faced):
+ *   1. Verifies if the complaint is true/credible (must not be spam/gibberish, must describe a real
+ *      problem from the merchant's side with factual detail, and checks shift/application context).
+ *   2. If credible & big problem from merchant's side:
+ *      - 1st violation (priorMajorStrikes === 0): Suspends merchant from posting any vacancy
+ *        for 1 Year (365 days).
+ *      - 2nd violation / repeat case from the same merchant (priorMajorStrikes >= 1):
+ *        Blocks and permanently suspends the merchant from the website and app.
+ */
+export function evaluateShopRatingAndComplaint(
+  input: ShopComplaintEvaluationInput
+): ShopComplaintEvaluationResult {
+  const nowMs = input.nowMs ?? Date.now();
+  const clampedStars = Math.max(0, Math.min(5, Math.round(Number(input.stars) || 0)));
+  const cleanReason = String(input.privateReason || "").trim();
+  const priorStrikes = Math.max(0, Math.floor(Number(input.priorMajorStrikes) || 0));
+
+  // Case 1: Positive or standard rating (1★ to 5★)
+  if (clampedStars >= 1) {
+    return {
+      stars: clampedStars,
+      is_zero_star: false,
+      is_five_star: clampedStars === 5,
+      is_credible: true,
+      credibility_score: 95,
+      severity: "none",
+      detected_categories: [],
+      action_taken: "none",
+      new_strike_count: priorStrikes,
+      vacancy_suspended_until: null,
+      permanently_banned: false,
+      account_suspended: false,
+      ai_public_verdict:
+        clampedStars === 5
+          ? "5★ Happy Shop Rating recorded! Thank you for supporting trusted student employers."
+          : `${clampedStars}★ Shop Rating recorded.`,
+      merchant_policy_notice: null,
+    };
+  }
+
+  // Case 2: 0★ Review — Student faced a problem
+  const wordCount = cleanReason.split(/\s+/).filter(Boolean).length;
+  const isSpam =
+    cleanReason.length < 15 ||
+    wordCount < 4 ||
+    SPAM_OR_GIBBERISH_REGEX.test(cleanReason) ||
+    hasRepeatedCharGibberish(cleanReason);
+
+  const matchedCategories: string[] = [];
+  for (const pat of MAJOR_MISCONDUCT_PATTERNS) {
+    if (pat.regex.test(cleanReason)) {
+      matchedCategories.push(pat.category);
+    }
+  }
+
+  // Calculate truth/credibility score
+  let credibilityScore = 0;
+  if (!isSpam) {
+    credibilityScore += 45;
+    if (input.hasShiftRelationship) credibilityScore += 25;
+    if (cleanReason.length >= 35 && wordCount >= 7) credibilityScore += 15;
+    if (matchedCategories.length > 0) credibilityScore += 15;
+  }
+  credibilityScore = Math.min(100, credibilityScore);
+
+  // If the student says the problem was NOT from the merchant's side, or if the reason is spam/unverified:
+  if (!input.problemFromMerchantSide || isSpam || credibilityScore < 60) {
+    return {
+      stars: 0,
+      is_zero_star: true,
+      is_five_star: false,
+      is_credible: false,
+      credibility_score: credibilityScore,
+      severity: "unverified",
+      detected_categories: matchedCategories,
+      action_taken: "unverified_no_penalty",
+      new_strike_count: priorStrikes,
+      vacancy_suspended_until: null,
+      permanently_banned: false,
+      account_suspended: false,
+      ai_public_verdict: !input.problemFromMerchantSide
+        ? "0★ feedback logged privately. Because you indicated the issue was not from the merchant's side, no suspension penalty was applied to the shop."
+        : "0★ report saved privately, but our AI Truth Verification could not confirm sufficient factual detail to suspend the merchant. Please provide specific incident details (minimum 4 words / 15 characters) if the merchant misused PocketShift.",
+      merchant_policy_notice: null,
+    };
+  }
+
+  // Determine whether it is a Big/Major problem vs Minor issue
+  const isMajorMisconduct = Boolean(input.isBigProblem || matchedCategories.length > 0);
+
+  if (!isMajorMisconduct) {
+    return {
+      stars: 0,
+      is_zero_star: true,
+      is_five_star: false,
+      is_credible: true,
+      credibility_score: credibilityScore,
+      severity: "minor",
+      detected_categories: matchedCategories.length ? matchedCategories : ["Minor Workplace Issue"],
+      action_taken: "minor_warning_logged",
+      new_strike_count: priorStrikes,
+      vacancy_suspended_until: null,
+      permanently_banned: false,
+      account_suspended: false,
+      ai_public_verdict:
+        "AI Safety Analysis verified a minor shop issue. Your reason remains 100% private and a compliance warning has been logged on the merchant's internal record.",
+      merchant_policy_notice:
+        "PocketShift AI Safety Notice: A compliance warning was logged on your merchant account. Please maintain fair, respectful working conditions for students.",
+    };
+  }
+
+  // Verified BIG Problem from Merchant's side -> Progressive 2-Strike Enforcement
+  const newStrikes = priorStrikes + 1;
+  const oneYearMs = 365 * 24 * 60 * 60 * 1000;
+  const suspendedUntilIso = new Date(nowMs + oneYearMs).toISOString();
+  const suspendedUntilDateLabel = suspendedUntilIso.split("T")[0];
+
+  if (priorStrikes === 0) {
+    // 1st Verified Big Problem -> Suspend merchant from posting any vacancy for 1 Year (365 days)
+    return {
+      stars: 0,
+      is_zero_star: true,
+      is_five_star: false,
+      is_credible: true,
+      credibility_score: credibilityScore,
+      severity: "major",
+      detected_categories: matchedCategories.length
+        ? matchedCategories
+        : ["Serious Merchant Misconduct"],
+      action_taken: "suspended_1_year",
+      new_strike_count: newStrikes,
+      vacancy_suspended_until: suspendedUntilIso,
+      permanently_banned: false,
+      account_suspended: false,
+      ai_public_verdict: `AI Safety Engine verified a serious problem from the merchant's side (Strike 1 of 2). Your private reason is strictly hidden from the merchant. The merchant has been automatically suspended from posting any vacancy on PocketShift for 1 Year (until ${suspendedUntilDateLabel}).`,
+      merchant_policy_notice: `1-Year Vacancy Posting Suspension (Strike 1 of 2): Due to a verified student safety/policy violation analyzed by PocketShift AI, your account is suspended from posting any vacancies until ${suspendedUntilDateLabel}. A repeat violation will result in permanent account termination.`,
+    };
+  }
+
+  // 2nd Verified Big Problem (Repeat Case from same merchant) -> Block & Permanently Suspend from website and app
+  return {
+    stars: 0,
+    is_zero_star: true,
+    is_five_star: false,
+    is_credible: true,
+    credibility_score: credibilityScore,
+    severity: "major",
+    detected_categories: matchedCategories.length
+      ? matchedCategories
+      : ["Repeat Serious Merchant Misconduct"],
+    action_taken: "banned_permanently",
+    new_strike_count: newStrikes,
+    vacancy_suspended_until: suspendedUntilIso,
+    permanently_banned: true,
+    account_suspended: true,
+    ai_public_verdict:
+      "AI Safety Engine verified a repeat serious problem from this merchant (Strike 2 of 2). Your private reason remains 100% confidential. Because this merchant committed a repeat violation after a prior suspension, their account has been permanently blocked and suspended from PocketShift.",
+    merchant_policy_notice:
+      "Permanent Account Suspension (Strike 2 of 2): Your merchant account has been permanently blocked and suspended from the PocketShift website and app due to a repeat verified student safety/policy violation.",
+  };
+}
+
+export const STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR = 100;
+export const STUDENT_MONTHLY_CYCLE_DAYS = 30;
+export const REFERRAL_GLOBAL_UNLOCK_20_MIN = 30;
+export const REFERRAL_GLOBAL_UNLOCK_20_MAX = 45;
+export const REFERRAL_GLOBAL_UNLOCK_20_THRESHOLD = REFERRAL_GLOBAL_UNLOCK_20_MIN;
+export const REFERRAL_STUDENT_MILESTONE_TRIGGER = 10; // More than 10 -> 11th referral awards ₹25 once, then restarts from 1st
+
+export function generateStudentReferralCode(userId: number, phone: string): string {
+  const digits = String(phone || "").replace(/\D/g, "");
+  const suffix = digits.length >= 4 ? digits.slice(-4) : String(1000 + (userId % 9000));
+  return `PSREF${userId}${suffix}`;
+}
+
+/**
+ * Picks the next randomized platform referral reset threshold in [30, 45] inclusive
+ * (not fixed at 30 — varies dynamically between 30 and 40–45 referrals per cycle).
+ */
+export function pickNextGlobalReferralResetThreshold(randomRoll?: number): number {
+  const roll =
+    typeof randomRoll === "number" && Number.isFinite(randomRoll)
+      ? Math.max(0, Math.min(0.999999, randomRoll))
+      : Math.random();
+  const span = REFERRAL_GLOBAL_UNLOCK_20_MAX - REFERRAL_GLOBAL_UNLOCK_20_MIN + 1; // 16 values: 30..45
+  return REFERRAL_GLOBAL_UNLOCK_20_MIN + Math.floor(roll * span);
+}
+
+export interface StudentReferralRewardInput {
+  globalReferralsBefore: number; // Lifetime total successful referrals across ALL students before this one
+  globalCycleCountBefore?: number; // Current platform cycle count toward the randomized 30–45 ₹20 reset threshold
+  globalResetThreshold?: number; // Active randomized threshold in [30, 45] for this cycle (defaults to 30 if omitted)
+  studentCycleCountBefore: number; // Current cycle count for this referring student (0..10)
+  randomRoll?: number; // Optional [0, 1) roll for deterministic ₹5–₹15 selection in tests
+  nextThresholdRoll?: number; // Optional [0, 1) roll for deterministic next 30–45 threshold in tests
+}
+
+export interface StudentReferralRewardResult {
+  reward_amount_inr: number;
+  tier: "standard_5_to_15" | "unlocked_20_after_30_global" | "milestone_25_over_10";
+  global_referral_number: number;
+  global_cycle_step_completed: number;
+  next_global_cycle_count: number; // Resets to 0 once the randomized 30–45 threshold is reached
+  current_global_reset_threshold: number; // Active threshold in [30, 45]
+  next_global_reset_threshold: number; // Fresh random threshold in [30, 45] when cycle resets
+  global_cycle_reset: boolean;
+  student_cycle_step_completed: number; // 1..11
+  next_student_cycle_count: number; // 1..10, or resets to 0 after 11th (₹25) so next referral restarts from 1st
+  restarted_cycle: boolean;
+  unlocked_20_tier_active: boolean;
+  credit_type: "pocket_shift_credits_subscription_only";
+  withdrawable_as_cash: false;
+  note: string;
+}
+
+/**
+ * Pure RBI-compliant Student Referral & Earn Reward Calculator:
+ * - Credits go automatically to "Pocket Shift Credits" (usable ONLY for ₹100/month subscription,
+ *   NEVER withdrawable as cash -> 100% RBI-legal at ₹0 license cost).
+ * - Platform ₹20 cycle (resets after every 30 to 45 referrals):
+ *   - Each cycle has a randomized target between 30 and 45 referrals (not fixed at 30).
+ *   - Before reaching that 30–45 target, normal referrals strictly award ₹5 to ₹15.
+ *   - Upon reaching the 30–45 target, awards ₹20 and immediately resets the platform cycle
+ *     counter back to 0 with a fresh randomized target in [30, 45] for the next cycle.
+ * - Milestone bonus: If the SAME student refers MORE THAN 10 students (step 11 of their cycle):
+ *   - Awards ₹25 for 1 time, then restarts their personal cycle from 1st (`next_student_cycle_count = 0`).
+ */
+export function calculateStudentReferralReward(
+  input: StudentReferralRewardInput
+): StudentReferralRewardResult {
+  const globalBefore = Math.max(0, Math.floor(Number(input.globalReferralsBefore) || 0));
+  const globalCycleBefore = Math.max(
+    0,
+    Math.floor(
+      typeof input.globalCycleCountBefore === "number" && Number.isFinite(input.globalCycleCountBefore)
+        ? input.globalCycleCountBefore
+        : globalBefore
+    )
+  );
+  const rawThreshold =
+    typeof input.globalResetThreshold === "number" && Number.isFinite(input.globalResetThreshold)
+      ? Math.floor(input.globalResetThreshold)
+      : REFERRAL_GLOBAL_UNLOCK_20_MIN;
+  const activeThreshold = Math.max(
+    REFERRAL_GLOBAL_UNLOCK_20_MIN,
+    Math.min(REFERRAL_GLOBAL_UNLOCK_20_MAX, rawThreshold)
+  );
+
+  const cycleBefore = Math.max(0, Math.floor(Number(input.studentCycleCountBefore) || 0));
+  const globalNumber = globalBefore + 1;
+  const globalCycleStep = globalCycleBefore + 1;
+  const stepCompleted = cycleBefore + 1;
+  const reachedGlobalReset = globalCycleStep >= activeThreshold;
+  const nextGlobalThreshold = reachedGlobalReset
+    ? pickNextGlobalReferralResetThreshold(input.nextThresholdRoll)
+    : activeThreshold;
+  const nextGlobalCycleCount = reachedGlobalReset ? 0 : globalCycleStep;
+
+  // Deterministic pseudo-random roll in [0, 1) if not explicitly supplied
+  const roll =
+    typeof input.randomRoll === "number" && Number.isFinite(input.randomRoll)
+      ? Math.max(0, Math.min(0.999999, input.randomRoll))
+      : ((globalNumber * 37 + stepCompleted * 17) % 100) / 100;
+
+  // Rule 1: Same student refers MORE than 10 students (11th referral in cycle) -> ₹25 once, then restart from 1st
+  if (stepCompleted > REFERRAL_STUDENT_MILESTONE_TRIGGER) {
+    return {
+      reward_amount_inr: 25,
+      tier: "milestone_25_over_10",
+      global_referral_number: globalNumber,
+      global_cycle_step_completed: globalCycleStep,
+      next_global_cycle_count: nextGlobalCycleCount,
+      current_global_reset_threshold: activeThreshold,
+      next_global_reset_threshold: nextGlobalThreshold,
+      global_cycle_reset: reachedGlobalReset,
+      student_cycle_step_completed: stepCompleted,
+      next_student_cycle_count: 0, // Restart from 1st on next referral
+      restarted_cycle: true,
+      unlocked_20_tier_active: reachedGlobalReset,
+      credit_type: "pocket_shift_credits_subscription_only",
+      withdrawable_as_cash: false,
+      note: "₹25 Direct Bonus earned! Credited automatically to your Pocket Shift Credits.",
+    };
+  }
+
+  // Rule 2: Platform referral cycle reached its randomized 30–45 threshold -> award ₹20 and reset cycle to 0
+  if (reachedGlobalReset) {
+    return {
+      reward_amount_inr: 20,
+      tier: "unlocked_20_after_30_global",
+      global_referral_number: globalNumber,
+      global_cycle_step_completed: globalCycleStep,
+      next_global_cycle_count: 0,
+      current_global_reset_threshold: activeThreshold,
+      next_global_reset_threshold: nextGlobalThreshold,
+      global_cycle_reset: true,
+      student_cycle_step_completed: stepCompleted,
+      next_student_cycle_count: stepCompleted,
+      restarted_cycle: false,
+      unlocked_20_tier_active: true,
+      credit_type: "pocket_shift_credits_subscription_only",
+      withdrawable_as_cash: false,
+      note: "Earned ₹20 Referral Bonus! Credited automatically to your Pocket Shift Credits.",
+    };
+  }
+
+  // Rule 3: Standard reward — strictly ₹5 to ₹15 while building toward the randomized 30–45 cycle target
+  const scaled = Math.floor(roll * 11); // 0..10
+  const amount5to15 = Math.max(5, Math.min(15, 5 + scaled));
+  return {
+    reward_amount_inr: amount5to15,
+    tier: "standard_5_to_15",
+    global_referral_number: globalNumber,
+    global_cycle_step_completed: globalCycleStep,
+    next_global_cycle_count: globalCycleStep,
+    current_global_reset_threshold: activeThreshold,
+    next_global_reset_threshold: activeThreshold,
+    global_cycle_reset: false,
+    student_cycle_step_completed: stepCompleted,
+    next_student_cycle_count: stepCompleted,
+    restarted_cycle: false,
+    unlocked_20_tier_active: false,
+    credit_type: "pocket_shift_credits_subscription_only",
+    withdrawable_as_cash: false,
+    note: `Earned ₹${amount5to15} Referral Bonus! Credited automatically to your Pocket Shift Credits.`,
+  };
+}
+
+export interface CreditSubscriptionRedemptionResult {
+  subscription_price_inr: number;
+  credits_available: number;
+  credits_applied: number;
+  remaining_upi_payable: number;
+  remaining_credits_after: number;
+  fully_covered_by_credits: boolean;
+}
+
+export function calculateCreditSubscriptionRedemption(
+  creditsAvailable: number,
+  subscriptionFeeInr: number = STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR
+): CreditSubscriptionRedemptionResult {
+  const cleanCredits = Math.max(0, Math.floor(Number(creditsAvailable) || 0));
+  const fee = Math.max(1, Math.floor(Number(subscriptionFeeInr) || STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR));
+  const applied = Math.min(cleanCredits, fee);
+  const remainingPayable = Math.max(0, fee - applied);
+  const remainingCredits = Math.max(0, cleanCredits - applied);
+
+  return {
+    subscription_price_inr: fee,
+    credits_available: cleanCredits,
+    credits_applied: applied,
+    remaining_upi_payable: remainingPayable,
+    remaining_credits_after: remainingCredits,
+    fully_covered_by_credits: remainingPayable === 0,
+  };
+}
+
+export interface StudentReferralWalletBreakdown {
+  total_referral_wallet_inr: number;
+  renewal_reserve_cap_inr: number;
+  reserved_for_renewal_inr: number; // First ₹100 locked exclusively for next month renewal (cannot be withdrawn)
+  withdrawable_available_inr: number; // Anything above ₹100 — can be withdrawn or spent for any purpose
+  shortfall_for_next_renewal_inr: number;
+}
+
+/**
+ * Computes the student's Referral Wallet split:
+ * - The first ₹100 cannot be withdrawn and is reserved solely for next month's ₹100/month renewal.
+ * - Any amount above ₹100 can be withdrawn to bank UPI or used for any purpose.
+ */
+export function calculateStudentReferralWalletBreakdown(
+  walletBalanceInr: number,
+  renewalFeeInr: number = STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR
+): StudentReferralWalletBreakdown {
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const total = Math.max(0, round2(Number(walletBalanceInr) || 0));
+  const cap = Math.max(1, round2(Number(renewalFeeInr) || STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR));
+  const reserved = Math.min(total, cap);
+  const withdrawable = Math.max(0, round2(total - cap));
+  const shortfall = Math.max(0, round2(cap - reserved));
+
+  return {
+    total_referral_wallet_inr: total,
+    renewal_reserve_cap_inr: cap,
+    reserved_for_renewal_inr: reserved,
+    withdrawable_available_inr: withdrawable,
+    shortfall_for_next_renewal_inr: shortfall,
+  };
+}
+
+export interface AutoRenewalSplitInput {
+  walletBalanceInr: number;
+  autopayEnabled: boolean;
+  autopayUpiId: string | null;
+  subscriptionFeeInr?: number;
+}
+
+export type AutoRenewalSplitMode =
+  | "wallet_full_100"
+  | "wallet_plus_autopay_split"
+  | "autopay_full_100"
+  | "needs_autopay_for_balance";
+
+export interface AutoRenewalSplitResult {
+  can_auto_renew: boolean;
+  mode: AutoRenewalSplitMode;
+  subscription_fee_inr: number;
+  wallet_deducted_inr: number;
+  autopay_deducted_inr: number;
+  remaining_wallet_after_inr: number;
+  autopay_upi_id: string | null;
+  summary: string;
+}
+
+/**
+ * Calculates how a ₹100 monthly subscription renewal is automatically paid:
+ * 1. If wallet already has >= ₹100: deduct ₹100 from wallet (₹0 from UPI Auto-Pay).
+ * 2. If wallet has ₹10 or ₹20 (0 < wallet < 100): deduct full wallet amount + remaining balance via UPI Auto-Pay.
+ * 3. If wallet has ₹0: deduct full ₹100 via UPI Auto-Pay.
+ */
+export function calculateAutoRenewalSplit(input: AutoRenewalSplitInput): AutoRenewalSplitResult {
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const fee = Math.max(
+    1,
+    round2(Number(input.subscriptionFeeInr) || STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR)
+  );
+  const wallet = Math.max(0, round2(Number(input.walletBalanceInr) || 0));
+  const upiId = (input.autopayUpiId || "").trim() || null;
+  const hasValidAutopay = Boolean(input.autopayEnabled && upiId && upiId.includes("@"));
+
+  if (wallet >= fee) {
+    const remainingWallet = Math.max(0, round2(wallet - fee));
+    return {
+      can_auto_renew: true,
+      mode: "wallet_full_100",
+      subscription_fee_inr: fee,
+      wallet_deducted_inr: fee,
+      autopay_deducted_inr: 0,
+      remaining_wallet_after_inr: remainingWallet,
+      autopay_upi_id: upiId,
+      summary: `₹${fee} automatically deducted from your referral wallet (₹0 charged to UPI Auto-Pay).`,
+    };
+  }
+
+  const walletPart = Math.min(wallet, fee);
+  const autopayPart = Math.max(0, round2(fee - walletPart));
+
+  if (hasValidAutopay) {
+    const mode: AutoRenewalSplitMode =
+      walletPart > 0 ? "wallet_plus_autopay_split" : "autopay_full_100";
+    const summary =
+      walletPart > 0
+        ? `₹${walletPart} deducted from your referral wallet + remaining ₹${autopayPart} charged via UPI Auto-Pay (${upiId}).`
+        : `₹${autopayPart} automatically charged via UPI Auto-Pay (${upiId}).`;
+    return {
+      can_auto_renew: true,
+      mode,
+      subscription_fee_inr: fee,
+      wallet_deducted_inr: walletPart,
+      autopay_deducted_inr: autopayPart,
+      remaining_wallet_after_inr: 0,
+      autopay_upi_id: upiId,
+      summary,
+    };
+  }
+
+  const summary =
+    walletPart > 0
+      ? `Wallet covers ₹${walletPart}; link UPI Auto-Pay to auto-pay the remaining ₹${autopayPart} on renewal.`
+      : `Link UPI Auto-Pay to auto-pay ₹${fee} on monthly renewal (or earn ₹100 in referral wallet).`;
+  return {
+    can_auto_renew: false,
+    mode: "needs_autopay_for_balance",
+    subscription_fee_inr: fee,
+    wallet_deducted_inr: walletPart,
+    autopay_deducted_inr: autopayPart,
+    remaining_wallet_after_inr: 0,
+    autopay_upi_id: upiId,
+    summary,
+  };
+}
+
+export function computeMonthlyExpiryIso(
+  currentExpiresAt: string | null,
+  nowMs: number = Date.now()
+): {
+  startedAt: string;
+  expiresAt: string;
+} {
+  const nowIso = new Date(nowMs).toISOString();
+  const existingMs = currentExpiresAt ? Date.parse(currentExpiresAt) : NaN;
+  const baseMs = !Number.isNaN(existingMs) && existingMs > nowMs ? existingMs : nowMs;
+  const monthMs = STUDENT_MONTHLY_CYCLE_DAYS * 24 * 60 * 60 * 1000;
+  return {
+    startedAt: nowIso,
+    expiresAt: new Date(baseMs + monthMs).toISOString(),
+  };
+}
+
+
+

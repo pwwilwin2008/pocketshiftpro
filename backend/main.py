@@ -299,7 +299,7 @@ def robots_txt(request: Request):
 @app.get("/sitemap.xml")
 def sitemap_xml(request: Request):
     origin = _safe_origin(request)
-    urls = ["/", "/student/", "/shopkeeper/", "/ai/", "/chat/"]
+    urls = ["/", "/student/", "/shopkeeper/", "/chat/"]
     body = "\n".join(
         [
             '<?xml version="1.0" encoding="UTF-8"?>',
@@ -1238,7 +1238,7 @@ _mount_static_if_exists("/assets", PROJECT_ROOT / "src" / "assets", html=False)
 _mount_static_if_exists("/shared", PROJECT_ROOT / "shared", html=False)
 _mount_static_if_exists("/student", PROJECT_ROOT / "student_app", html=True)
 _mount_static_if_exists("/shopkeeper", PROJECT_ROOT / "shopkeeper_app", html=True)
-_mount_static_if_exists("/ai", PROJECT_ROOT / "ai_app", html=True)
 _mount_static_if_exists("/chat", PROJECT_ROOT / "chat_app", html=True)
+_mount_static_if_exists("/ai", PROJECT_ROOT / "chat_app", html=True)
 _mount_static_if_exists("/admin-vault", PROJECT_ROOT / "admin_app", html=True)
 _mount_static_if_exists("/", PROJECT_ROOT / "web_landing", html=True)

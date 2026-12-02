@@ -4,7 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <link rel="icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" href="/shared/icons/apple-touch-icon.png" />
   <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#0d2369" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="PS Student" />
   <title>PocketShift — Student Portal &amp; Pocket UPI Wallet</title>
   <link rel="stylesheet" href="/shared/theme.css" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -30,7 +36,8 @@
 
       <div class="header-actions">
         <span id="i18nStatusIndicator" style="font-size:0.78rem; color:var(--brand-primary); font-weight:600;"></span>
-        <a href="/chat/" class="btn btn-outline btn-sm">Google Chat</a>
+        <button type="button" class="btn btn-primary btn-sm" data-pwa-install-btn data-pwa-role="student">Install Student App</button>
+        <a href="/chat/" class="btn btn-outline btn-sm">PocketShift AI</a>
         <select id="headerLangSelect" class="lang-select" aria-label="Select Language"></select>
         <span id="headerVerifiedBadge" class="hidden"></span>
         <button id="logoutBtn" class="btn btn-ghost btn-sm hidden" type="button">Logout</button>
@@ -97,6 +104,14 @@
               <input id="regSkills" type="text" placeholder="Billing, Canva, Delivery, Coding" />
             </div>
             <div class="form-group">
+              <label for="regBankUpi">Personal Bank UPI ID (For Instant Direct Shift Wages)</label>
+              <input id="regBankUpi" type="text" placeholder="e.g., yourname@okaxis, name@ybl" />
+            </div>
+            <div class="form-group">
+              <label for="regReferralCode">Friend's Referral Code (Optional)</label>
+              <input id="regReferralCode" type="text" placeholder="e.g., PSREF21122" class="mono" style="text-transform:uppercase;" />
+            </div>
+            <div class="form-group">
               <label for="regPassword">Create Password *</label>
               <div class="password-wrap">
                 <input id="regPassword" type="password" placeholder="Min 8 chars, letters &amp; numbers" autocomplete="new-password" />
@@ -112,7 +127,7 @@
             </div>
           </div>
           <p style="font-size:0.76rem; color:var(--text-muted); margin-bottom:12px;">
-            Password must be at least 8 characters and include both letters and numbers. Stored with salted encryption.
+            Shift wages go straight to your personal bank account via free Direct UPI (₹0 fees). Password must be at least 8 characters with letters and numbers.
           </p>
 
           <!-- Registration Auto-Pay Setup (₹100 / Year) -->
@@ -206,7 +221,11 @@
           <span class="mono" id="badgeReportsCount" style="font-size:0.75rem;">0</span>
         </button>
         <button type="button" class="sidebar-btn" data-view="viewWallet">
-          <span>Pocket UPI Wallet</span>
+          <span>Wallet &amp; Direct UPI</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewReferrals">
+          <span>Refer &amp; Earn Credits</span>
+          <span class="mono" id="badgeReferralCredits" style="font-size:0.75rem; color:var(--emerald);">₹0</span>
         </button>
         <button type="button" class="sidebar-btn" data-view="viewApps">
           <span>My Applications</span>
@@ -217,10 +236,10 @@
         </button>
 
         <div class="sidebar-section-label" style="margin-top:12px;">Switch Portal</div>
-        <a href="/chat/" class="sidebar-btn"><span>Google Chat</span></a>
-        <a href="/ai/" class="sidebar-btn"><span>PocketShift AI</span></a>
+        <a href="/chat/" class="sidebar-btn"><span>PocketShift AI</span></a>
         <a href="/" class="sidebar-btn"><span>Home Page</span></a>
         <a href="/shopkeeper/" class="sidebar-btn"><span>Merchant Console</span></a>
+        <button type="button" class="sidebar-btn" data-pwa-install-btn data-pwa-role="student"><span>Install Student App (Android/iOS)</span></button>
       </aside>
 
       <main class="workspace-main">
@@ -238,6 +257,9 @@
               <button id="openSubscriptionModalBtn" type="button" class="btn btn-primary btn-sm">
                 Activate / Renew ₹100/yr
               </button>
+              <button id="openRateShopModalBtn" type="button" class="btn btn-indigo btn-sm">
+                ★ Rate Shop (0★ / 5★)
+              </button>
               <button id="quickOpenQrBtn" type="button" class="btn btn-outline btn-sm">
                 Scan QR &amp; Pay
               </button>
@@ -246,26 +268,28 @@
 
           <div class="grid-4">
             <div class="kpi-card">
-              <span class="kpi-label">Pocket UPI Balance</span>
+              <span class="kpi-label">Direct Bank Wages Earned</span>
               <span id="kpiBalance" class="kpi-value mono">₹0</span>
-              <span id="kpiUpiHandle" class="kpi-sub mono" data-no-i18n="true"></span>
+              <span id="kpiUpiHandle" class="kpi-sub mono" data-no-i18n="true">Direct UPI · ₹0 Fee</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">Annual Membership</span>
+              <span class="kpi-label">Referral Wallet</span>
+              <span id="kpiCreditsBalance" class="kpi-value mono" style="color:var(--brand-primary);">₹0</span>
+              <span id="kpiCreditsSub" class="kpi-sub">First ₹100 for renewal</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Membership Status</span>
               <span id="kpiSubStatus" class="kpi-value" style="font-size:1.2rem;">Inactive</span>
-              <span id="kpiSubSub" class="kpi-sub">₹100 / 365-day year</span>
+              <span id="kpiSubSub" class="kpi-sub">₹100/mo · Use Credits or UPI</span>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">KYC Identity Status</span>
               <span id="kpiKycStatus" class="kpi-value" style="font-size:1.2rem;">Not Submitted</span>
               <span id="kpiKycSub" class="kpi-sub">Aadhaar / PAN / DL</span>
             </div>
-            <div class="kpi-card">
-              <span class="kpi-label">Approved Milestones</span>
-              <span id="kpiApprovedReports" class="kpi-value mono">0</span>
-              <span id="kpiApprovedSub" class="kpi-sub">Verified work progress</span>
-            </div>
           </div>
+          <span id="kpiApprovedReports" class="hidden">0</span>
+          <span id="kpiApprovedSub" class="hidden"></span>
 
           <!-- Actionable Gating Banner -->
           <div id="gatingBanner" class="notice notice-amber hidden" style="margin-top:16px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
@@ -422,29 +446,48 @@
           <div id="studentReportsList" style="display:flex; flex-direction:column; gap:14px;"></div>
         </section>
 
-        <!-- VIEW 4: POCKET UPI WALLET & REAL QR SCANNER -->
+        <!-- VIEW 4: RBI-COMPLIANT DIRECT BANK UPI EARNINGS DASHBOARD & POCKET SHIFT CREDITS -->
         <section id="viewWallet" class="student-view hidden">
+          <!-- Two-Track RBI Legal Model Banner -->
+          <div class="panel" style="margin-bottom:18px; border-color:rgba(16, 185, 129, 0.35);">
+            <span class="eyebrow eyebrow-emerald">100% RBI-Compliant Two-Track Money Model</span>
+            <h3 style="font-size:1.2rem; margin:4px 0 8px;">Direct Bank Wages (₹0 Fees) + Pocket Shift Credits</h3>
+            <div class="grid-2" style="gap:12px;">
+              <div class="notice notice-emerald" style="margin:0; font-size:0.82rem; line-height:1.5;">
+                <strong>1. Shift Wages — Direct Bank UPI (upi://pay):</strong> Merchants pay straight into your own bank account instantly. Spend anywhere or withdraw cash from an ATM right away with <strong>₹0 payout fees</strong>.
+              </div>
+              <div class="notice notice-brand" style="margin:0; font-size:0.82rem; line-height:1.5;">
+                <strong>2. Referral Wallet (First ₹100 Reserved · Above ₹100 Withdrawable):</strong> The first ₹100 is reserved for your automatic <strong>₹100/month renewal</strong> (if your wallet has ₹10–₹20, only the balance comes from Auto-Pay). Any money <strong>above ₹100</strong> can be withdrawn to your bank or used for any purpose!
+              </div>
+            </div>
+          </div>
+
           <div class="grid-2" style="margin-bottom:18px;">
-            <!-- Receive Real UPI QR Card -->
+            <!-- Student Personal Bank UPI Receive QR Card -->
             <div class="panel">
-              <span class="eyebrow eyebrow-emerald">Receive Payments</span>
-              <h3 style="font-size:1.2rem; margin:4px 0 8px;">Your Scannable Pocket UPI QR</h3>
-              <p style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:14px;">
-                Share this standard NPCI UPI QR code with customers or peers, or download it to test the scanner.
+              <span class="eyebrow eyebrow-emerald">Direct Bank Shift Wages (₹0 Fee)</span>
+              <h3 style="font-size:1.18rem; margin:4px 0 8px;">Your Personal Bank UPI ID &amp; QR</h3>
+              <p style="font-size:0.83rem; color:var(--text-secondary); margin-bottom:12px;">
+                Save your own bank UPI ID (GPay, PhonePe, Paytm, BHIM) so merchants pay shift wages straight into your bank account instantly.
               </p>
+
+              <div style="display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap;">
+                <input id="studentBankUpiInput" type="text" placeholder="e.g., rahul@okaxis or name@ybl" style="flex:1; min-width:180px;" />
+                <button id="saveStudentBankUpiBtn" type="button" class="btn btn-primary btn-sm">Save Bank UPI</button>
+              </div>
 
               <div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap;">
                 <div class="qr-display-box">
-                  <img id="studentReceiveQrImg" src="" alt="Your PocketShift Receive UPI QR Code" />
-                  <span id="studentReceiveUpiLabel" class="mono" style="font-size:0.78rem; color:var(--text-secondary);" data-no-i18n="true"></span>
+                  <img id="studentReceiveQrImg" src="" alt="Your Personal Bank Direct UPI QR Code" />
+                  <span id="studentReceiveUpiLabel" class="mono" style="font-size:0.78rem; color:var(--text-secondary); word-break:break-all;" data-no-i18n="true"></span>
                 </div>
                 <div style="flex:1; min-width:190px; display:flex; flex-direction:column; gap:10px;">
-                  <button id="downloadReceiveQrBtn" type="button" class="btn btn-outline btn-sm">Download QR PNG</button>
-                  <button id="openTopupModalBtn" type="button" class="btn btn-primary btn-sm">Add Funds via UPI QR / Razorpay</button>
+                  <button id="downloadReceiveQrBtn" type="button" class="btn btn-outline btn-sm">Download Bank UPI QR</button>
+                  <button id="openReferralsShortcutBtn" type="button" class="btn btn-indigo btn-sm">Refer Friends &amp; Earn Credits</button>
                   <div style="border-top:1px solid var(--border-subtle); padding-top:10px; margin-top:4px;">
-                    <label for="goalInput" style="font-size:0.78rem; font-weight:600; color:var(--text-secondary);">Monthly Savings Goal (₹)</label>
+                    <label for="goalInput" style="font-size:0.78rem; font-weight:600; color:var(--text-secondary);">Monthly Bank Earnings Goal (₹)</label>
                     <div style="display:flex; gap:8px; margin-top:6px;">
-                      <input id="goalInput" type="number" min="100" placeholder="3000" />
+                      <input id="goalInput" type="number" min="100" placeholder="3000" style="min-width:0; flex:1;" />
                       <button id="saveGoalBtn" type="button" class="btn btn-ghost btn-sm">Save</button>
                     </div>
                     <div class="progress-track" style="margin-top:10px;">
@@ -456,51 +499,121 @@
               </div>
             </div>
 
-            <!-- Send UPI & Real QR Scanner Card -->
-            <div class="panel">
-              <div class="item-header" style="margin-bottom:12px;">
-                <div>
-                  <span class="eyebrow">Instant Outgoing Payment</span>
-                  <h3 style="font-size:1.2rem; margin-top:4px;">Scan QR or Pay UPI ID</h3>
+            <!-- Pocket Shift Credits (Subscription-Only) + Free Direct UPI Link Generator -->
+            <div style="display:flex; flex-direction:column; gap:18px; min-width:0;">
+              <div class="panel" style="border-color:rgba(79, 70, 229, 0.3);">
+                <div class="item-header" style="margin-bottom:10px;">
+                  <div>
+                    <span class="eyebrow">First ₹100 Renewal Reserve · Above ₹100 Withdrawable</span>
+                    <h3 style="font-size:1.15rem; margin-top:2px;">Student Referral Wallet</h3>
+                  </div>
+                  <span id="walletCreditsAmount" class="mono" style="font-size:1.5rem; font-weight:800; color:var(--brand-primary);">₹0</span>
                 </div>
-                <button id="openQrScannerBtn" type="button" class="btn btn-indigo btn-sm">Open QR Scanner</button>
+
+                <div class="grid-2" style="gap:10px; margin-bottom:12px;">
+                  <div style="border:1px solid var(--border-subtle); border-radius:10px; padding:10px 12px; background:#f8fafc;">
+                    <div style="font-size:0.72rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">First ₹100 (Renewal Lock)</div>
+                    <div id="walletReservedAmount" class="mono" style="font-size:1.1rem; font-weight:800; color:var(--text-primary); margin-top:2px;">₹0 / ₹100</div>
+                    <div style="font-size:0.74rem; color:var(--text-secondary);">Auto-deducted for next month</div>
+                  </div>
+                  <div style="border:1px solid rgba(16,185,129,0.35); border-radius:10px; padding:10px 12px; background:#ecfdf5;">
+                    <div style="font-size:0.72rem; font-weight:700; color:#047857; text-transform:uppercase;">Withdrawable (Above ₹100)</div>
+                    <div id="walletWithdrawableAmount" class="mono" style="font-size:1.1rem; font-weight:800; color:var(--emerald); margin-top:2px;">₹0</div>
+                    <div style="font-size:0.74rem; color:#065f46;">Bank withdrawal or any purpose</div>
+                  </div>
+                </div>
+
+                <p id="walletCreditsNote" style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:8px;">
+                  First ₹100 cannot be withdrawn and auto-renews your ₹100/month plan. Balance above ₹100 is withdrawable for any purpose.
+                </p>
+                <div id="walletRenewalSplitNote" class="notice notice-brand" style="font-size:0.8rem; margin-bottom:12px; padding:10px 12px;">
+                  Auto-Renewal Split: calculating next ₹100/month renewal...
+                </div>
+
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+                  <button id="redeemCreditsSubBtn" type="button" class="btn btn-primary btn-sm" style="white-space:normal; text-align:center;">
+                    Renew ₹100/Mo Plan (Wallet + Auto-Pay)
+                  </button>
+                  <button id="openTopupModalBtn" type="button" class="btn btn-outline btn-sm" style="white-space:normal; text-align:center;">
+                    Pay via Direct UPI
+                  </button>
+                </div>
+
+                <!-- Withdraw / Use Referral Balance Above ₹100 -->
+                <div style="border-top:1px solid var(--border-subtle); padding-top:12px;">
+                  <div style="font-size:0.82rem; font-weight:700; color:var(--text-primary); margin-bottom:8px;">
+                    Withdraw or Use Referral Balance Above ₹100
+                  </div>
+                  <div class="grid-2" style="gap:8px; margin-bottom:8px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                      <label for="withdrawRefAmount" style="font-size:0.75rem;">Amount Above ₹100 (₹)</label>
+                      <input id="withdrawRefAmount" type="number" min="1" placeholder="e.g., 25" />
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                      <label for="withdrawRefUpi" style="font-size:0.75rem;">Bank / Any-Purpose UPI ID</label>
+                      <input id="withdrawRefUpi" type="text" placeholder="yourname@okaxis" />
+                    </div>
+                  </div>
+                  <div class="form-group" style="margin-bottom:8px;">
+                    <label for="withdrawRefNote" style="font-size:0.75rem;">Purpose Note (Optional)</label>
+                    <input id="withdrawRefNote" type="text" placeholder="Bank Withdrawal, Books, Recharge, Food" />
+                  </div>
+                  <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button id="withdrawRefBankBtn" type="button" class="btn btn-emerald btn-sm" style="flex:1;">
+                      Withdraw to Bank UPI
+                    </button>
+                    <button id="spendRefAnyPurposeBtn" type="button" class="btn btn-indigo btn-sm" style="flex:1;">
+                      Use for Any Purpose (UPI)
+                    </button>
+                  </div>
+                  <div id="withdrawRefLinksBox" class="notice notice-emerald hidden" style="margin-top:10px;"></div>
+                </div>
               </div>
 
-              <div class="form-group">
-                <label for="payRecipientUpi">Recipient UPI ID *</label>
-                <input id="payRecipientUpi" type="text" placeholder="Scan QR or enter merchant@okicici" />
-              </div>
-              <div class="grid-2">
-                <div class="form-group">
-                  <label for="payAmount">Amount (₹) *</label>
-                  <input id="payAmount" type="number" min="1" placeholder="e.g., 150" />
+              <!-- Direct Bank UPI Link & QR Scanner -->
+              <div class="panel">
+                <div class="item-header" style="margin-bottom:12px;">
+                  <div>
+                    <span class="eyebrow">Free Direct UPI Link (upi://pay)</span>
+                    <h3 style="font-size:1.15rem; margin-top:4px;">Scan QR or Open Direct UPI App</h3>
+                  </div>
+                  <button id="openQrScannerBtn" type="button" class="btn btn-indigo btn-sm">Open QR Scanner</button>
                 </div>
-                <div class="form-group">
-                  <label for="payNote">Payment Note</label>
-                  <input id="payNote" type="text" placeholder="Books, Canteen, Bus Pass" />
-                </div>
-              </div>
 
-              <button id="sendUpiPayBtn" type="button" class="btn btn-emerald" style="width:100%;">
-                Pay from Pocket UPI Wallet
-              </button>
-              <p style="font-size:0.76rem; color:var(--text-muted); margin-top:8px;">
-                Outgoing UPI/QR transfers require completed KYC Verification.
-              </p>
+                <div class="form-group">
+                  <label for="payRecipientUpi">Recipient UPI ID *</label>
+                  <input id="payRecipientUpi" type="text" placeholder="Scan QR or enter merchant@okicici" />
+                </div>
+                <div class="grid-2">
+                  <div class="form-group">
+                    <label for="payAmount">Amount (₹) *</label>
+                    <input id="payAmount" type="number" min="1" placeholder="e.g., 150" />
+                  </div>
+                  <div class="form-group">
+                    <label for="payNote">Payment Note</label>
+                    <input id="payNote" type="text" placeholder="Books, Canteen, Bus Pass" />
+                  </div>
+                </div>
+
+                <button id="sendUpiPayBtn" type="button" class="btn btn-emerald" style="width:100%;">
+                  Generate Free Direct UPI Pay Link (₹0 Fee)
+                </button>
+                <div id="studentDirectPayLinksBox" class="notice notice-emerald hidden" style="margin-top:12px;"></div>
+              </div>
             </div>
           </div>
 
-          <!-- Annual Membership & Auto-Pay Mandate Control -->
+          <!-- Membership Auto-Pay Control -->
           <div class="panel" style="margin-bottom:18px;">
             <div class="item-header" style="margin-bottom:12px;">
               <div>
-                <span class="eyebrow">Annual Membership · ₹100 / Year (365 Days)</span>
-                <h3 style="font-size:1.14rem; margin-top:2px;">Registration Auto-Pay Mandate</h3>
+                <span class="eyebrow">Student Subscription · ₹100/Month (Or Pay with Pocket Shift Credits)</span>
+                <h3 style="font-size:1.14rem; margin-top:2px;">UPI Auto-Pay Mandate</h3>
               </div>
               <span id="studentAutopayBadge" class="status-label">Not Configured</span>
             </div>
             <p id="studentAutopaySummary" style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:12px;">
-              Set up UPI Auto-Pay so your ₹100/year student annual membership renews automatically every 365 days.
+              Link your UPI ID for automatic renewals, or cover your ₹100/month subscription using Pocket Shift Credits earned from referrals.
             </p>
             <div class="grid-3" style="align-items:end;">
               <div class="form-group" style="margin-bottom:0;">
@@ -523,20 +636,97 @@
             </div>
           </div>
 
-          <!-- Transaction Ledger -->
+          <!-- Earnings & Credits Ledger -->
           <div class="panel">
-            <h3 style="font-size:1.12rem; margin-bottom:14px;">Wallet &amp; Annual Subscription Ledger</h3>
+            <h3 style="font-size:1.12rem; margin-bottom:14px;">Direct Bank Earnings &amp; Pocket Shift Credits Ledger</h3>
             <div id="walletTxList" style="display:flex; flex-direction:column; gap:10px;"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 4B: STUDENT REFER & EARN CREDITS -->
+        <section id="viewReferrals" class="student-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:14px;">
+              <div>
+                <span class="eyebrow eyebrow-emerald">Student Referral &amp; Earn Program</span>
+                <h3 style="font-size:1.25rem; margin-top:4px;">Invite Friends &amp; Earn Automatic Pocket Shift Credits</h3>
+              </div>
+              <button id="refRedeemSubBtn" type="button" class="btn btn-primary btn-sm">
+                Redeem ₹100 Credits for Subscription
+              </button>
+            </div>
+
+            <div class="notice notice-brand" style="margin-bottom:16px; font-size:0.88rem; line-height:1.55;">
+              <strong>Refer &amp; Earn up to ₹20 per friend!</strong> Share your referral code with classmates — earn <strong>up to ₹20</strong> automatically when a friend joins, and get <strong>₹25 directly</strong> for every <strong>10 students</strong> you refer. The first <strong>₹100</strong> in your wallet is reserved for automatic next-month renewal (if less than ₹100, the remaining balance is taken via UPI Auto-Pay); any balance <strong>above ₹100</strong> can be withdrawn to your bank or used for any purpose!
+            </div>
+
+            <div class="grid-4" style="margin-bottom:18px;">
+              <div class="kpi-card">
+                <span class="kpi-label">Referral Wallet</span>
+                <span id="refStatCredits" class="kpi-value mono" style="color:var(--brand-primary);">₹0</span>
+                <span id="refStatBreakdownSub" class="kpi-sub">First ₹100 reserved for renewal</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Withdrawable (Above ₹100)</span>
+                <span id="refStatWithdrawable" class="kpi-value mono" style="color:var(--emerald);">₹0</span>
+                <span class="kpi-sub">Bank or any-purpose spend</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Friends Referred</span>
+                <span id="refStatTotalCount" class="kpi-value mono">0</span>
+                <span id="refStatTotalEarned" class="kpi-sub">Total ₹0 earned</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">₹25 Direct Bonus</span>
+                <span id="refStatCycle" class="kpi-value mono">0 / 10</span>
+                <span class="kpi-sub">Every 10 students = ₹25</span>
+              </div>
+            </div>
+
+            <div style="border:1px solid var(--border-subtle); border-radius:14px; padding:16px; background:#f8fafc; margin-bottom:16px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+                <div>
+                  <div style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">Your Student Referral Code</div>
+                  <div id="myReferralCodeText" class="mono" style="font-size:1.55rem; font-weight:800; color:var(--text-primary); letter-spacing:0.06em; margin-top:2px;">PSREF...</div>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button id="copyRefCodeBtn" type="button" class="btn btn-primary btn-sm">Copy Code</button>
+                  <button id="copyRefLinkBtn" type="button" class="btn btn-outline btn-sm">Copy Invite Link</button>
+                  <a id="shareRefWhatsappBtn" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-emerald btn-sm">Share on WhatsApp</a>
+                </div>
+              </div>
+              <div style="margin-top:14px;">
+                <div style="display:flex; justify-content:space-between; font-size:0.8rem; margin-bottom:6px;">
+                  <span>Progress toward <strong>₹25 Direct Bonus</strong> (every 10 students)</span>
+                  <strong id="refCyclePctLabel" class="mono">0 / 10</strong>
+                </div>
+                <div class="progress-track">
+                  <div id="refCycleProgressFill" class="progress-fill" style="width:0%;"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3 style="font-size:1.12rem; margin-bottom:14px;">Your Automatic Referral Credit History</h3>
+            <div id="studentReferralsList" style="display:flex; flex-direction:column; gap:10px;"></div>
           </div>
         </section>
 
         <!-- VIEW 5: MY APPLICATIONS -->
         <section id="viewApps" class="student-view hidden">
           <div class="panel" style="margin-bottom:18px;">
-            <span class="eyebrow">Shift Lifecycle</span>
-            <h3 style="font-size:1.2rem; margin-top:4px;">My Shift Applications &amp; Check-In Verification</h3>
-            <p style="font-size:0.86rem; color:var(--text-secondary); margin-top:4px;">
-              Once accepted by a shop owner, you can call or WhatsApp them directly. When you arrive on site, ask the shop owner for your 4-digit Arrival OTP and enter it below to start the shift.
+            <div class="item-header" style="margin-bottom:8px;">
+              <div>
+                <span class="eyebrow">Shift Lifecycle &amp; Shop Ratings</span>
+                <h3 style="font-size:1.2rem; margin-top:4px;">My Shift Applications, Check-In &amp; Shop Rating (0★ / 5★)</h3>
+              </div>
+              <button id="appsOpenRateShopBtn" type="button" class="btn btn-indigo btn-sm">
+                ★ Rate a Shop You Visited
+              </button>
+            </div>
+            <p style="font-size:0.86rem; color:var(--text-secondary);">
+              Once accepted by a shop owner, you can call or WhatsApp them directly, verify your 4-digit Arrival OTP on site, and rate the shop (give <strong>5★</strong> if happy, or <strong>0★</strong> with a 100% private reason if you faced any problem from the merchant's side).
             </p>
           </div>
           <div id="myAppsList" style="display:flex; flex-direction:column; gap:14px;"></div>
@@ -774,6 +964,93 @@
     </div>
   </div>
 
+  <!-- STUDENT SHOP RATING & CONFIDENTIAL 0-STAR AI SAFETY MODAL -->
+  <div id="rateShopModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rateShopModalTitle">
+    <div class="modal-card" style="max-width:640px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow eyebrow-emerald">Student Workplace Rating &amp; AI Safety Shield</span>
+          <h3 id="rateShopModalTitle" style="font-size:1.22rem; margin-top:4px;">Rate Shop Experience (0★ Problem Faced / 5★ Happy)</h3>
+        </div>
+        <button id="closeRateShopModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close shop rating dialog">✕</button>
+      </div>
+
+      <div class="form-group">
+        <label for="rateShopSelect">Select Shop / Shift You Visited *</label>
+        <select id="rateShopSelect" class="input"></select>
+      </div>
+
+      <div class="form-group">
+        <label>How was your experience with this shop? *</label>
+        <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:10px; margin-top:6px;">
+          <button type="button" id="rateBtn5Star" class="btn btn-emerald" data-rate-stars="5" style="justify-content:center; padding:12px;">
+            ★★★★★ 5 Star — Happy with Shop
+          </button>
+          <button type="button" id="rateBtn0Star" class="btn btn-outline" data-rate-stars="0" style="justify-content:center; padding:12px; border-color:var(--danger); color:var(--danger);">
+            ☆ 0 Star — Faced a Problem
+          </button>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+          <button type="button" class="btn btn-ghost btn-sm" data-rate-stars="4">★★★★ 4★ Good</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-rate-stars="3">★★★ 3★ Average</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-rate-stars="2">★★ 2★ Below Avg</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-rate-stars="1">★ 1★ Poor</button>
+        </div>
+      </div>
+
+      <!-- 0-STAR PROBLEM & PRIVACY SHIELD SECTION -->
+      <div id="zeroStarProblemBox" class="hidden" style="border:1px solid rgba(239, 68, 68, 0.35); background:rgba(239, 68, 68, 0.05); border-radius:14px; padding:16px; margin-bottom:16px;">
+        <div class="notice notice-brand" style="margin-bottom:14px; font-size:0.84rem; line-height:1.5;">
+          <strong>🔒 100% Student Privacy Guarantee:</strong> The reason you give below is strictly your privacy — <strong>no merchant or public user can ever see the reason you write</strong>. Our AI Safety Engine automatically analyzes the problem, verifies whether the complaint is true, and takes necessary action if any merchant is misusing this opportunity:
+          <ul style="margin:6px 0 0 18px; padding:0;">
+            <li><strong>1st Verified Big Problem:</strong> Suspends the merchant account from posting any vacancy on this app or website for <strong>1 Year (365 days)</strong>.</li>
+            <li><strong>2nd Repeat Case from Same Merchant:</strong> Permanently blocks and suspends the merchant from our website and app.</li>
+          </ul>
+        </div>
+
+        <div class="grid-2" style="align-items:end;">
+          <div class="form-group">
+            <label for="rateMerchantSideSelect">Did you face this problem from the shop/merchant's side? *</label>
+            <select id="rateMerchantSideSelect" class="input">
+              <option value="yes">Yes — Problem faced from the shop/merchant's side</option>
+              <option value="no">No — Personal / external issue (not merchant's fault)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="rateProblemSeveritySelect">How serious was the problem? *</label>
+            <select id="rateProblemSeveritySelect" class="input">
+              <option value="big">Big Problem (Unpaid pay, harassment, fraud, unsafe/misuse)</option>
+              <option value="minor">Minor Problem (Small delay or minor misunderstanding)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="ratePrivateReasonInput">Confidential Reason (Private — Visible ONLY to AI Safety Engine) *</label>
+          <textarea
+            id="ratePrivateReasonInput"
+            rows="3"
+            placeholder="Describe what happened cleanly and truthfully (e.g., Shop owner refused to pay the promised ₹600 shift wage after I completed 6 hours of work / behaved abusively / misused student labor)..."
+          ></textarea>
+          <span style="font-size:0.75rem; color:var(--text-muted); margin-top:4px; display:block;">
+            Encrypted at rest. AI verifies factual truth before enforcing a 1-year or permanent suspension.
+          </span>
+        </div>
+      </div>
+
+      <div id="rateShopVerdictBanner" class="notice hidden" style="margin-bottom:14px;"></div>
+
+      <button id="submitShopRatingBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
+        Submit 5★ Happy Shop Rating
+      </button>
+
+      <div style="border-top:1px solid var(--border-subtle); margin-top:18px; padding-top:14px;">
+        <h4 style="font-size:0.95rem; margin-bottom:10px;">Your Recent Shop Ratings &amp; AI Safety Actions</h4>
+        <div id="studentPastReviewsList" style="display:flex; flex-direction:column; gap:8px; max-height:200px; overflow-y:auto;"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Mobile iOS & Android Bottom Navigation Bar -->
   <nav id="studentMobileNav" class="mobile-bottom-nav hidden" aria-label="Mobile Navigation">
     <button type="button" class="mobile-nav-btn active" data-view="viewOffline">
@@ -799,10 +1076,10 @@
   </nav>
 
   <script src="/shared/mobile.js"></script>
+  <script src="/shared/pwa_install.js"></script>
   <script src="/shared/ui.js"></script>
   <script src="/shared/i18n.js"></script>
   <script src="/shared/ai_fx.js"></script>
   <script src="js/student.js"></script>
-  <script src="/shared/ai_widget.js" data-default-mode="student"></script>
 </body>
 </html>
