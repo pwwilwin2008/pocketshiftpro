@@ -123,18 +123,18 @@
     if (currentUser.subscription_status === "active") {
       subStatusEl.textContent = "Active";
       subStatusEl.style.color = "var(--emerald)";
-      subSubEl.textContent = `${currentUser.subscription_days_remaining} days left (₹100/yr)`;
-      subBtn.textContent = "Renew ₹100/yr (+365d)";
+      subSubEl.textContent = `${currentUser.subscription_days_remaining} days left (₹100/mo)`;
+      subBtn.textContent = "Renew ₹100/mo (+30d)";
     } else if (currentUser.subscription_status === "expired") {
       subStatusEl.textContent = "Expired";
       subStatusEl.style.color = "var(--danger)";
-      subSubEl.textContent = "Renew ₹100/year to apply";
-      subBtn.textContent = "Renew ₹100/yr Plan";
+      subSubEl.textContent = "Renew ₹100/month to apply";
+      subBtn.textContent = "Renew ₹100/mo Plan";
     } else {
       subStatusEl.textContent = "Inactive";
       subStatusEl.style.color = "var(--amber)";
-      subSubEl.textContent = "₹100 / 365-day year";
-      subBtn.textContent = "Activate ₹100/yr Plan";
+      subSubEl.textContent = "₹100 / 30-day month";
+      subBtn.textContent = "Activate ₹100/mo Plan";
     }
 
     const kycEl = document.getElementById("kpiKycStatus");
@@ -167,9 +167,9 @@
     if (currentUser.subscription_status !== "active") {
       banner.classList.remove("hidden");
       bannerText.textContent =
-        "Your ₹100/year Student Annual Membership is inactive. Activate your 365-day pass via Razorpay or NPCI UPI QR to apply for shifts.";
-      bannerBtn.textContent = "Activate ₹100/yr Plan";
-      bannerBtn.onclick = () => openPaymentModal("student_annual_100");
+        "Your ₹100/month Student Membership is inactive. Activate your 30-day pass via Razorpay or NPCI UPI QR to apply for shifts.";
+      bannerBtn.textContent = "Activate ₹100/mo Plan";
+      bannerBtn.onclick = () => openPaymentModal("student_monthly_100");
     } else if (!isVerified) {
       banner.classList.remove("hidden");
       bannerText.textContent =
@@ -670,14 +670,14 @@
       badge.className = "status-label verified";
       const nextDate = currentUser.autopay_next_charge_at
         ? new Date(currentUser.autopay_next_charge_at).toLocaleDateString()
-        : "Next 365-day renewal";
+        : "Next 30-day renewal";
       summary.innerHTML = `Mandate <strong class="mono">${window.escapeHtml(
         currentUser.autopay_mandate_id || "ACTIVE"
       )}</strong> linked to <strong class="mono">${window.escapeHtml(
         currentUser.autopay_upi_id || ""
       )}</strong> (${window.escapeHtml(
         currentUser.autopay_upi_app || "UPI"
-      )}) · Next ₹100/year renewal: <strong>${window.escapeHtml(nextDate)}</strong>.`;
+      )}) · Next ₹100/month renewal: <strong>${window.escapeHtml(nextDate)}</strong>.`;
       if (toggleBtn) {
         toggleBtn.classList.remove("hidden");
         toggleBtn.textContent = "Pause Auto-Pay";
@@ -687,7 +687,7 @@
       badge.className = "status-label pending";
       summary.innerHTML = `Auto-Pay mandate on <strong class="mono">${window.escapeHtml(
         currentUser.autopay_upi_id
-      )}</strong> is paused. Resume anytime for automatic ₹100/year renewal.`;
+      )}</strong> is paused. Resume anytime for automatic ₹100/month renewal.`;
       if (toggleBtn) {
         toggleBtn.classList.remove("hidden");
         toggleBtn.textContent = "Resume Auto-Pay";
@@ -696,7 +696,7 @@
       badge.textContent = "Not Configured";
       badge.className = "status-label";
       summary.textContent =
-        "Set up UPI Auto-Pay so your ₹100/year (365-day) student annual membership renews automatically.";
+        "Set up UPI Auto-Pay so your ₹100/month (30-day) student membership renews automatically (using your referral wallet first, then UPI Auto-Pay for any balance).";
       toggleBtn?.classList.add("hidden");
     }
   }
@@ -1350,14 +1350,14 @@
 
     const gwAutopayWrap = document.getElementById("gwAutopayWrap");
     if (purpose === "student_annual_100" || purpose === "student_monthly_100") {
-      title.textContent = "Student Annual Membership — ₹100 / year";
+      title.textContent = "Student Monthly Membership — ₹100 / month";
       amtWrap.classList.add("hidden");
       gwAutopayWrap?.classList.remove("hidden");
       const senderInput = document.getElementById("checkoutSenderUpi");
       if (senderInput && currentUser?.autopay_upi_id) {
         senderInput.value = currentUser.autopay_upi_id;
       }
-      await createCheckoutOrder("student_annual_100", 100);
+      await createCheckoutOrder("student_monthly_100", 100);
     } else {
       title.textContent = "Add Money to Pocket UPI Wallet";
       amtWrap.classList.remove("hidden");
@@ -1381,8 +1381,8 @@
           currency: order.currency,
           name: "PocketShift India",
           description:
-            purpose === "student_annual_100"
-              ? "₹100/Year Annual Student Membership (365 Days)"
+            purpose === "student_monthly_100" || purpose === "student_annual_100"
+              ? "₹100/Month Student Membership (30 Days)"
               : "Pocket UPI Wallet Top-Up",
           order_id: order.order_id,
           prefill: order.customer,
@@ -1692,16 +1692,16 @@
         if (data.free_registration_applied) {
           window.psToast(
             data.free_registration_message ||
-              "Free 365-day annual student pass activated (₹0 paid)!",
+              "Free student pass activated (₹0 paid)!",
             "success"
           );
         } else {
           window.psToast(
-            "Student account created! Complete your ₹100/year annual registration payment below.",
+            "Student account created! Complete your ₹100/month registration payment below.",
             "success"
           );
-          // Automatically launch ₹100/year registration fee checkout modal right after signup
-          openPaymentModal("student_annual_100");
+          // Automatically launch ₹100/month registration fee checkout modal right after signup
+          openPaymentModal("student_monthly_100");
         }
       } catch (err) {
         window.psToast(err.message, "error");
@@ -1922,7 +1922,7 @@
 
     // Payment Modal Events
     document.getElementById("openSubscriptionModalBtn").addEventListener("click", () => {
-      openPaymentModal("student_annual_100");
+      openPaymentModal("student_monthly_100");
     });
     document.getElementById("openTopupModalBtn").addEventListener("click", () => {
       openPaymentModal("wallet_topup");

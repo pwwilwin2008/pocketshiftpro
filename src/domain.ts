@@ -1,5 +1,6 @@
 export type SubscriptionStatus = "inactive" | "active" | "expired";
 export type SubscriptionPlanType =
+  | "student_monthly_100"
   | "student_annual_100"
   | "merchant_year1_free"
   | "merchant_annual_100"
@@ -85,7 +86,7 @@ export function evaluateSubscription(
   }
 
   const studentPlan: SubscriptionPlanType =
-    planHint === "admin_free_annual" ? "admin_free_annual" : "student_annual_100";
+    planHint === "admin_free_annual" ? "admin_free_annual" : "student_monthly_100";
 
   if (!expiresAt) {
     return {

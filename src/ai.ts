@@ -679,7 +679,7 @@ function buildPocketShiftAiSystemPrompt(mode: PocketShiftAiMode, langName: strin
     `Format responses cleanly using standard Markdown (clear headings, concise bullet points, bold highlights, tables, and fenced code blocks with language tags when showing code). ` +
     `${modeGuidance} ` +
     `Accurate PocketShift platform facts (when asked about PocketShift): ` +
-    `1) Student Annual Membership is ₹100/year (365-day renewable pass, optional UPI Auto-Pay). ` +
+    `1) Student Membership is ₹100/month (30-day renewable pass, automatic referral wallet + UPI Auto-Pay renewal). ` +
     `2) Merchant Console is Year 1 Free (365 days), followed by ₹100/year from Year 2 (optional UPI Auto-Pay). ` +
     `3) Mandatory KYC uses an interactive tap-to-open flowchart (choose Aadhaar, PAN, or Driving Licence, enter the original number, and upload a photo proof) and issues a Verified Shield Badge upon approval. ` +
     `4) Google Sign-In strictly verifies role and only logs into existing accounts (never auto-creates accounts). ` +

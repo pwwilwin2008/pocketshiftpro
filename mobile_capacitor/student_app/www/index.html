@@ -13,6 +13,13 @@
   <meta name="apple-mobile-web-app-title" content="PS Student" />
   <title>PocketShift — Student Portal &amp; Pocket UPI Wallet</title>
   <link rel="stylesheet" href="./shared/theme.css" />
+  <script>
+    window.__psDeferredInstallPrompt = null;
+    window.addEventListener("beforeinstallprompt", function (e) {
+      e.preventDefault();
+      window.__psDeferredInstallPrompt = e;
+    });
+  </script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://checkout.razorpay.com/v1/checkout.js" async defer></script>
   <script src="./vendor/jsQR.js"></script>
@@ -48,12 +55,12 @@
     <div id="authSection" class="auth-wrapper">
       <div class="panel-dark" style="display:flex; flex-direction:column; justify-content:space-between; gap:20px;">
         <div>
-          <span class="eyebrow eyebrow-amber">Student Annual Pass · ₹100 / Year</span>
+          <span class="eyebrow eyebrow-amber">Student Monthly Pass · ₹100 / Month</span>
           <h1 style="font-size:2rem; line-height:1.12; margin:10px 0 12px;">
             Earn Verified Pocket Money &amp; Track Work Progress.
           </h1>
           <p style="font-size:0.93rem;">
-            Activate your ₹100/year annual membership (365 days) to apply to verified offline shifts and remote online tasks, visualize 30-day D3 Work Progress Reports, and use Pocket UPI Wallet.
+            Activate your ₹100/month student membership (30 days) to apply to verified offline shifts and remote online tasks, visualize 30-day D3 Work Progress Reports, and use Pocket UPI Wallet.
           </p>
         </div>
 
@@ -65,7 +72,7 @@
         />
 
         <div style="display:flex; flex-direction:column; gap:8px; font-size:0.84rem; color:var(--text-secondary);">
-          <div>✓ <strong>₹100 / year</strong> renewable 365-day pass with UPI Auto-Pay or Razorpay</div>
+          <div>✓ <strong>₹100 / month</strong> renewable 30-day pass with Referral Wallet &amp; UPI Auto-Pay</div>
           <div>✓ Built-in Pocket UPI Wallet with universal camera &amp; gallery QR scanner</div>
           <div>✓ Tap-to-open KYC Flowchart with Photo Proof + Real Call &amp; WhatsApp</div>
         </div>
@@ -130,14 +137,14 @@
             Shift wages go straight to your personal bank account via free Direct UPI (₹0 fees). Password must be at least 8 characters with letters and numbers.
           </p>
 
-          <!-- Registration Auto-Pay Setup (₹100 / Year) -->
+          <!-- Registration Auto-Pay Setup (₹100 / Month) -->
           <div class="autopay-card" style="margin-bottom:12px;">
             <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.84rem; font-weight:700; color:var(--text-primary);">
               <input id="regAutopayCheck" type="checkbox" checked style="width:17px; height:17px; margin-top:2px; accent-color:var(--brand-primary);" />
-              <span>Enable Auto-Pay for ₹100/Year Registration &amp; Annual Renewal (Recommended)</span>
+              <span>Enable Auto-Pay for ₹100/Month Registration &amp; Monthly Renewal (Recommended)</span>
             </label>
             <p style="font-size:0.77rem; color:var(--text-secondary); margin:4px 0 0 27px;">
-              Link your UPI ID once so your ₹100/year (365-day) student pass activates seamlessly and renews automatically without interruption. You can pause anytime.
+              Link your UPI ID once so your ₹100/month (30-day) student pass activates seamlessly and renews automatically (using your referral wallet first, then UPI Auto-Pay for any remaining balance). You can pause anytime.
             </p>
             <div id="regAutopayFields" class="grid-2" style="margin-top:10px;">
               <div class="form-group" style="margin-bottom:0;">
@@ -162,12 +169,12 @@
             <label for="regTermsCheck" style="cursor:pointer;">
               I have read and agree to the PocketShift
               <button id="openStudentTermsBtn" type="button" class="tc-link-btn">Terms &amp; Conditions</button>,
-              including the ₹100/year annual student membership terms, mandatory government ID + photo proof KYC verification, and workplace conduct policy.
+              including the ₹100/month student membership terms, mandatory government ID + photo proof KYC verification, and workplace conduct policy.
             </label>
           </div>
 
           <button id="studentRegisterBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
-            Create Student Account &amp; Proceed to ₹100/yr Payment
+            Create Student Account &amp; Proceed to ₹100/mo Payment
           </button>
         </div>
 
@@ -255,7 +262,7 @@
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button id="openSubscriptionModalBtn" type="button" class="btn btn-primary btn-sm">
-                Activate / Renew ₹100/yr
+                Activate / Renew ₹100/mo
               </button>
               <button id="openRateShopModalBtn" type="button" class="btn btn-indigo btn-sm">
                 ★ Rate Shop (0★ / 5★)
@@ -856,7 +863,7 @@
       <div class="modal-header">
         <div>
           <span class="eyebrow">Production Payment Gateway</span>
-          <h3 id="payModalTitle" style="font-size:1.25rem; margin-top:4px;">Student Annual Membership — ₹100 / year</h3>
+          <h3 id="payModalTitle" style="font-size:1.25rem; margin-top:4px;">Student Monthly Membership — ₹100 / month</h3>
         </div>
         <button id="closePaymentModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close payment checkout">✕</button>
       </div>
@@ -915,7 +922,7 @@
             </div>
             <label id="gwAutopayWrap" style="display:flex; align-items:center; gap:8px; margin-bottom:12px; font-size:0.82rem; font-weight:600; color:var(--text-primary); cursor:pointer;">
               <input id="gwEnableAutopayCheck" type="checkbox" checked style="width:16px; height:16px; accent-color:var(--brand-primary);" />
-              <span>Keep ₹100/year UPI Auto-Pay Mandate active for seamless annual renewal</span>
+              <span>Keep ₹100/month UPI Auto-Pay Mandate active for seamless monthly renewal</span>
             </label>
             <button id="verifyUtrPaymentBtn" type="button" class="btn btn-emerald btn-lg" style="width:100%;">
               Verify 12-Digit UTR &amp; Complete Settlement

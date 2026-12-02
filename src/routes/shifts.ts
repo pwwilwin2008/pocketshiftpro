@@ -382,7 +382,7 @@ shiftsRouter.post("/:shift_id/apply", requireAuth, (req: AuthenticatedRequest, r
   if (!isStudentSubscriptionActive(user)) {
     res.status(402).json({
       detail:
-        "Active ₹100/year Annual Student Membership (365 days) required. Activate or renew your annual plan to apply for shifts.",
+        "Active ₹100/month Student Membership (30 days) required. Activate or renew your monthly plan to apply for shifts.",
     });
     return;
   }

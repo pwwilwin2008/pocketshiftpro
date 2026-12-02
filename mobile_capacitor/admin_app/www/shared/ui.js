@@ -149,10 +149,10 @@
         </div>
         <div style="display:flex; flex-direction:column; gap:12px; font-size:0.86rem; color:var(--text-secondary); max-height:60vh; overflow-y:auto; padding-right:6px;">
           <p><strong>1. Account Eligibility &amp; Role Integrity:</strong> Each PocketShift account is strictly bound to either a Student or Merchant role with password protection. Providing false personal or business details may result in immediate account suspension.</p>
-          <p><strong>2. Membership &amp; Annual Auto-Pay:</strong> ${
+          <p><strong>2. Membership &amp; Auto-Pay:</strong> ${
             isMerchant
               ? "Merchant accounts receive Year 1 Free (365 days) from registration. Starting Year 2, continued access renews at ₹100/year (365 days). Enabling UPI Auto-Pay authorizes scheduled annual renewal at ₹100/year, which can be paused or updated anytime from your dashboard."
-              : "Student accounts require an annual ₹100/year membership (365 days) to apply for verified shifts and access full platform tools. Enabling UPI Auto-Pay authorizes automatic ₹100/year renewal, which can be paused or managed anytime from your dashboard."
+              : "Student accounts require a monthly ₹100/month membership (30 days) to apply for verified shifts and access full platform tools. Renewal deducts ₹100 automatically from your referral wallet first (with any remaining balance charged via UPI Auto-Pay), and Auto-Pay can be paused or managed anytime from your dashboard."
           }</p>
           <p><strong>3. Mandatory KYC &amp; Photo Proof Verification:</strong> Users must submit one valid Indian government ID (Aadhaar, PAN, or Driving Licence) along with a clear photo proof. All ID numbers are encrypted and photo proofs are stored in restricted private storage accessible solely for compliance verification.</p>
           <p><strong>4. Shift Conduct, Arrival OTP &amp; Work Reports:</strong> On-site attendance is verified using the Merchant's private 4-digit Arrival OTP. Students agree to submit truthful Work Progress Reports, and Merchants agree to fair evaluation and timely UPI settlement upon shift completion.</p>

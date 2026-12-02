@@ -91,7 +91,7 @@ export function buildFullWorkProgressAuditCsv(input: FullAuditCsvInput): string 
         ? sub.subscription_plan === "merchant_annual_100"
           ? `Merchant Annual ₹100/Year (${sub.subscription_status.toUpperCase()}, ${sub.subscription_days_remaining} days left)`
           : `Merchant Year 1 Free (${sub.subscription_status.toUpperCase()}, ${sub.subscription_days_remaining} days left · ₹100/Year from Year 2)`
-        : `Student Annual ₹100/Year (${sub.subscription_status.toUpperCase()}, ${sub.subscription_days_remaining} days left)`,
+        : `Student Monthly ₹100/Month (${sub.subscription_status.toUpperCase()}, ${sub.subscription_days_remaining} days left)`,
     ])
   );
   lines.push("");

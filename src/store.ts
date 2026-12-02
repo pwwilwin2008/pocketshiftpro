@@ -166,7 +166,7 @@ export interface WalletTransactionRecord {
 export interface PaymentOrderRecord {
   order_id: string;
   user_id: number;
-  purpose: "student_annual_100" | "merchant_annual_100" | "wallet_topup";
+  purpose: "student_monthly_100" | "student_annual_100" | "merchant_annual_100" | "wallet_topup";
   amount: number;
   mode: "live_razorpay" | "upi_direct_checkout";
   merchant_upi_id: string;
@@ -502,7 +502,7 @@ export function loadStoreFromDisk(): void {
               ? "admin_free_annual"
               : "merchant_year1_free";
       } else {
-        plan = u.subscription_waived_by_admin ? "admin_free_annual" : "student_annual_100";
+        plan = u.subscription_waived_by_admin ? "admin_free_annual" : "student_monthly_100";
       }
 
       const createdAtDate = new Date(u.created_at || Date.now());
@@ -571,8 +571,8 @@ export function loadStoreFromDisk(): void {
     }
     for (const t of parsed.transactions || []) {
       let cleanTitle = String(t.title || "");
-      if (/₹100\/Month|Student Membership \(30 Days\)/i.test(cleanTitle)) {
-        cleanTitle = "₹100/Year Student Annual Membership (365 Days)";
+      if (/₹100\/Year Student Annual Membership \(365 Days\)/i.test(cleanTitle)) {
+        cleanTitle = "₹100/Month Student Membership (30 Days)";
       }
       store.transactions.set(t.id, {
         ...t,
@@ -587,7 +587,7 @@ export function loadStoreFromDisk(): void {
           ? "wallet_topup"
           : o.purpose === "merchant_annual_100"
             ? "merchant_annual_100"
-            : "student_annual_100";
+            : "student_monthly_100";
       store.paymentOrders.set(o.order_id, {
         ...o,
         purpose: normalizedPurpose,
@@ -927,7 +927,7 @@ export function processDueStudentMonthlyRenewal(
 
   const cycle = computeMonthlyExpiryIso(user.subscription_expires_at, nowMs);
   user.pocket_shift_credits = split.remaining_wallet_after_inr;
-  user.subscription_plan = "student_annual_100";
+  user.subscription_plan = "student_monthly_100";
   user.subscription_started_at = cycle.startedAt;
   user.subscription_expires_at = cycle.expiresAt;
   user.registration_fee_paid = true;

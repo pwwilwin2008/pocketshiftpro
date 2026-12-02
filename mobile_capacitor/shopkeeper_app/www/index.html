@@ -13,6 +13,13 @@
   <meta name="apple-mobile-web-app-title" content="PS Merchant" />
   <title>PocketShift — Merchant Hiring &amp; UPI Console (Year 1 Free)</title>
   <link rel="stylesheet" href="./shared/theme.css" />
+  <script>
+    window.__psDeferredInstallPrompt = null;
+    window.addEventListener("beforeinstallprompt", function (e) {
+      e.preventDefault();
+      window.__psDeferredInstallPrompt = e;
+    });
+  </script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://checkout.razorpay.com/v1/checkout.js" async defer></script>
   <script src="./vendor/jsQR.js"></script>

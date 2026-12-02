@@ -961,7 +961,7 @@ adminRouter.post(
     res.json({
       message: store.adminConfig.free_registration_test_mode
         ? "Free Registration Test Mode ENABLED — normal Student/Merchant sign-ups now receive a ₹0 365-day pass automatically (KYC still requires Admin Panel approval)."
-        : "Free Registration Test Mode DISABLED — standard ₹100/year student checkout restored.",
+        : "Free Registration Test Mode DISABLED — standard ₹100/month student checkout restored.",
       test_mode: {
         free_registration_test_mode: store.adminConfig.free_registration_test_mode,
         free_test_auto_kyc: false,

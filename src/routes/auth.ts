@@ -186,7 +186,7 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
   }
   if (autopayEnabled && (!autopayUpiId.includes("@") || autopayUpiId.length < 5)) {
     res.status(400).json({
-      detail: "Enter a valid UPI ID (e.g., yourname@okaxis) to enable Auto-Pay for your ₹100/year membership.",
+      detail: "Enter a valid UPI ID (e.g., yourname@okaxis) to enable Auto-Pay for your ₹100/month membership.",
     });
     return;
   }
@@ -263,7 +263,7 @@ authRouter.post("/student-register", authRateLimit, (req: Request, res: Response
     bank_upi_id: bankUpiId,
     registration_completed: true,
     registration_fee_paid: freeMatch.waived,
-    subscription_plan: freeMatch.waived ? "admin_free_annual" : "student_annual_100",
+    subscription_plan: freeMatch.waived ? "admin_free_annual" : "student_monthly_100",
     subscription_started_at: freeCycle ? freeCycle.startedAt : null,
     subscription_expires_at: freeCycle ? freeCycle.expiresAt : null,
     subscription_waived_by_admin: freeMatch.waived,

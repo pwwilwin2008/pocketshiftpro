@@ -8,12 +8,12 @@ import {
   calculateCreditSubscriptionRedemption,
   calculateStudentReferralWalletBreakdown,
   computeAnnualExpiryIso,
+  computeMonthlyExpiryIso,
   generateStudentReferralCode,
   isValidUtrNumber,
   MERCHANT_ANNUAL_FEE_INR,
   normalizeUtrNumber,
   REFERRAL_STUDENT_MILESTONE_TRIGGER,
-  STUDENT_ANNUAL_FEE_INR,
   STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR,
 } from "../domain.ts";
 import {
@@ -46,9 +46,9 @@ function settleOrderForUser(
   order.paid_at = new Date();
 
   let msg: string;
-  if (order.purpose === "student_annual_100") {
-    const cycle = computeAnnualExpiryIso(user.subscription_expires_at);
-    user.subscription_plan = "student_annual_100";
+  if (order.purpose === "student_monthly_100" || order.purpose === "student_annual_100") {
+    const cycle = computeMonthlyExpiryIso(user.subscription_expires_at);
+    user.subscription_plan = "student_monthly_100";
     user.subscription_started_at = cycle.startedAt;
     user.subscription_expires_at = cycle.expiresAt;
     user.registration_fee_paid = true;
@@ -66,13 +66,13 @@ function settleOrderForUser(
     recordTransaction(
       user.id,
       "debit",
-      "₹100/Year Student Annual Membership (365 Days)",
-      STUDENT_ANNUAL_FEE_INR,
+      "₹100/Month Student Membership (30 Days)",
+      STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR,
       senderUpiId || user.upi_id,
       order.order_id,
       utrOrPaymentRef
     );
-    msg = `₹100/year Student Annual Membership active for 365 days (UTR/Ref: ${utrOrPaymentRef}).`;
+    msg = `₹100/month Student Membership active for 30 days (UTR/Ref: ${utrOrPaymentRef}).`;
   } else if (order.purpose === "merchant_annual_100") {
     const cycle = computeAnnualExpiryIso(user.subscription_expires_at);
     user.subscription_plan = "merchant_annual_100";
@@ -418,18 +418,18 @@ paymentsRouter.post(
     const user = req.currentUser!;
     const body = (req.body || {}) as Record<string, unknown>;
     const rawPurpose = String(body.purpose || "wallet_topup").trim();
-    const purpose: "student_annual_100" | "merchant_annual_100" | "wallet_topup" =
+    const purpose: "student_monthly_100" | "merchant_annual_100" | "wallet_topup" =
       rawPurpose === "merchant_annual_100"
         ? "merchant_annual_100"
-        : rawPurpose === "student_annual_100" ||
-            rawPurpose === "student_monthly_100" ||
+        : rawPurpose === "student_monthly_100" ||
+            rawPurpose === "student_annual_100" ||
             rawPurpose === "activation_100"
-          ? "student_annual_100"
+          ? "student_monthly_100"
           : "wallet_topup";
 
     const amount =
-      purpose === "student_annual_100"
-        ? STUDENT_ANNUAL_FEE_INR
+      purpose === "student_monthly_100"
+        ? STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR
         : purpose === "merchant_annual_100"
           ? MERCHANT_ANNUAL_FEE_INR
           : Number(body.amount);
@@ -443,8 +443,8 @@ paymentsRouter.post(
     const rzpSecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
     const receipt = `ps_${user.id}_${crypto.randomBytes(3).toString("hex")}`;
     const note =
-      purpose === "student_annual_100"
-        ? "PocketShift ₹100/Year Student Annual Membership (365 Days)"
+      purpose === "student_monthly_100"
+        ? "PocketShift ₹100/Month Student Membership (30 Days)"
         : purpose === "merchant_annual_100"
           ? "PocketShift ₹100/Year Merchant Annual Membership (365 Days)"
           : `PocketShift UPI Wallet TopUp #${user.id}`;
@@ -712,7 +712,7 @@ paymentsRouter.get("/wallet", requireAuth, (req: AuthenticatedRequest, res: Resp
   });
 });
 
-// Auto-Pay UPI Mandate Setup for Annual ₹100/Year Membership (Students & Merchants)
+// Auto-Pay UPI Mandate Setup (Students: ₹100/Month · Merchants: ₹100/Year starting Year 2)
 paymentsRouter.post("/autopay/setup", requireAuth, (req: AuthenticatedRequest, res: Response) => {
   const user = req.currentUser!;
   const body = (req.body || {}) as Record<string, unknown>;
@@ -725,21 +725,24 @@ paymentsRouter.post("/autopay/setup", requireAuth, (req: AuthenticatedRequest, r
   }
 
   const prefix = user.role === "shopkeeper" ? "M" : "S";
+  const fallbackNextExpiry =
+    user.role === "shopkeeper"
+      ? computeAnnualExpiryIso(null).expiresAt
+      : computeMonthlyExpiryIso(null).expiresAt;
   user.autopay_enabled = true;
   user.autopay_upi_id = autopayUpiId;
   user.autopay_upi_app = upiApp;
   user.autopay_mandate_id =
     user.autopay_mandate_id ||
     `PS-AUTOPAY-${prefix}${user.id}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-  user.autopay_next_charge_at =
-    user.subscription_expires_at || computeAnnualExpiryIso(null).expiresAt;
+  user.autopay_next_charge_at = user.subscription_expires_at || fallbackNextExpiry;
 
   saveStoreToDisk();
   res.json({
     message:
       user.role === "shopkeeper"
         ? `UPI Auto-Pay Mandate (${user.autopay_mandate_id}) enabled for ₹100/year starting Year 2.`
-        : `UPI Auto-Pay Mandate (${user.autopay_mandate_id}) enabled for ₹100/year annual renewal.`,
+        : `UPI Auto-Pay Mandate (${user.autopay_mandate_id}) enabled for ₹100/month automatic renewal.`,
     user: serializeUser(user),
   });
 });
@@ -755,11 +758,14 @@ paymentsRouter.post("/autopay/toggle", requireAuth, (req: AuthenticatedRequest, 
   user.autopay_enabled = enabled;
   if (enabled) {
     const prefix = user.role === "shopkeeper" ? "M" : "S";
+    const fallbackNextExpiry =
+      user.role === "shopkeeper"
+        ? computeAnnualExpiryIso(null).expiresAt
+        : computeMonthlyExpiryIso(null).expiresAt;
     user.autopay_mandate_id =
       user.autopay_mandate_id ||
       `PS-AUTOPAY-${prefix}${user.id}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-    user.autopay_next_charge_at =
-      user.subscription_expires_at || computeAnnualExpiryIso(null).expiresAt;
+    user.autopay_next_charge_at = user.subscription_expires_at || fallbackNextExpiry;
   }
   saveStoreToDisk();
   res.json({

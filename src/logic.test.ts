@@ -28,30 +28,32 @@ import {
   validatePan,
 } from "./kyc.ts";
 
-test("annual student & merchant subscriptions (Student ₹100/yr; Merchant Year 1 Free then ₹100/yr)", () => {
+test("student monthly & merchant annual subscriptions (Student ₹100/mo; Merchant Year 1 Free then ₹100/yr)", () => {
   const now = Date.UTC(2026, 5, 1, 12, 0, 0);
 
   const inactive = evaluateSubscription("student", null, null, now);
-  assert.equal(inactive.subscription_plan, "student_annual_100");
+  assert.equal(inactive.subscription_plan, "student_monthly_100");
   assert.equal(inactive.subscription_status, "inactive");
   assert.equal(inactive.is_active, false);
   assert.equal(inactive.subscription_days_remaining, 0);
 
-  const cycle = computeAnnualExpiryIso(null, now);
-  const active = evaluateSubscription("student", cycle.startedAt, cycle.expiresAt, now);
+  const monthlyCycle = computeMonthlyExpiryIso(null, now);
+  const active = evaluateSubscription("student", monthlyCycle.startedAt, monthlyCycle.expiresAt, now);
+  assert.equal(active.subscription_plan, "student_monthly_100");
   assert.equal(active.subscription_status, "active");
   assert.equal(active.is_active, true);
-  assert.equal(active.subscription_days_remaining, 365);
+  assert.equal(active.subscription_days_remaining, 30);
 
   const expired = evaluateSubscription(
     "student",
-    cycle.startedAt,
-    cycle.expiresAt,
-    now + 366 * 24 * 60 * 60 * 1000
+    monthlyCycle.startedAt,
+    monthlyCycle.expiresAt,
+    now + 31 * 24 * 60 * 60 * 1000
   );
   assert.equal(expired.subscription_status, "expired");
   assert.equal(expired.is_active, false);
 
+  const cycle = computeAnnualExpiryIso(null, now);
   // Merchant Year 1 Free (365 days), then expires after Year 1 -> requires ₹100/year renewal
   const merchantYear1 = evaluateSubscription(
     "shopkeeper",
@@ -245,9 +247,9 @@ test("buildFullWorkProgressAuditCsv generates formatted UTF-8 BOM CSV with annua
     skills: "Billing",
     registration_completed: true,
     registration_fee_paid: true,
-    subscription_plan: "student_annual_100" as const,
+    subscription_plan: "student_monthly_100" as const,
     subscription_started_at: now.toISOString(),
-    subscription_expires_at: new Date(now.getTime() + 365 * 24 * 3600 * 1000).toISOString(),
+    subscription_expires_at: new Date(now.getTime() + 30 * 24 * 3600 * 1000).toISOString(),
     subscription_waived_by_admin: false,
     terms_accepted: true,
     terms_accepted_at: now.toISOString(),
@@ -255,7 +257,7 @@ test("buildFullWorkProgressAuditCsv generates formatted UTF-8 BOM CSV with annua
     autopay_mandate_id: "PS-AUTOPAY-S2-ABC123",
     autopay_upi_id: "aarav@okaxis",
     autopay_upi_app: "GPay",
-    autopay_next_charge_at: new Date(now.getTime() + 365 * 24 * 3600 * 1000).toISOString(),
+    autopay_next_charge_at: new Date(now.getTime() + 30 * 24 * 3600 * 1000).toISOString(),
     upi_id: "9847001122@pocketshift",
     wallet_balance: 500,
     pocket_goal: 3000,
@@ -294,7 +296,7 @@ test("buildFullWorkProgressAuditCsv generates formatted UTF-8 BOM CSV with annua
   });
 
   assert.equal(csv.startsWith("\uFEFF"), true);
-  assert.ok(csv.includes("Student Annual ₹100/Year (ACTIVE, 365 days left)"));
+  assert.ok(csv.includes("Student Monthly ₹100/Month (ACTIVE, 30 days left)"));
   assert.ok(csv.includes("VERIFIED (Shield Active)"));
 });
 

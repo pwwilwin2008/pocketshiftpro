@@ -313,7 +313,8 @@ app.get("/api/mobile-config", (_req: Request, res: Response) => {
     platforms: ["ios", "android"],
     student_app_id: "com.pocketshift.student",
     merchant_app_id: "com.pocketshift.merchant",
-    annual_student_fee_inr: 100,
+    monthly_student_fee_inr: 100,
+    student_cycle_days: 30,
     merchant_first_year_free: true,
     annual_merchant_renewal_fee_inr: 100,
     annual_cycle_days: 365,
@@ -340,6 +341,71 @@ const shopkeeperDir = path.join(BASE_DIR, "shopkeeper_app");
 const chatDir = path.join(BASE_DIR, "chat_app");
 const adminDir = path.join(BASE_DIR, "admin_app");
 const landingDir = path.join(BASE_DIR, "web_landing");
+
+// Explicit PWA Service Worker & Web App Manifest headers for reliable one-tap direct installation
+app.get("/sw.js", (_req: Request, res: Response) => {
+  const swPath = path.join(landingDir, "sw.js");
+  if (fs.existsSync(swPath)) {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Service-Worker-Allowed", "/");
+    res.sendFile(swPath);
+  } else {
+    res.status(404).end();
+  }
+});
+app.get("/manifest.json", (_req: Request, res: Response) => {
+  const manifestPath = path.join(landingDir, "manifest.json");
+  if (fs.existsSync(manifestPath)) {
+    res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    res.sendFile(manifestPath);
+  } else {
+    res.status(404).end();
+  }
+});
+app.get("/student/sw.js", (_req: Request, res: Response) => {
+  const swPath = path.join(studentDir, "sw.js");
+  if (fs.existsSync(swPath)) {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Service-Worker-Allowed", "/student/");
+    res.sendFile(swPath);
+  } else {
+    res.status(404).end();
+  }
+});
+app.get("/student/manifest.json", (_req: Request, res: Response) => {
+  const manifestPath = path.join(studentDir, "manifest.json");
+  if (fs.existsSync(manifestPath)) {
+    res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    res.sendFile(manifestPath);
+  } else {
+    res.status(404).end();
+  }
+});
+app.get("/shopkeeper/sw.js", (_req: Request, res: Response) => {
+  const swPath = path.join(shopkeeperDir, "sw.js");
+  if (fs.existsSync(swPath)) {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Service-Worker-Allowed", "/shopkeeper/");
+    res.sendFile(swPath);
+  } else {
+    res.status(404).end();
+  }
+});
+app.get("/shopkeeper/manifest.json", (_req: Request, res: Response) => {
+  const manifestPath = path.join(shopkeeperDir, "manifest.json");
+  if (fs.existsSync(manifestPath)) {
+    res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    res.sendFile(manifestPath);
+  } else {
+    res.status(404).end();
+  }
+});
 
 if (fs.existsSync(assetsDir)) {
   app.use("/assets", express.static(assetsDir, { maxAge: "1d" }));

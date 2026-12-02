@@ -1,6 +1,6 @@
-/* PocketShift — Universal Android & iOS Installable App Helper (Student & Merchant PWAs) */
+/* PocketShift — Direct One-Tap PWA Install Helper (Zero Redirect from Landing Page) */
 (function () {
-  let deferredPrompt = null;
+  let deferredPrompt = window.__psDeferredInstallPrompt || null;
   let isInstalled = false;
 
   function checkStandalone() {
@@ -17,26 +17,66 @@
     return "desktop";
   }
 
+  function isEmbeddedIframe() {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  }
+
   isInstalled = checkStandalone();
+
+  function updateInstallButtonsState() {
+    document.querySelectorAll("[data-pwa-install-btn]").forEach((btn) => {
+      if (isInstalled) {
+        if (btn.dataset.pwaKeepVisible === "true") {
+          btn.textContent = "Installed on Home Screen ✓";
+          btn.disabled = true;
+          btn.classList.remove("hidden");
+        } else {
+          btn.classList.add("hidden");
+        }
+        return;
+      }
+
+      btn.classList.remove("hidden");
+      btn.disabled = false;
+      if (deferredPrompt && btn.dataset.pwaReadyLabel) {
+        btn.textContent = btn.dataset.pwaReadyLabel;
+      }
+    });
+
+    const statusBadge = document.getElementById("pwaDirectInstallStatus");
+    if (statusBadge) {
+      if (isInstalled) {
+        statusBadge.textContent = "PocketShift is installed on your home screen.";
+      } else if (deferredPrompt) {
+        statusBadge.textContent = "One-tap direct install ready — tap Install App to add to your home screen now.";
+      } else if (detectPlatform() === "ios") {
+        statusBadge.textContent = "iPhone / iPad: Tap Install App for 2-tap Safari Home Screen setup.";
+      }
+    }
+  }
 
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
     deferredPrompt = e;
-    document.querySelectorAll("[data-pwa-install-btn]").forEach((btn) => {
-      if (!isInstalled) btn.classList.remove("hidden");
-    });
+    window.__psDeferredInstallPrompt = e;
+    updateInstallButtonsState();
   });
 
   window.addEventListener("appinstalled", () => {
     isInstalled = true;
     deferredPrompt = null;
-    document.querySelectorAll("[data-pwa-install-btn]").forEach((btn) => {
-      btn.textContent = "App Installed ✓";
-      btn.disabled = true;
-    });
+    window.__psDeferredInstallPrompt = null;
+    updateInstallButtonsState();
+    if (typeof window.psToast === "function") {
+      window.psToast("PocketShift installed to your Home Screen!", "success");
+    }
   });
 
-  // Register Service Worker for the current portal scope (/student/ or /shopkeeper/)
+  // Register Service Worker for the landing page (/) and portal scopes
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
       const path = window.location.pathname || "/";
@@ -44,9 +84,30 @@
         navigator.serviceWorker.register("/student/sw.js", { scope: "/student/" }).catch(() => {});
       } else if (path.startsWith("/shopkeeper")) {
         navigator.serviceWorker.register("/shopkeeper/sw.js", { scope: "/shopkeeper/" }).catch(() => {});
+      } else {
+        navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
       }
     });
   }
+
+  // Non-intrusive offline connectivity indicator
+  function ensureOfflineBanner() {
+    let banner = document.getElementById("psOfflineBanner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "psOfflineBanner";
+      banner.setAttribute("role", "status");
+      banner.style.cssText =
+        "position:fixed;bottom:16px;left:16px;z-index:9998;display:none;align-items:center;gap:8px;padding:8px 14px;border-radius:10px;background:#d97706;color:#ffffff;font-size:0.8rem;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,0.35);";
+      banner.innerHTML =
+        '<span style="width:8px;height:8px;border-radius:999px;background:#fff;display:inline-block;"></span><span>Offline Mode — Cached app ready</span>';
+      document.body.appendChild(banner);
+    }
+    banner.style.display = navigator.onLine ? "none" : "flex";
+  }
+
+  window.addEventListener("online", ensureOfflineBanner);
+  window.addEventListener("offline", ensureOfflineBanner);
 
   function ensureInstallModal() {
     let modal = document.getElementById("psPwaInstallModal");
@@ -54,13 +115,16 @@
 
     modal = document.createElement("div");
     modal.id = "psPwaInstallModal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-labelledby", "psPwaModalTitle");
     modal.style.cssText =
       "position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.78);backdrop-filter:blur(4px);display:none;align-items:center;justify-content:center;padding:16px;";
     modal.innerHTML = `
-      <div style="width:100%;max-width:460px;background:#0f172a;border:1px solid rgba(148,163,184,0.35);border-radius:16px;padding:22px;color:#f8fafc;box-shadow:0 24px 64px rgba(0,0,0,0.55);">
+      <div style="width:100%;max-width:440px;background:#0f172a;border:1px solid rgba(148,163,184,0.35);border-radius:16px;padding:22px;color:#f8fafc;box-shadow:0 24px 64px rgba(0,0,0,0.55);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;">
-          <h3 id="psPwaModalTitle" style="margin:0;font-size:1.18rem;font-weight:800;color:#ffffff;">Install PocketShift App</h3>
-          <button id="psPwaModalClose" type="button" style="background:rgba(148,163,184,0.16);border:1px solid rgba(148,163,184,0.3);color:#f8fafc;border-radius:8px;padding:4px 10px;cursor:pointer;">✕</button>
+          <h3 id="psPwaModalTitle" style="margin:0;font-size:1.15rem;font-weight:800;color:#ffffff;">Add PocketShift to Home Screen</h3>
+          <button id="psPwaModalClose" type="button" aria-label="Close install instructions" style="background:rgba(148,163,184,0.16);border:1px solid rgba(148,163,184,0.3);color:#f8fafc;border-radius:8px;padding:4px 10px;cursor:pointer;">✕</button>
         </div>
         <div id="psPwaModalBody" style="font-size:0.9rem;line-height:1.58;color:#cbd5e1;"></div>
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
@@ -81,45 +145,44 @@
     return modal;
   }
 
+  // Zero-redirect in-place guide (used ONLY when browser cannot open native one-tap dialog, e.g., iOS Safari or iframe)
   function showInstallGuide(role, targetPlatform) {
-    const isMerchant = role === "merchant" || role === "shopkeeper";
-    const appTitle = isMerchant ? "PocketShift Merchant App" : "PocketShift Student App";
-    const appPath = isMerchant ? "/shopkeeper/" : "/student/";
-    const onCorrectPortal = window.location.pathname.startsWith(appPath);
+    const appTitle =
+      role === "merchant" || role === "shopkeeper"
+        ? "PocketShift Merchant App"
+        : role === "student"
+          ? "PocketShift Student App"
+          : "PocketShift App";
     const plat = targetPlatform || detectPlatform();
+    const inFrame = isEmbeddedIframe();
 
     const modal = ensureInstallModal();
     const titleEl = modal.querySelector("#psPwaModalTitle");
     const bodyEl = modal.querySelector("#psPwaModalBody");
     titleEl.textContent = `Install ${appTitle}`;
 
-    const portalBtnHtml = !onCorrectPortal
-      ? `<div style="margin-top:14px;">
-           <a href="${appPath}?install=1" class="btn btn-primary btn-sm" style="width:100%;justify-content:center;text-decoration:none;">
-             Open ${appTitle} to Install Now →
-           </a>
-         </div>`
-      : "";
-
     if (plat === "ios") {
       bodyEl.innerHTML = `
-        <p style="margin:0 0 10px;">Install <strong>${appTitle}</strong> on your iPhone or iPad Home Screen:</p>
+        <p style="margin:0 0 10px;">Add <strong>${appTitle}</strong> straight to your iPhone or iPad Home Screen right from this page:</p>
         <ol style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
-          <li>Open <strong>${appTitle}</strong> (<code>${appPath}</code>) in <strong>Safari</strong>.</li>
           <li>Tap the <strong>Share</strong> button <span style="display:inline-block;padding:1px 6px;border-radius:5px;background:rgba(255,255,255,0.12);">⬆</span> at the bottom of Safari.</li>
-          <li>Scroll down and tap <strong>Add to Home Screen</strong>, then tap <strong>Add</strong>.</li>
+          <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+          <li>Tap <strong>Add</strong> — PocketShift appears right on your Home Screen like a native app.</li>
         </ol>
-        ${portalBtnHtml}
+      `;
+    } else if (inFrame) {
+      bodyEl.innerHTML = `
+        <p style="margin:0 0 10px;">You are currently viewing inside an embedded preview frame, where browsers pause the one-tap install popup.</p>
+        <p style="margin:0;">Open this website directly in <strong>Google Chrome</strong> (Android/Desktop) or <strong>Safari</strong> (iPhone), then tap <strong>Install App</strong> on this page to add PocketShift straight to your Home Screen.</p>
       `;
     } else {
       bodyEl.innerHTML = `
-        <p style="margin:0 0 10px;">Install <strong>${appTitle}</strong> on Android or Desktop:</p>
+        <p style="margin:0 0 10px;">Install <strong>${appTitle}</strong> directly to your Home Screen from this page (no Play Store needed):</p>
         <ol style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
-          <li>Open <strong>${appTitle}</strong> (<code>${appPath}</code>) in <strong>Google Chrome</strong> or Edge.</li>
-          <li>Tap the <strong>Install App</strong> button in the top bar (or open the browser menu <strong>⋮</strong> and tap <strong>Install app / Add to Home screen</strong>).</li>
-          <li>Confirm to launch <strong>${appTitle}</strong> as a full-screen standalone app.</li>
+          <li>Tap your browser menu <strong>⋮</strong> (top right of Chrome / Edge) or the <strong>Install icon</strong> in the address bar.</li>
+          <li>Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
+          <li>Tap <strong>Install</strong> — PocketShift installs straight onto your phone Home Screen.</li>
         </ol>
-        ${portalBtnHtml}
       `;
     }
 
@@ -127,52 +190,62 @@
   }
 
   async function triggerInstall(role, preferredPlatform) {
-    const isMerchant = role === "merchant" || role === "shopkeeper";
-    const appPath = isMerchant ? "/shopkeeper/" : "/student/";
-    const onCorrectPortal = window.location.pathname.startsWith(appPath);
+    if (isInstalled) {
+      if (typeof window.psToast === "function") {
+        window.psToast("PocketShift is already installed on your Home Screen.", "success");
+      }
+      return true;
+    }
 
-    // If native beforeinstallprompt is ready on the current portal and user didn't specifically ask for iOS steps
-    if (deferredPrompt && onCorrectPortal && preferredPlatform !== "ios") {
+    // Check global early-captured prompt in case beforeinstallprompt fired before this script loaded
+    if (!deferredPrompt && window.__psDeferredInstallPrompt) {
+      deferredPrompt = window.__psDeferredInstallPrompt;
+    }
+
+    // DIRECT ONE-TAP INSTALL RIGHT ON THE CURRENT PAGE (Landing Page, Student, or Merchant) — ZERO REDIRECT
+    if (deferredPrompt && preferredPlatform !== "ios") {
       try {
-        await deferredPrompt.prompt();
-        const choice = await deferredPrompt.userChoice;
+        const promptEvent = deferredPrompt;
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
         if (choice && choice.outcome === "accepted") {
           isInstalled = true;
           deferredPrompt = null;
+          window.__psDeferredInstallPrompt = null;
+          updateInstallButtonsState();
+          if (typeof window.psToast === "function") {
+            window.psToast("Installing PocketShift to your Home Screen...", "success");
+          }
           return true;
         }
-      } catch {}
+        // User dismissed native dialog — clear consumed prompt
+        deferredPrompt = null;
+        window.__psDeferredInstallPrompt = null;
+        return false;
+      } catch {
+        // Fall through to in-place guide below (still zero redirect)
+      }
     }
 
-    showInstallGuide(role, preferredPlatform);
+    showInstallGuide(role || "app", preferredPlatform);
     return false;
   }
 
   function wireInstallButtons() {
+    ensureOfflineBanner();
+    updateInstallButtonsState();
+
     document.querySelectorAll("[data-pwa-install-btn]").forEach((btn) => {
       if (btn.dataset.pwaWired === "true") return;
       btn.dataset.pwaWired = "true";
 
-      if (isInstalled) {
-        btn.classList.add("hidden");
-        return;
-      }
-
       btn.addEventListener("click", (e) => {
         e.preventDefault();
-        const role = btn.getAttribute("data-pwa-role") || "student";
+        const role = btn.getAttribute("data-pwa-role") || "app";
         const platform = btn.getAttribute("data-pwa-platform") || "";
         triggerInstall(role, platform);
       });
     });
-
-    // Auto-open install prompt/guide if navigated with ?install=1
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("install") === "1" && !isInstalled) {
-      const role = window.location.pathname.startsWith("/shopkeeper") ? "merchant" : "student";
-      const plat = params.get("platform") || "";
-      setTimeout(() => triggerInstall(role, plat), 350);
-    }
   }
 
   if (document.readyState === "loading") {
@@ -185,5 +258,6 @@
     triggerInstall,
     showInstallGuide,
     isInstalled: () => isInstalled,
+    canPromptDirectly: () => Boolean(deferredPrompt || window.__psDeferredInstallPrompt),
   };
 })();
