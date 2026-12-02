@@ -71,15 +71,18 @@ function buildBundle(target) {
   copyRecursive(path.join(ROOT, "src", "assets"), path.join(outDir, "assets"));
 
   // 5. Rewrite root-absolute asset URLs to relative paths for Capacitor iOS/Android WebView
+  //    and mark native app mode so neither Student nor Merchant native app ever shows a landing page.
   const indexPath = path.join(outDir, "index.html");
   if (fs.existsSync(indexPath)) {
     let html = fs.readFileSync(indexPath, "utf8");
     html = html
+      .replace("<head>", "<head>\n  <script>window.__PS_NATIVE_APP__ = true;</script>")
       .replaceAll('href="/shared/', 'href="./shared/')
       .replaceAll('src="/shared/', 'src="./shared/')
       .replaceAll('src="/vendor/', 'src="./vendor/')
       .replaceAll('href="/assets/', 'href="./assets/')
-      .replaceAll('src="/assets/', 'src="./assets/');
+      .replaceAll('src="/assets/', 'src="./assets/')
+      .replaceAll('href="/" class="brand-link"', 'href="#top" class="brand-link"');
     fs.writeFileSync(indexPath, html, "utf8");
   }
 

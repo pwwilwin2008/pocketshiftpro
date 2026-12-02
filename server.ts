@@ -342,7 +342,8 @@ const chatDir = path.join(BASE_DIR, "chat_app");
 const adminDir = path.join(BASE_DIR, "admin_app");
 const landingDir = path.join(BASE_DIR, "web_landing");
 
-// Explicit PWA Service Worker & Web App Manifest headers for reliable one-tap direct installation
+// Explicit PWA Service Worker, Manifest, Install Script & HTML no-cache headers
+// Ensures mobile browsers always load the latest zero-redirect direct install script & real PocketShift logo
 app.get("/sw.js", (_req: Request, res: Response) => {
   const swPath = path.join(landingDir, "sw.js");
   if (fs.existsSync(swPath)) {
@@ -358,8 +359,18 @@ app.get("/manifest.json", (_req: Request, res: Response) => {
   const manifestPath = path.join(landingDir, "manifest.json");
   if (fs.existsSync(manifestPath)) {
     res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     res.sendFile(manifestPath);
+  } else {
+    res.status(404).end();
+  }
+});
+app.get("/shared/pwa_install.js", (_req: Request, res: Response) => {
+  const pwaScriptPath = path.join(sharedDir, "pwa_install.js");
+  if (fs.existsSync(pwaScriptPath)) {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.sendFile(pwaScriptPath);
   } else {
     res.status(404).end();
   }
@@ -379,7 +390,7 @@ app.get("/student/manifest.json", (_req: Request, res: Response) => {
   const manifestPath = path.join(studentDir, "manifest.json");
   if (fs.existsSync(manifestPath)) {
     res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     res.sendFile(manifestPath);
   } else {
     res.status(404).end();
@@ -400,28 +411,44 @@ app.get("/shopkeeper/manifest.json", (_req: Request, res: Response) => {
   const manifestPath = path.join(shopkeeperDir, "manifest.json");
   if (fs.existsSync(manifestPath)) {
     res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     res.sendFile(manifestPath);
   } else {
     res.status(404).end();
   }
 });
 
+// Prevent mobile browsers from caching HTML shells with stale PWA install buttons
+const noCacheHtmlHeaders = (res: Response, filePath: string) => {
+  if (filePath.endsWith(".html")) {
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  }
+};
+
 if (fs.existsSync(assetsDir)) {
   app.use("/assets", express.static(assetsDir, { maxAge: "1d" }));
 }
 if (fs.existsSync(sharedDir)) {
-  app.use("/shared", express.static(sharedDir, { maxAge: "1h" }));
+  app.use(
+    "/shared/icons",
+    express.static(path.join(sharedDir, "icons"), {
+      maxAge: 0,
+      setHeaders: (res) => {
+        res.setHeader("Cache-Control", "no-cache, must-revalidate");
+      },
+    })
+  );
+  app.use("/shared", express.static(sharedDir, { maxAge: "5m" }));
 }
 if (fs.existsSync(studentDir)) {
-  app.use("/student", express.static(studentDir, { index: "index.html" }));
+  app.use("/student", express.static(studentDir, { index: "index.html", setHeaders: noCacheHtmlHeaders }));
 }
 if (fs.existsSync(shopkeeperDir)) {
-  app.use("/shopkeeper", express.static(shopkeeperDir, { index: "index.html" }));
+  app.use("/shopkeeper", express.static(shopkeeperDir, { index: "index.html", setHeaders: noCacheHtmlHeaders }));
 }
 if (fs.existsSync(chatDir)) {
-  app.use("/chat", express.static(chatDir, { index: "index.html" }));
-  app.use("/ai", express.static(chatDir, { index: "index.html" }));
+  app.use("/chat", express.static(chatDir, { index: "index.html", setHeaders: noCacheHtmlHeaders }));
+  app.use("/ai", express.static(chatDir, { index: "index.html", setHeaders: noCacheHtmlHeaders }));
 }
 if (fs.existsSync(adminDir)) {
   // Private Owner Admin Vault — intentionally never linked from any public page
@@ -430,10 +457,77 @@ if (fs.existsSync(adminDir)) {
     res.setHeader("Cache-Control", "no-store");
     next();
   });
-  app.use("/admin-vault", express.static(adminDir, { index: "index.html" }));
+  app.use("/admin-vault", express.static(adminDir, { index: "index.html", setHeaders: noCacheHtmlHeaders }));
 }
+// Google Play Store (TWA / Android App Links) & Apple iOS Universal Links verification
+app.get("/.well-known/assetlinks.json", (_req: Request, res: Response) => {
+  const studentFp = (process.env.ANDROID_STUDENT_SHA256 || "").trim();
+  const merchantFp = (process.env.ANDROID_MERCHANT_SHA256 || "").trim();
+  const links: Array<Record<string, unknown>> = [
+    {
+      relation: ["delegate_permission/common.handle_all_urls"],
+      target: {
+        namespace: "android_app",
+        package_name: "com.pocketshift.student",
+        sha256_cert_fingerprints: studentFp ? [studentFp] : [],
+      },
+    },
+    {
+      relation: ["delegate_permission/common.handle_all_urls"],
+      target: {
+        namespace: "android_app",
+        package_name: "com.pocketshift.merchant",
+        sha256_cert_fingerprints: merchantFp ? [merchantFp] : [],
+      },
+    },
+  ];
+  res.setHeader("Cache-Control", "no-cache");
+  res.json(links);
+});
+
+app.get("/.well-known/apple-app-site-association", (_req: Request, res: Response) => {
+  const teamId = (process.env.APPLE_TEAM_ID || "TEAMID").trim();
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache");
+  res.json({
+    applinks: {
+      apps: [],
+      details: [
+        { appID: `${teamId}.com.pocketshift.student`, paths: ["/student/*"] },
+        { appID: `${teamId}.com.pocketshift.merchant`, paths: ["/shopkeeper/*"] },
+      ],
+    },
+  });
+});
+
 if (fs.existsSync(landingDir)) {
-  app.use("/", express.static(landingDir, { index: "index.html" }));
+  // Serve landing page with dynamic role manifest (?app=merchant vs ?app=student) so BOTH apps install directly from / with zero redirect to registration
+  const sendLandingHtml = (req: Request, res: Response) => {
+    const landingHtmlPath = path.join(landingDir, "index.html");
+    if (!fs.existsSync(landingHtmlPath)) {
+      res.status(404).end();
+      return;
+    }
+    const appParam = String(req.query.app || "student").toLowerCase();
+    const isMerchant = appParam === "merchant" || appParam === "shopkeeper";
+    const manifestHref = isMerchant ? "/shopkeeper/manifest.json?v=6" : "/student/manifest.json?v=6";
+    const appleTitle = isMerchant ? "PocketShift Merchant" : "PocketShift Student";
+    const roleName = isMerchant ? "merchant" : "student";
+
+    let html = fs.readFileSync(landingHtmlPath, "utf8");
+    html = html
+      .replace("__PS_MANIFEST_HREF__", manifestHref)
+      .replace("__PS_APPLE_TITLE__", appleTitle)
+      .replace("__PS_MANIFEST_ROLE__", roleName);
+
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.send(html);
+  };
+
+  app.get("/", sendLandingHtml);
+  app.get("/index.html", sendLandingHtml);
+  app.use("/", express.static(landingDir, { index: false, setHeaders: noCacheHtmlHeaders }));
 }
 
 // Structured JSON 404 for unknown API routes

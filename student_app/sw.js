@@ -1,5 +1,5 @@
-const CACHE_NAME = "ps-student-pwa-v1";
-const PRECACHE = ["/student/", "/shared/theme.css", "/shared/icons/student-192.png"];
+const CACHE_NAME = "pocketshift-student-v6";
+const PRECACHE = ["/student/", "/shared/theme.css", "/shared/icons/pocketshift-192.png?v=6"];
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -9,11 +9,18 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
   event.respondWith(
     fetch(event.request).catch(() => caches.match(event.request))
   );

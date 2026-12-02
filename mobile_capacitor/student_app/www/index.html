@@ -1,17 +1,18 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script>window.__PS_NATIVE_APP__ = true;</script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <link rel="icon" href="/favicon.ico" />
-  <link rel="apple-touch-icon" href="./shared/icons/apple-touch-icon.png" />
-  <link rel="manifest" href="manifest.json" />
-  <meta name="theme-color" content="#0d2369" />
+  <link rel="icon" type="image/png" href="./shared/icons/pocketshift-192.png?v=6" />
+  <link rel="apple-touch-icon" href="./shared/icons/apple-touch-icon.png?v=6" />
+  <link rel="manifest" href="manifest.json?v=6" />
+  <meta name="theme-color" content="#0b1424" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="PS Student" />
-  <title>PocketShift — Student Portal &amp; Pocket UPI Wallet</title>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="PocketShift Student" />
+  <title>PocketShift Student — Verified Shifts &amp; Pocket UPI Wallet</title>
   <link rel="stylesheet" href="./shared/theme.css" />
   <script>
     window.__psDeferredInstallPrompt = null;
@@ -34,8 +35,8 @@
     <header class="site-header">
       <div style="display:flex; align-items:center; gap:12px;">
         <button id="mobileMenuBtn" class="mobile-menu-btn hidden" type="button" aria-label="Toggle Menu">☰</button>
-        <a href="/" class="brand-link" data-no-i18n="true">
-          <span class="brand-mark">PS</span>
+        <a href="#top" class="brand-link" data-no-i18n="true">
+          <img src="./shared/icons/pocketshift-logo.png?v=6" alt="PocketShift Logo" class="brand-logo-img" />
           <span>Pocket<span class="brand-accent">Shift</span></span>
         </a>
         <span class="status-label brand">Student</span>
@@ -282,7 +283,7 @@
             <div class="kpi-card">
               <span class="kpi-label">Referral Wallet</span>
               <span id="kpiCreditsBalance" class="kpi-value mono" style="color:var(--brand-primary);">₹0</span>
-              <span id="kpiCreditsSub" class="kpi-sub">First ₹100 for renewal</span>
+              <span id="kpiCreditsSub" class="kpi-sub">Referral credits &amp; rewards</span>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Membership Status</span>
@@ -464,7 +465,7 @@
                 <strong>1. Shift Wages — Direct Bank UPI (upi://pay):</strong> Merchants pay straight into your own bank account instantly. Spend anywhere or withdraw cash from an ATM right away with <strong>₹0 payout fees</strong>.
               </div>
               <div class="notice notice-brand" style="margin:0; font-size:0.82rem; line-height:1.5;">
-                <strong>2. Referral Wallet (First ₹100 Reserved · Above ₹100 Withdrawable):</strong> The first ₹100 is reserved for your automatic <strong>₹100/month renewal</strong> (if your wallet has ₹10–₹20, only the balance comes from Auto-Pay). Any money <strong>above ₹100</strong> can be withdrawn to your bank or used for any purpose!
+                <strong>2. Referral Wallet &amp; Pocket Shift Credits:</strong> Earn automatic referral bonuses when your classmates join PocketShift and track your rewards right inside your wallet.
               </div>
             </div>
           </div>
@@ -511,49 +512,29 @@
               <div class="panel" style="border-color:rgba(79, 70, 229, 0.3);">
                 <div class="item-header" style="margin-bottom:10px;">
                   <div>
-                    <span class="eyebrow">First ₹100 Renewal Reserve · Above ₹100 Withdrawable</span>
+                    <span class="eyebrow">Student Referral Wallet</span>
                     <h3 style="font-size:1.15rem; margin-top:2px;">Student Referral Wallet</h3>
                   </div>
                   <span id="walletCreditsAmount" class="mono" style="font-size:1.5rem; font-weight:800; color:var(--brand-primary);">₹0</span>
                 </div>
 
-                <div class="grid-2" style="gap:10px; margin-bottom:12px;">
-                  <div style="border:1px solid var(--border-subtle); border-radius:10px; padding:10px 12px; background:#f8fafc;">
-                    <div style="font-size:0.72rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">First ₹100 (Renewal Lock)</div>
-                    <div id="walletReservedAmount" class="mono" style="font-size:1.1rem; font-weight:800; color:var(--text-primary); margin-top:2px;">₹0 / ₹100</div>
-                    <div style="font-size:0.74rem; color:var(--text-secondary);">Auto-deducted for next month</div>
-                  </div>
-                  <div style="border:1px solid rgba(16,185,129,0.35); border-radius:10px; padding:10px 12px; background:#ecfdf5;">
-                    <div style="font-size:0.72rem; font-weight:700; color:#047857; text-transform:uppercase;">Withdrawable (Above ₹100)</div>
-                    <div id="walletWithdrawableAmount" class="mono" style="font-size:1.1rem; font-weight:800; color:var(--emerald); margin-top:2px;">₹0</div>
-                    <div style="font-size:0.74rem; color:#065f46;">Bank withdrawal or any purpose</div>
-                  </div>
-                </div>
-
-                <p id="walletCreditsNote" style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:8px;">
-                  First ₹100 cannot be withdrawn and auto-renews your ₹100/month plan. Balance above ₹100 is withdrawable for any purpose.
-                </p>
-                <div id="walletRenewalSplitNote" class="notice notice-brand" style="font-size:0.8rem; margin-bottom:12px; padding:10px 12px;">
-                  Auto-Renewal Split: calculating next ₹100/month renewal...
-                </div>
-
                 <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
                   <button id="redeemCreditsSubBtn" type="button" class="btn btn-primary btn-sm" style="white-space:normal; text-align:center;">
-                    Renew ₹100/Mo Plan (Wallet + Auto-Pay)
+                    Renew ₹100/Mo Plan
                   </button>
                   <button id="openTopupModalBtn" type="button" class="btn btn-outline btn-sm" style="white-space:normal; text-align:center;">
                     Pay via Direct UPI
                   </button>
                 </div>
 
-                <!-- Withdraw / Use Referral Balance Above ₹100 -->
+                <!-- Withdraw / Use Referral Balance -->
                 <div style="border-top:1px solid var(--border-subtle); padding-top:12px;">
                   <div style="font-size:0.82rem; font-weight:700; color:var(--text-primary); margin-bottom:8px;">
-                    Withdraw or Use Referral Balance Above ₹100
+                    Withdraw or Use Referral Balance
                   </div>
                   <div class="grid-2" style="gap:8px; margin-bottom:8px;">
                     <div class="form-group" style="margin-bottom:0;">
-                      <label for="withdrawRefAmount" style="font-size:0.75rem;">Amount Above ₹100 (₹)</label>
+                      <label for="withdrawRefAmount" style="font-size:0.75rem;">Amount (₹)</label>
                       <input id="withdrawRefAmount" type="number" min="1" placeholder="e.g., 25" />
                     </div>
                     <div class="form-group" style="margin-bottom:0;">
@@ -664,19 +645,19 @@
             </div>
 
             <div class="notice notice-brand" style="margin-bottom:16px; font-size:0.88rem; line-height:1.55;">
-              <strong>Refer &amp; Earn up to ₹20 per friend!</strong> Share your referral code with classmates — earn <strong>up to ₹20</strong> automatically when a friend joins, and get <strong>₹25 directly</strong> for every <strong>10 students</strong> you refer. The first <strong>₹100</strong> in your wallet is reserved for automatic next-month renewal (if less than ₹100, the remaining balance is taken via UPI Auto-Pay); any balance <strong>above ₹100</strong> can be withdrawn to your bank or used for any purpose!
+              <strong>Refer &amp; Earn up to ₹20 per friend!</strong> Share your referral code with classmates — earn <strong>up to ₹20</strong> automatically when a friend joins, and get <strong>₹25 directly</strong> for every <strong>10 students</strong> you refer.
             </div>
 
             <div class="grid-4" style="margin-bottom:18px;">
               <div class="kpi-card">
                 <span class="kpi-label">Referral Wallet</span>
                 <span id="refStatCredits" class="kpi-value mono" style="color:var(--brand-primary);">₹0</span>
-                <span id="refStatBreakdownSub" class="kpi-sub">First ₹100 reserved for renewal</span>
+                <span id="refStatBreakdownSub" class="kpi-sub">Referral rewards balance</span>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">Withdrawable (Above ₹100)</span>
+                <span class="kpi-label">Available Payout</span>
                 <span id="refStatWithdrawable" class="kpi-value mono" style="color:var(--emerald);">₹0</span>
-                <span class="kpi-sub">Bank or any-purpose spend</span>
+                <span class="kpi-sub">Ready for UPI payout</span>
               </div>
               <div class="kpi-card">
                 <span class="kpi-label">Friends Referred</span>
@@ -1083,7 +1064,7 @@
   </nav>
 
   <script src="./shared/mobile.js"></script>
-  <script src="./shared/pwa_install.js"></script>
+  <script src="./shared/pwa_install.js?v=6"></script>
   <script src="./shared/ui.js"></script>
   <script src="./shared/i18n.js"></script>
   <script src="./shared/ai_fx.js"></script>

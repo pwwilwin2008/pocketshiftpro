@@ -112,7 +112,7 @@
     if (kpiCreditsEl) kpiCreditsEl.textContent = `₹${credits.toFixed(0)}`;
     const kpiCreditsSub = document.getElementById("kpiCreditsSub");
     if (kpiCreditsSub) {
-      kpiCreditsSub.textContent = `₹${Number(breakdown.reserved_for_renewal_inr || 0).toFixed(0)}/₹100 lock · ₹${Number(breakdown.withdrawable_available_inr || 0).toFixed(0)} withdrawable`;
+      kpiCreditsSub.textContent = "Referral credits & rewards";
     }
     const sideCreditsBadge = document.getElementById("badgeReferralCredits");
     if (sideCreditsBadge) sideCreditsBadge.textContent = `₹${credits.toFixed(0)}`;
@@ -752,17 +752,13 @@
       if (withdrawAmtEl) {
         const maxWd = Number(breakdown.withdrawable_available_inr || 0);
         withdrawAmtEl.max = String(maxWd);
-        withdrawAmtEl.placeholder = maxWd > 0 ? `Max ₹${maxWd.toFixed(0)}` : "Earn above ₹100";
+        withdrawAmtEl.placeholder = maxWd > 0 ? `Max ₹${maxWd.toFixed(0)}` : "Enter amount";
       }
       if (creditsNoteEl) {
-        const wd = Number(breakdown.withdrawable_available_inr || 0);
-        creditsNoteEl.textContent =
-          wd > 0
-            ? `First ₹100 stays locked for your next ₹100/month renewal. You can withdraw or spend ₹${wd.toFixed(0)} for any purpose right now!`
-            : `First ₹100 cannot be withdrawn and auto-renews your ₹100/month plan. Earn above ₹100 to withdraw or spend for any purpose.`;
+        creditsNoteEl.textContent = "";
       }
-      if (splitNoteEl && split) {
-        splitNoteEl.textContent = `Auto-Renewal Split: ${split.summary}`;
+      if (splitNoteEl) {
+        splitNoteEl.textContent = "";
       }
       if (redeemBtn) {
         const canRenew = split ? Boolean(split.can_auto_renew) : credits >= 100;
@@ -851,7 +847,7 @@
       if (statCredits) statCredits.textContent = `₹${credits.toFixed(0)}`;
       const statBreakdownSub = document.getElementById("refStatBreakdownSub");
       if (statBreakdownSub) {
-        statBreakdownSub.textContent = `₹${Number(breakdown.reserved_for_renewal_inr || 0).toFixed(0)} / ₹100 locked for renewal`;
+        statBreakdownSub.textContent = "Referral rewards balance";
       }
       const statWithdrawable = document.getElementById("refStatWithdrawable");
       if (statWithdrawable) {

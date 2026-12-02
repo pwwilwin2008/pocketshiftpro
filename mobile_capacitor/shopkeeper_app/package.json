@@ -1,15 +1,17 @@
 {
   "name": "pocketshift-merchant-mobile",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "PocketShift Merchant iOS & Android Mobile App (₹0 Free Hiring Console, Merchant UPI Pay, Work Progress Audits & KYC)",
+  "description": "PocketShift Merchant iOS & Android Mobile App (Year 1 Free · ₹100/Year After Hiring Console, Merchant UPI Pay, Work Audits & KYC)",
   "scripts": {
     "build:web": "node ../sync_mobile_apps.mjs merchant",
     "add:ios": "npx cap add ios",
     "add:android": "npx cap add android",
+    "assets:generate": "npx @capacitor/assets generate --iconBackgroundColor '#0b1424' --splashBackgroundColor '#0b1424'",
     "sync": "npm run build:web && npx cap sync",
     "sync:ios": "npm run build:web && npx cap sync ios",
     "sync:android": "npm run build:web && npx cap sync android",
+    "build:aab": "npm run sync:android && cd android && ./gradlew bundleRelease",
     "open:ios": "npx cap open ios",
     "open:android": "npx cap open android"
   },
@@ -19,6 +21,10 @@
     "@capacitor/cli": "^6.0.0",
     "@capacitor/core": "^6.0.0",
     "@capacitor/ios": "^6.0.0",
+    "@capacitor/splash-screen": "^6.0.0",
     "@capacitor/status-bar": "^6.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5"
   }
 }

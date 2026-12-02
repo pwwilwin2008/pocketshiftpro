@@ -1,29 +1,30 @@
 {
   "id": "/student/",
-  "name": "PocketShift Student App",
-  "short_name": "PS Student",
-  "description": "Installable PocketShift Student App for verified shifts, D3 work progress reports, and Pocket UPI Wallet on Android and iOS.",
-  "start_url": "/student/",
-  "scope": "/student/",
+  "name": "PocketShift Student",
+  "short_name": "PocketShift Student",
+  "description": "PocketShift Student App — Verified part-time shifts (₹100/month), D3 Work Progress Reports, and Direct Pocket UPI Wallet.",
+  "start_url": "/student/?source=pwa",
+  "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0d2369",
-  "theme_color": "#0d2369",
+  "prefer_related_applications": false,
+  "background_color": "#0b1424",
+  "theme_color": "#0b1424",
   "icons": [
     {
-      "src": "/shared/icons/student-192.png",
+      "src": "/shared/icons/pocketshift-192.png?v=6",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/shared/icons/student-512.png",
+      "src": "/shared/icons/pocketshift-512.png?v=6",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/shared/icons/student-maskable-512.png",
+      "src": "/shared/icons/pocketshift-maskable-512.png?v=6",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
