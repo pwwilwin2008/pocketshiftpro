@@ -1,4 +1,4 @@
-/* PocketShift — Separate Student & Merchant Direct PWA Install Helper (Zero Registration Redirect) */
+/* PocketShift — Independent Dual-App PWA Install Helper (Install BOTH Student & Merchant Side-by-Side) */
 (function () {
   let deferredPrompt = window.__psDeferredInstallPrompt || null;
   let isStandalone = false;
@@ -9,7 +9,8 @@
       (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
       window.navigator.standalone === true;
     const isNativeCap = Boolean(
-      window.__PS_NATIVE_APP__ || (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform())
+      window.__PS_NATIVE_APP__ ||
+        (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform())
     );
     return displayStandalone || isNativeCap || params.get("source") === "pwa";
   }
@@ -34,10 +35,13 @@
     if (path.startsWith("/shopkeeper")) return "merchant";
     if (path.startsWith("/student")) return "student";
     if (window.__psLandingManifestRole === "merchant") return "merchant";
-    const params = new URLSearchParams(window.location.search || "");
-    const appParam = (params.get("app") || "").toLowerCase();
-    if (appParam === "merchant" || appParam === "shopkeeper") return "merchant";
-    return "student";
+    if (window.__psLandingManifestRole === "student") return "student";
+    return "none";
+  }
+
+  function isInstallLandingPath() {
+    const path = (window.location.pathname || "/").replace(/\/+$/, "");
+    return path === "/student/install" || path === "/shopkeeper/install";
   }
 
   function getAppMeta(role) {
@@ -45,11 +49,16 @@
     return {
       role: isMerchant ? "merchant" : "student",
       name: isMerchant ? "PocketShift Merchant" : "PocketShift Student",
+      shortName: isMerchant ? "PS Merchant" : "PS Student",
       subtitle: isMerchant
-        ? "Year 1 Free · Hire Verified Students & Merchant UPI"
-        : "₹100/Month · Verified Shifts & Direct Pocket UPI",
+        ? "Year 1 Free · Independent Merchant App"
+        : "₹100/Month · Independent Student App",
+      installUrl: isMerchant ? "/shopkeeper/install" : "/student/install",
       startUrl: isMerchant ? "/shopkeeper/?source=pwa" : "/student/?source=pwa",
-      manifestUrl: isMerchant ? "/shopkeeper/manifest.json?v=6" : "/student/manifest.json?v=6",
+      manifestUrl: isMerchant ? "/shopkeeper/manifest.json?v=8" : "/student/manifest.json?v=8",
+      otherRole: isMerchant ? "student" : "merchant",
+      otherName: isMerchant ? "PocketShift Student" : "PocketShift Merchant",
+      otherInstallUrl: isMerchant ? "/student/install" : "/shopkeeper/install",
     };
   }
 
@@ -102,18 +111,6 @@
         btn.textContent = `Install ${meta.name}`;
       }
     });
-
-    const statusBadge = document.getElementById("pwaDirectInstallStatus");
-    if (statusBadge) {
-      const activeMeta = getAppMeta(activeRole);
-      if (isStandalone) {
-        statusBadge.textContent = `${activeMeta.name} is installed on your Home Screen.`;
-      } else if (deferredPrompt) {
-        statusBadge.textContent = `1-tap install ready for ${activeMeta.name} — installs straight to your phone Home Screen with no landing page inside.`;
-      } else if (detectPlatform() === "ios") {
-        statusBadge.textContent = `iPhone / iPad: Tap Install to add ${activeMeta.name} straight to your Home Screen via Safari.`;
-      }
-    }
   }
 
   window.addEventListener("beforeinstallprompt", (e) => {
@@ -121,27 +118,56 @@
     deferredPrompt = e;
     window.__psDeferredInstallPrompt = e;
     updateInstallButtonsState();
+
+    // If the install modal is already open on /student/install or /shopkeeper/install, upgrade it immediately to 1-tap button
+    const modal = document.getElementById("psPwaInstallModal");
+    if (modal && modal.style.display === "flex") {
+      const activeRole = getActiveManifestRole();
+      if (activeRole === "student" || activeRole === "merchant") {
+        showInstallGuide(activeRole, "", true);
+      }
+    }
   });
 
   window.addEventListener("appinstalled", () => {
-    const activeMeta = getAppMeta(getActiveManifestRole());
+    const activeRole = getActiveManifestRole();
+    const activeMeta = getAppMeta(activeRole);
     deferredPrompt = null;
     window.__psDeferredInstallPrompt = null;
     updateInstallButtonsState();
     if (typeof window.psToast === "function") {
-      window.psToast(`${activeMeta.name} installed! Open it from your phone Home Screen.`, "success");
+      window.psToast(`${activeMeta.name} installed! You can also install ${activeMeta.otherName} separately.`, "success");
     }
   });
 
-  // Register unified root Service Worker (/sw.js, scope: "/") so both Student & Merchant manifests are installable right from /
+  // Register STRICTLY SEPARATE Service Workers per app scope so Student (/student/) and Merchant (/shopkeeper/) NEVER conflict!
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
-      navigator.serviceWorker
-        .register("/sw.js", { scope: "/" })
-        .then((reg) => {
-          reg.update().catch(() => {});
-        })
-        .catch(() => {});
+      const path = window.location.pathname || "/";
+      if (path.startsWith("/student")) {
+        navigator.serviceWorker
+          .register("/student/sw.js", { scope: "/student/" })
+          .then((reg) => reg.update().catch(() => {}))
+          .catch(() => {});
+      } else if (path.startsWith("/shopkeeper")) {
+        navigator.serviceWorker
+          .register("/shopkeeper/sw.js", { scope: "/shopkeeper/" })
+          .then((reg) => reg.update().catch(() => {}))
+          .catch(() => {});
+      } else {
+        // On landing root (/), unregister any legacy root "/" SW so it cannot shadow /student/ or /shopkeeper/ scopes
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => {
+            const rootScope = window.location.origin + "/";
+            regs.forEach((reg) => {
+              if (reg.scope === rootScope) {
+                reg.unregister().catch(() => {});
+              }
+            });
+          })
+          .catch(() => {});
+      }
     });
   }
 
@@ -175,13 +201,13 @@
     modal.style.cssText =
       "position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.82);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:16px;";
     modal.innerHTML = `
-      <div style="width:100%;max-width:440px;background:#0f172a;border:1px solid rgba(56,189,248,0.32);border-radius:18px;padding:22px;color:#f8fafc;box-shadow:0 24px 64px rgba(0,0,0,0.62);">
+      <div style="width:100%;max-width:450px;background:#0f172a;border:1px solid rgba(56,189,248,0.35);border-radius:18px;padding:22px;color:#f8fafc;box-shadow:0 24px 64px rgba(0,0,0,0.62);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
           <div style="display:flex;align-items:center;gap:12px;">
             <img src="/shared/icons/pocketshift-logo.png?v=6" alt="PocketShift Logo" style="width:48px;height:48px;border-radius:12px;border:1px solid rgba(56,189,248,0.35);flex-shrink:0;" />
             <div>
               <h3 id="psPwaModalTitle" style="margin:0;font-size:1.12rem;font-weight:800;color:#ffffff;">Install PocketShift</h3>
-              <div id="psPwaModalSub" style="font-size:0.78rem;color:#38bdf8;font-weight:600;margin-top:2px;">Direct Home Screen App · No Landing Page Inside</div>
+              <div id="psPwaModalSub" style="font-size:0.78rem;color:#38bdf8;font-weight:600;margin-top:2px;">Independent Home Screen App</div>
             </div>
           </div>
           <button id="psPwaModalClose" type="button" aria-label="Close install dialog" style="background:rgba(148,163,184,0.14);border:1px solid rgba(148,163,184,0.3);color:#f8fafc;border-radius:8px;padding:4px 10px;cursor:pointer;">✕</button>
@@ -229,8 +255,8 @@
         triggerInstall(meta.role, "");
       };
       bodyEl.innerHTML = `
-        <p style="margin:0 0 10px;"><strong>${meta.name}</strong> is ready for 1-tap install straight to your phone Home Screen.</p>
-        <p style="margin:0;color:#94a3b8;font-size:0.84rem;">Opens directly into ${meta.role === "merchant" ? "Merchant Console" : "Student Portal"} — zero landing page inside.</p>
+        <p style="margin:0 0 10px;"><strong>${meta.name}</strong> is ready to install straight to your Home Screen as its own separate app.</p>
+        <p style="margin:0;color:#94a3b8;font-size:0.83rem;">You can install both <strong>PocketShift Student</strong> and <strong>PocketShift Merchant</strong> side-by-side on the same phone — each opens straight into its own portal with no landing page inside.</p>
       `;
       modal.style.display = "flex";
       return;
@@ -241,26 +267,29 @@
 
     if (plat === "ios") {
       bodyEl.innerHTML = `
-        <p style="margin:0 0 10px;">Add <strong>${meta.name}</strong> directly to your iPhone or iPad Home Screen right from this page:</p>
+        <p style="margin:0 0 10px;">Add <strong>${meta.name}</strong> directly to your iPhone or iPad Home Screen right here:</p>
         <ol style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
           <li>Tap the <strong>Share</strong> icon <span style="display:inline-block;padding:1px 6px;border-radius:5px;background:rgba(255,255,255,0.12);">⬆</span> at the bottom of Safari.</li>
           <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
-          <li>Tap <strong>Add</strong> — <strong>${meta.name}</strong> opens directly to your ${meta.role === "merchant" ? "Merchant Console" : "Student Portal"} with no landing page inside.</li>
+          <li>Tap <strong>Add</strong> — <strong>${meta.name}</strong> installs as its own separate icon and opens straight into ${meta.role === "merchant" ? "Merchant Console" : "Student Portal"}.</li>
         </ol>
       `;
     } else if (inFrame) {
       bodyEl.innerHTML = `
-        <p style="margin:0 0 10px;">You are viewing inside an embedded preview frame where browsers block the one-tap install dialog.</p>
-        <p style="margin:0;">Open this website directly in <strong>Google Chrome</strong> (Android/Desktop) or <strong>Safari</strong> (iPhone), then tap <strong>Install ${meta.name}</strong> to add it straight to your Home Screen.</p>
+        <p style="margin:0 0 10px;">You are viewing inside an embedded preview frame where browsers pause the one-tap install popup.</p>
+        <p style="margin:0;">Open this website directly in <strong>Google Chrome</strong> (Android/Desktop) or <strong>Safari</strong> (iPhone), then tap <strong>Install ${meta.name}</strong> to install it straight to your Home Screen.</p>
       `;
     } else {
       bodyEl.innerHTML = `
-        <p style="margin:0 0 10px;">Install <strong>${meta.name}</strong> straight to your Home Screen from this page (no registration required first):</p>
-        <ol style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
+        <p style="margin:0 0 10px;">Install <strong>${meta.name}</strong> as an independent app straight to your Home Screen:</p>
+        <ol style="margin:0 0 10px;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
           <li>Tap your browser menu <strong>⋮</strong> (top right of Chrome / Edge) or the <strong>Install icon</strong> in the address bar.</li>
           <li>Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
-          <li>Tap <strong>Install</strong> — <strong>${meta.name}</strong> installs directly to your Home Screen and opens straight into ${meta.role === "merchant" ? "Merchant Console" : "Student Portal"}.</li>
+          <li>Tap <strong>Install</strong> — <strong>${meta.name}</strong> installs separately alongside ${meta.otherName}.</li>
         </ol>
+        <p style="margin:0;padding:8px 10px;border-radius:8px;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.25);font-size:0.8rem;color:#bae6fd;">
+          <strong>Installing both Student &amp; Merchant?</strong> If you previously installed an older PocketShift app and Chrome shows "Open" instead of "Install", uninstall that old icon once and install both fresh — they now use separate scopes and install side-by-side.
+        </p>
       `;
     }
 
@@ -268,7 +297,7 @@
   }
 
   async function waitForDeferredPrompt(timeoutMs) {
-    const deadline = Date.now() + (timeoutMs || 500);
+    const deadline = Date.now() + (timeoutMs || 600);
     while (Date.now() < deadline) {
       if (deferredPrompt || window.__psDeferredInstallPrompt) {
         deferredPrompt = deferredPrompt || window.__psDeferredInstallPrompt;
@@ -283,8 +312,6 @@
     const targetRole = role === "merchant" || role === "shopkeeper" ? "merchant" : "student";
     const meta = getAppMeta(targetRole);
     const activeRole = getActiveManifestRole();
-    const path = window.location.pathname || "/";
-    const isLandingPage = path === "/" || path === "/index.html";
 
     if (isStandalone) {
       if (typeof window.psToast === "function") {
@@ -293,19 +320,16 @@
       return true;
     }
 
-    // On the website landing page (/), if user clicked the OTHER app (e.g. Merchant when Student manifest was active),
-    // stay right on / (NEVER redirect to /student/ or /shopkeeper/ registration!) and bind the requested app's manifest cleanly.
-    if (isLandingPage && targetRole !== activeRole) {
-      const nextUrl = new URL(window.location.href);
-      nextUrl.searchParams.set("app", targetRole);
-      nextUrl.searchParams.set("install", "ready");
-      window.location.replace(nextUrl.toString());
+    // Because Student (/student/) and Merchant (/shopkeeper/) have STRICTLY SEPARATE non-overlapping scopes,
+    // route cleanly to that app's dedicated landing-style install URL (/student/install or /shopkeeper/install) — NEVER to registration!
+    if (targetRole !== activeRole) {
+      window.location.assign(meta.installUrl);
       return false;
     }
 
-    const promptEvent = await waitForDeferredPrompt(450);
+    const promptEvent = await waitForDeferredPrompt(550);
 
-    // Direct 1-tap native browser install dialog right on the current page (ZERO redirect!)
+    // Direct 1-tap native browser install dialog inside this app's independent scope!
     if (promptEvent && preferredPlatform !== "ios") {
       try {
         await promptEvent.prompt();
@@ -321,7 +345,7 @@
         }
         return false;
       } catch {
-        // Fall through to branded in-place install modal (zero redirect)
+        // Fall through to branded in-place install modal
       }
     }
 
@@ -346,19 +370,14 @@
       });
     });
 
-    // If user switched app role on landing page (/?app=merchant&install=ready), open clean confirmation / install sheet right on /
-    const params = new URLSearchParams(window.location.search || "");
-    const path = window.location.pathname || "/";
-    if ((path === "/" || path === "/index.html") && params.get("install") === "ready" && !isStandalone) {
+    // When landing on /student/install or /shopkeeper/install, auto-open the clean 1-tap install sheet over the landing page
+    if (isInstallLandingPath() && !isStandalone) {
       const role = getActiveManifestRole();
-      // Remove ?install=ready from address bar cleanly while keeping ?app=...
-      const cleanUrl = new URL(window.location.href);
-      cleanUrl.searchParams.delete("install");
-      window.history.replaceState({}, "", cleanUrl.toString());
-
-      waitForDeferredPrompt(700).then((promptEv) => {
-        showInstallGuide(role, "", Boolean(promptEv));
-      });
+      if (role === "student" || role === "merchant") {
+        waitForDeferredPrompt(850).then((promptEv) => {
+          showInstallGuide(role, "", Boolean(promptEv));
+        });
+      }
     }
   }
 

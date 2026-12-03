@@ -17,10 +17,20 @@
   <meta name="apple-mobile-web-app-title" content="__PS_APPLE_TITLE__" />
   <link rel="icon" type="image/png" href="/shared/icons/pocketshift-192.png?v=6" />
   <link rel="apple-touch-icon" href="/shared/icons/apple-touch-icon.png?v=6" />
-  <link id="psManifestLink" rel="manifest" href="__PS_MANIFEST_HREF__" />
+  __PS_MANIFEST_TAG__
   <link rel="stylesheet" href="/shared/theme.css" />
   <script>
     window.__psLandingManifestRole = "__PS_MANIFEST_ROLE__";
+    window.__psStandaloneRedirect = "__PS_STANDALONE_REDIRECT__";
+    (function () {
+      var target = window.__psStandaloneRedirect;
+      var isStandalone =
+        (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+        window.navigator.standalone === true;
+      if (isStandalone && target && target.charAt(0) === "/") {
+        window.location.replace(target);
+      }
+    })();
     window.__psDeferredInstallPrompt = null;
     window.addEventListener("beforeinstallprompt", function (e) {
       e.preventDefault();
@@ -615,14 +625,18 @@
   </div>
 
   <script src="/shared/mobile.js"></script>
-  <script src="/shared/pwa_install.js?v=6"></script>
+  <script src="/shared/pwa_install.js?v=8"></script>
   <script src="/shared/ui.js"></script>
   <script src="/shared/i18n.js"></script>
   <script src="/shared/ai_fx.js"></script>
   <script>
     (async function () {
-      const activeRole = window.__psLandingManifestRole === "merchant" ? "merchant" : "student";
-      document.getElementById(activeRole === "merchant" ? "cardMerchantApp" : "cardStudentApp")?.classList.add("is-active");
+      const activeRole = window.__psLandingManifestRole;
+      if (activeRole === "merchant") {
+        document.getElementById("cardMerchantApp")?.classList.add("is-active");
+      } else if (activeRole === "student") {
+        document.getElementById("cardStudentApp")?.classList.add("is-active");
+      }
 
       if (window.psI18n && typeof window.psI18n.initLanguageSelector === "function") {
         await window.psI18n.initLanguageSelector("landingLangSelect", "ps_landing_lang");

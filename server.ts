@@ -31,6 +31,7 @@ import { shiftsRouter } from "./src/routes/shifts.ts";
 import { rtcRouter } from "./src/routes/rtc.ts";
 import { reportsRouter } from "./src/routes/reports.ts";
 import { adminRouter } from "./src/routes/admin.ts";
+import { cloudRouter } from "./src/routes/cloud.ts";
 
 dotenv.config();
 loadStoreFromDisk();
@@ -74,6 +75,7 @@ app.use("/api/shifts", shiftsRouter);
 app.use("/api/rtc", rtcRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/admin", adminRouter);
+app.use("/api/cloud", cloudRouter);
 
 app.get("/api/health", (_req: Request, res: Response) => {
   res.json({
@@ -440,6 +442,49 @@ if (fs.existsSync(sharedDir)) {
   );
   app.use("/shared", express.static(sharedDir, { maxAge: "5m" }));
 }
+// Shared landing page renderer supporting independent, non-overlapping Student (/student/install) and Merchant (/shopkeeper/install) PWA scopes
+// This allows a dual-role user (both Student & Merchant) to install BOTH apps simultaneously on the same phone with zero scope conflict.
+function sendLandingPageHtml(res: Response, manifestRole: "none" | "student" | "merchant"): void {
+  const landingHtmlPath = path.join(landingDir, "index.html");
+  if (!fs.existsSync(landingHtmlPath)) {
+    res.status(404).end();
+    return;
+  }
+
+  let manifestTag = "";
+  let appleTitle = "PocketShift";
+  let standaloneRedirect = "";
+
+  if (manifestRole === "student") {
+    manifestTag = '<link id="psManifestLink" rel="manifest" href="/student/manifest.json?v=8" />';
+    appleTitle = "PS Student";
+    standaloneRedirect = "/student/?source=pwa";
+  } else if (manifestRole === "merchant") {
+    manifestTag = '<link id="psManifestLink" rel="manifest" href="/shopkeeper/manifest.json?v=8" />';
+    appleTitle = "PS Merchant";
+    standaloneRedirect = "/shopkeeper/?source=pwa";
+  }
+
+  let html = fs.readFileSync(landingHtmlPath, "utf8");
+  html = html
+    .replace("__PS_MANIFEST_TAG__", manifestTag)
+    .replace("__PS_APPLE_TITLE__", appleTitle)
+    .replace("__PS_MANIFEST_ROLE__", manifestRole)
+    .replace("__PS_STANDALONE_REDIRECT__", standaloneRedirect);
+
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  res.send(html);
+}
+
+// Non-overlapping in-scope install landing pages (same landing UI — NO registration form required before installing)
+app.get(["/student/install", "/student/install/"], (_req: Request, res: Response) => {
+  sendLandingPageHtml(res, "student");
+});
+app.get(["/shopkeeper/install", "/shopkeeper/install/"], (_req: Request, res: Response) => {
+  sendLandingPageHtml(res, "merchant");
+});
+
 if (fs.existsSync(studentDir)) {
   app.use("/student", express.static(studentDir, { index: "index.html", setHeaders: noCacheHtmlHeaders }));
 }
@@ -501,32 +546,19 @@ app.get("/.well-known/apple-app-site-association", (_req: Request, res: Response
 });
 
 if (fs.existsSync(landingDir)) {
-  // Serve landing page with dynamic role manifest (?app=merchant vs ?app=student) so BOTH apps install directly from / with zero redirect to registration
-  const sendLandingHtml = (req: Request, res: Response) => {
-    const landingHtmlPath = path.join(landingDir, "index.html");
-    if (!fs.existsSync(landingHtmlPath)) {
-      res.status(404).end();
+  // Main landing page carries NO root "/" manifest so installing Student or Merchant never hijacks the other app's scope.
+  app.get(["/", "/index.html"], (req: Request, res: Response) => {
+    const appParam = String(req.query.app || "").toLowerCase();
+    if (appParam === "merchant" || appParam === "shopkeeper") {
+      res.redirect(302, "/shopkeeper/install");
       return;
     }
-    const appParam = String(req.query.app || "student").toLowerCase();
-    const isMerchant = appParam === "merchant" || appParam === "shopkeeper";
-    const manifestHref = isMerchant ? "/shopkeeper/manifest.json?v=6" : "/student/manifest.json?v=6";
-    const appleTitle = isMerchant ? "PocketShift Merchant" : "PocketShift Student";
-    const roleName = isMerchant ? "merchant" : "student";
-
-    let html = fs.readFileSync(landingHtmlPath, "utf8");
-    html = html
-      .replace("__PS_MANIFEST_HREF__", manifestHref)
-      .replace("__PS_APPLE_TITLE__", appleTitle)
-      .replace("__PS_MANIFEST_ROLE__", roleName);
-
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-    res.send(html);
-  };
-
-  app.get("/", sendLandingHtml);
-  app.get("/index.html", sendLandingHtml);
+    if (appParam === "student") {
+      res.redirect(302, "/student/install");
+      return;
+    }
+    sendLandingPageHtml(res, "none");
+  });
   app.use("/", express.static(landingDir, { index: false, setHeaders: noCacheHtmlHeaders }));
 }
 

@@ -504,6 +504,10 @@ if (configuredDatabaseId) {
   getGoogleChatConfigUrl: () => buildGoogleChatConsoleUrl(firebaseConfig.projectId),
   onAuthStateChanged: (cb: (user: FirebaseUser | null) => void) => onAuthStateChanged(auth, cb),
   getCurrentUser: () => auth.currentUser,
+  getIdToken: async (forceRefresh = false): Promise<string | null> => {
+    if (!auth.currentUser) return null;
+    return await auth.currentUser.getIdToken(forceRefresh);
+  },
   getProjectId: () => firebaseConfig.projectId,
   getDatabaseId: () => configuredDatabaseId || "(default)",
 };

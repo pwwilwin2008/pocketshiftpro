@@ -1,10 +1,10 @@
 {
   "id": "/student/",
   "name": "PocketShift Student",
-  "short_name": "PocketShift Student",
+  "short_name": "PS Student",
   "description": "PocketShift Student App — Verified part-time shifts (₹100/month), D3 Work Progress Reports, and Direct Pocket UPI Wallet.",
   "start_url": "/student/?source=pwa",
-  "scope": "/",
+  "scope": "/student/",
   "display": "standalone",
   "orientation": "portrait",
   "prefer_related_applications": false,

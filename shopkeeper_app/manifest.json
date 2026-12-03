@@ -1,10 +1,10 @@
 {
   "id": "/shopkeeper/",
   "name": "PocketShift Merchant",
-  "short_name": "PocketShift Merchant",
+  "short_name": "PS Merchant",
   "description": "PocketShift Merchant App — Hire verified students (Year 1 Free), Arrival OTP attendance, Work Audits, and Merchant UPI.",
   "start_url": "/shopkeeper/?source=pwa",
-  "scope": "/",
+  "scope": "/shopkeeper/",
   "display": "standalone",
   "orientation": "portrait",
   "prefer_related_applications": false,
