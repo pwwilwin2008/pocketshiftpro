@@ -27,7 +27,9 @@ import {
 } from "../security.ts";
 import {
   buildUpiId,
+  createAdminHandoffCode,
   createEmptyKycDocuments,
+  ensureStoreHydratedFromDb,
   findUserByEmail,
   findUserByPhone,
   formatDateTime,
@@ -596,7 +598,8 @@ adminRouter.post("/passcode-login", adminAuthRateLimit, (req: Request, res: Resp
 });
 
 // 4. Full Master Overview & Live Spreadsheet Data (with optional date range ?from=YYYY-MM-DD&to=YYYY-MM-DD)
-adminRouter.get("/overview", requireAdminOwner, (req: AdminAuthenticatedRequest, res: Response) => {
+adminRouter.get("/overview", requireAdminOwner, async (req: AdminAuthenticatedRequest, res: Response) => {
+  await ensureStoreHydratedFromDb({ forceCheckNewer: true });
   const from = typeof req.query.from === "string" ? req.query.from : null;
   const to = typeof req.query.to === "string" ? req.query.to : null;
   const payload = buildAdminOverviewPayload({ from, to });
@@ -606,6 +609,125 @@ adminRouter.get("/overview", requireAdminOwner, (req: AdminAuthenticatedRequest,
     ...payload,
   });
 });
+
+// 4z. Admin Passwordless Entry into Student or Merchant Account by Name or Shop Name
+adminRouter.post(
+  "/impersonate",
+  requireAdminOwner,
+  adminAuthRateLimit,
+  async (req: AdminAuthenticatedRequest, res: Response) => {
+    await ensureStoreHydratedFromDb({ forceCheckNewer: true });
+    const body = (req.body || {}) as {
+      user_id?: number;
+      role?: string;
+      query?: string;
+    };
+
+    const roleRaw = String(body.role || "any").trim().toLowerCase();
+    const roleFilter: "student" | "shopkeeper" | null =
+      roleRaw === "student"
+        ? "student"
+        : roleRaw === "shopkeeper" || roleRaw === "merchant"
+          ? "shopkeeper"
+          : null;
+
+    let targetUser: UserRecord | undefined;
+
+    if (body.user_id !== undefined && body.user_id !== null && String(body.user_id).trim() !== "") {
+      const uid = Number.parseInt(String(body.user_id), 10);
+      if (Number.isFinite(uid)) {
+        const found = store.users.get(uid);
+        if (found && (!roleFilter || found.role === roleFilter)) {
+          targetUser = found;
+        }
+      }
+      if (!targetUser) {
+        res.status(404).json({ detail: "Requested Student or Merchant account was not found." });
+        return;
+      }
+    } else {
+      const query = String(body.query || "").trim();
+      if (!query || query.length < 2) {
+        res.status(400).json({
+          detail: "Enter a Student Name or Merchant Shop Name (at least 2 characters).",
+        });
+        return;
+      }
+
+      const qLower = query.toLowerCase();
+      const candidates = Array.from(store.users.values()).filter(
+        (u) => !roleFilter || u.role === roleFilter
+      );
+
+      // Prefer exact case-insensitive match on Student name or Merchant shop/owner name
+      const exactMatches = candidates.filter((u) => {
+        const nameLower = String(u.name || "").trim().toLowerCase();
+        const bizLower = String(u.business_name || "").trim().toLowerCase();
+        return nameLower === qLower || (bizLower && bizLower === qLower);
+      });
+
+      const matches =
+        exactMatches.length > 0
+          ? exactMatches
+          : candidates.filter((u) => {
+              const nameLower = String(u.name || "").trim().toLowerCase();
+              const bizLower = String(u.business_name || "").trim().toLowerCase();
+              return nameLower.includes(qLower) || (bizLower && bizLower.includes(qLower));
+            });
+
+      if (matches.length === 0) {
+        res.status(404).json({
+          detail: `No ${
+            roleFilter === "shopkeeper"
+              ? "Merchant"
+              : roleFilter === "student"
+                ? "Student"
+                : "Student or Merchant"
+          } found matching "${query}".`,
+        });
+        return;
+      }
+
+      if (matches.length > 1) {
+        res.status(409).json({
+          detail: `Found ${matches.length} accounts matching "${query}". Pick the exact account below.`,
+          matches: matches.slice(0, 12).map((u) => ({
+            id: u.id,
+            role: u.role,
+            name: u.name,
+            business_name: u.business_name,
+            phone: u.phone,
+            location: u.location,
+          })),
+        });
+        return;
+      }
+
+      targetUser = matches[0];
+    }
+
+    const handoffCode = createAdminHandoffCode({
+      userId: targetUser.id,
+      role: targetUser.role,
+      adminEmail: req.adminEmail || ADMIN_OWNER_EMAIL,
+    });
+    const portalPath = targetUser.role === "shopkeeper" ? "/shopkeeper/" : "/student/";
+    const displayLabel =
+      targetUser.role === "shopkeeper"
+        ? targetUser.business_name || targetUser.name
+        : targetUser.name;
+
+    res.json({
+      message: `Admin access ready for ${
+        targetUser.role === "shopkeeper" ? "Merchant" : "Student"
+      } "${displayLabel}" (no user password required).`,
+      handoff_code: handoffCode,
+      portal_url: `${portalPath}?admin_entry=${encodeURIComponent(handoffCode)}`,
+      role: targetUser.role,
+      user: serializeUser(targetUser),
+    });
+  }
+);
 
 // 4a. Primary Owner Only: Add or Remove Authorized Admin Team Members
 adminRouter.post(

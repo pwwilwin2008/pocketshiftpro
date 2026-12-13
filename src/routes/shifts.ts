@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import QRCode from "qrcode";
 import { analyzeShopComplaintWithAi } from "../ai.ts";
+import { sanitizeStoredPosterImage } from "../anthropic_chat.ts";
 import { requireAuth, type AuthenticatedRequest } from "../auth.ts";
 import { buildUpiPaymentUri, isValidUtrNumber, normalizeUtrNumber } from "../domain.ts";
 import { encryptSensitiveValue } from "../security.ts";
@@ -79,6 +80,7 @@ function serializeShift(s: ShiftRecord, options?: { includeArrivalOtp?: boolean;
     shift_date: s.shift_date || "Flexible / No Date",
     shift_time: s.shift_time,
     pay_amount: s.pay_amount,
+    poster_image: s.poster_image || null,
     is_urgent_sos: s.is_urgent_sos,
     status: s.status,
     applicant_count: appCount,
@@ -191,6 +193,7 @@ shiftsRouter.post("/create", requireAuth, (req: AuthenticatedRequest, res: Respo
     timeVal = String(body.shift_time || "Flexible Multi-Day").trim();
   }
 
+  const posterImage = sanitizeStoredPosterImage(body.poster_image);
   const id = store.nextIds.shift++;
   const shift: ShiftRecord = {
     id,
@@ -203,6 +206,7 @@ shiftsRouter.post("/create", requireAuth, (req: AuthenticatedRequest, res: Respo
     shift_date: shiftDateVal,
     shift_time: timeVal,
     pay_amount: payAmount,
+    poster_image: posterImage,
     is_urgent_sos: isUrgentSos,
     status: "open",
     assigned_student_id: null,

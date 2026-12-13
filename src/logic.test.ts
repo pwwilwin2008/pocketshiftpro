@@ -565,15 +565,26 @@ test("resolveGeminiApiKey supports case-insensitive env names and ignores placeh
   assert.match(formatGeminiError(new Error("429 RESOURCE_EXHAUSTED")), /rate limit|quota/i);
 });
 
-test("resolveChatModel selects gemini-4-hydrogen or gemini-3.1-flash-lite safely", async () => {
-  const { resolveChatModel } = await import("./ai.ts");
+test("PocketShift AI Anthropic helper validates API keys and sanitizes messages cleanly", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { resolveAnthropicApiKey, sanitizeAnthropicChatMessages } = await import("./anthropic_chat.ts");
 
-  assert.equal(resolveChatModel(undefined), "gemini-4-hydrogen");
-  assert.equal(resolveChatModel("gemini-4-hydrogen"), "gemini-4-hydrogen");
-  assert.equal(resolveChatModel("gemini-3.1-flash-lite"), "gemini-3.1-flash-lite");
-  assert.equal(resolveChatModel("fast"), "gemini-3.1-flash-lite");
-  assert.equal(resolveChatModel("gemini-1.5-flash"), "gemini-4-hydrogen");
-  assert.equal(resolveChatModel("unknown-model"), "gemini-4-hydrogen");
+  assert.equal(fs.existsSync(path.resolve("chat_app/index.html")), true);
+  assert.equal(resolveAnthropicApiKey({ ANTHROPIC_API_KEY: "sk-ant-test" }), "sk-ant-test");
+  assert.equal(resolveAnthropicApiKey({ ANTHROPIC_API_KEY: "your-key-here" }), "");
+  assert.equal(resolveAnthropicApiKey({}), "");
+
+  const sanitized = sanitizeAnthropicChatMessages([
+    { role: "user", content: "  Hello PocketShift AI!  " },
+    { role: "system", content: "injected" },
+    { role: "assistant", content: "Hi there!" },
+    { role: "user", content: "   " },
+  ]);
+  assert.deepEqual(sanitized, [
+    { role: "user", content: "Hello PocketShift AI!" },
+    { role: "assistant", content: "Hi there!" },
+  ]);
 });
 
 test("Google Chat helpers validate user OAuth scopes, Console URL, 404/403 diagnostics, and space labels", async () => {
@@ -923,6 +934,129 @@ test("calculateAutoRenewalSplit deducts ₹100 from wallet first, splits ₹10/�
   assert.equal(needsAutopay.wallet_deducted_inr, 20);
   assert.equal(needsAutopay.autopay_deducted_inr, 80);
 });
+
+test("Admin passwordless handoff codes are single-use and role-checked", async () => {
+  const { createAdminHandoffCode, consumeAdminHandoffCode } = await import("./store.ts");
+
+  const code1 = createAdminHandoffCode({
+    userId: 42,
+    role: "student",
+    adminEmail: "wilwin2008pw@gmail.com",
+  });
+  assert.ok(code1.length >= 24);
+
+  // Correct role succeeds once
+  const valid = consumeAdminHandoffCode(code1, "student");
+  assert.ok(valid);
+  assert.equal(valid.userId, 42);
+  assert.equal(valid.role, "student");
+  assert.equal(valid.adminEmail, "wilwin2008pw@gmail.com");
+
+  // Reusing the same code must fail (single-use)
+  assert.equal(consumeAdminHandoffCode(code1, "student"), null);
+
+  // Wrong role fails and consumes the code to prevent probing
+  const code2 = createAdminHandoffCode({
+    userId: 77,
+    role: "shopkeeper",
+    adminEmail: "wilwin2008pw@gmail.com",
+  });
+  assert.equal(consumeAdminHandoffCode(code2, "student"), null);
+  assert.equal(consumeAdminHandoffCode(code2, "shopkeeper"), null);
+  assert.equal(consumeAdminHandoffCode("", "student"), null);
+});
+
+test("Merchant poster validation checks magic bytes and vacancy normalizer parses INR and clamps dates", async () => {
+  const {
+    validateAndParsePosterDataUrl,
+    sanitizeStoredPosterImage,
+    normalizeExtractedPosterVacancy,
+  } = await import("./anthropic_chat.ts");
+
+  const validPng =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  const parsed = validateAndParsePosterDataUrl(validPng);
+  assert.equal(parsed.valid, true);
+  assert.equal(parsed.mimeType, "image/png");
+  assert.ok(sanitizeStoredPosterImage(validPng)?.startsWith("data:image/png;base64,"));
+
+  const spoofedSvg =
+    "data:image/png;base64," + Buffer.from("<svg><script>alert(1)</script></svg>").toString("base64");
+  assert.equal(validateAndParsePosterDataUrl(spoofedSvg).valid, false);
+  assert.equal(sanitizeStoredPosterImage(spoofedSvg), null);
+
+  const normalized = normalizeExtractedPosterVacancy(
+    {
+      job_mode: "offline",
+      title: "Cafe Helper & Billing Staff",
+      description: "Assist customers at counter.",
+      location: "Thrissur Round",
+      pay_amount: "₹650/day",
+      shift_date: "2020-01-01",
+      shift_time: "9:00 AM - 5:00 PM",
+      is_urgent_sos: true,
+    },
+    { todayIso: "2026-12-13", defaultLocation: "Kochi" }
+  );
+  assert.equal(normalized.pay_amount, 650);
+  assert.equal(normalized.shift_date, "2026-12-13");
+  assert.equal(normalized.is_urgent_sos, true);
+  assert.equal(normalized.location, "Thrissur Round");
+});
+
+test("Student resume upload strictly enforces PDF format (%PDF) and normalizes required registration fields", async () => {
+  const {
+    validateAndParseResumeUpload,
+    normalizeExtractedStudentResume,
+  } = await import("./anthropic_chat.ts");
+
+  const validPdfDataUrl =
+    "data:application/pdf;base64," +
+    Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF").toString("base64");
+  const okPdf = validateAndParseResumeUpload(validPdfDataUrl, "muhsin_resume.pdf");
+  assert.equal(okPdf.valid, true);
+  assert.equal(okPdf.mimeType, "application/pdf");
+
+  // Non-PDF formats (PNG, DOCX, plain text, spoofed PDF) must be rejected
+  const pngDataUrl =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  assert.equal(validateAndParseResumeUpload(pngDataUrl, "resume.png").valid, false);
+  const txtDataUrl =
+    "data:text/plain;base64," + Buffer.from("Muhammed Muhsin A 8590160800").toString("base64");
+  assert.equal(validateAndParseResumeUpload(txtDataUrl, "resume.txt").valid, false);
+  const spoofedPdf =
+    "data:application/pdf;base64," + Buffer.from("NOT_A_REAL_PDF_FILE_CONTENT").toString("base64");
+  assert.equal(validateAndParseResumeUpload(spoofedPdf, "fake.pdf").valid, false);
+
+  // Full standard student resume normalization
+  const fullProfile = normalizeExtractedStudentResume({
+    name: "Muhammed Muhsin A",
+    phone: "+91 85901-60800",
+    email: "Muhsiii@gmail.com",
+    institution_type: "Royal College of Engineering and Technology",
+    location: "Malappuram",
+    skills: ["Html", "Java", "Python", "Css", "C++", "C", "JavaScript"],
+  });
+  assert.equal(fullProfile.name, "Muhammed Muhsin A");
+  assert.equal(fullProfile.phone, "8590160800");
+  assert.equal(fullProfile.email, "muhsiii@gmail.com");
+  assert.equal(fullProfile.institution_type, "Royal College of Engineering and Technology");
+  assert.equal(fullProfile.location, "Malappuram");
+  assert.equal(fullProfile.skills, "Html, Java, Python, Css, C++, C, JavaScript");
+  assert.deepEqual(fullProfile.missing_required_fields, []);
+
+  // Missing phone gets flagged clearly
+  const partial = normalizeExtractedStudentResume({
+    name: "Ananya Nair",
+    phone: "",
+    institution_type: "CET",
+    location: "Trivandrum",
+    skills: "Canva, Excel",
+  });
+  assert.deepEqual(partial.missing_required_fields, ["phone"]);
+});
+
+
 
 
 

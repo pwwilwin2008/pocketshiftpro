@@ -1,5 +1,5 @@
 /* PocketShift Merchant App Service Worker — Independent Scope (/shopkeeper/) */
-const CACHE_NAME = "pocketshift-merchant-v8";
+const CACHE_NAME = "pocketshift-merchant-v10";
 const PRECACHE = [
   "/shopkeeper/",
   "/shopkeeper/manifest.json?v=8",

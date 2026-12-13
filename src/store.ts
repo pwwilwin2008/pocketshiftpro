@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { eq } from "drizzle-orm";
 import { getDataDir, normalizeAdminPhone } from "./config.ts";
+import { db } from "./db/index.ts";
+import { appStoreState } from "./db/schema.ts";
 import {
   calculateAutoRenewalSplit,
   calculateStudentReferralWalletBreakdown,
@@ -189,6 +192,7 @@ export interface ShiftRecord {
   shift_date: string | null;
   shift_time: string;
   pay_amount: number;
+  poster_image?: string | null;
   is_urgent_sos: boolean;
   status: "open" | "assigned" | "in_progress" | "completed" | "expired";
   assigned_student_id: number | null;
@@ -347,332 +351,524 @@ registerAdminTeamEmailsResolver(() =>
     .map((m) => m.email)
 );
 
+export interface AdminHandoffCodeRecord {
+  code: string;
+  userId: number;
+  role: "student" | "shopkeeper";
+  adminEmail: string;
+  expiresAtMs: number;
+}
+
+const adminHandoffCodes = new Map<string, AdminHandoffCodeRecord>();
+
+export function createAdminHandoffCode(params: {
+  userId: number;
+  role: "student" | "shopkeeper";
+  adminEmail: string;
+}): string {
+  const now = Date.now();
+  for (const [k, rec] of adminHandoffCodes.entries()) {
+    if (rec.expiresAtMs <= now) adminHandoffCodes.delete(k);
+  }
+  const code = crypto.randomBytes(24).toString("hex");
+  adminHandoffCodes.set(code, {
+    code,
+    userId: params.userId,
+    role: params.role,
+    adminEmail: params.adminEmail,
+    expiresAtMs: now + 60 * 1000,
+  });
+  return code;
+}
+
+export function consumeAdminHandoffCode(
+  code: string,
+  expectedRole?: "student" | "shopkeeper"
+): AdminHandoffCodeRecord | null {
+  const clean = String(code || "").trim();
+  if (!clean) return null;
+  const rec = adminHandoffCodes.get(clean);
+  if (!rec) return null;
+  adminHandoffCodes.delete(clean);
+  if (rec.expiresAtMs <= Date.now()) return null;
+  if (expectedRole && rec.role !== expectedRole) return null;
+  return rec;
+}
+
 const DATA_DIR = getDataDir();
 const DB_FILE = path.join(DATA_DIR, "pocketshift_db.json");
+const CLOUD_SQL_SNAPSHOT_ID = "primary";
+
+let hasHydratedFromCloudSql = false;
+let cloudSqlHydrationPromise: Promise<void> | null = null;
+let cloudSqlSaveQueue: Promise<void> = Promise.resolve();
+let localLastSavedAtMs = 0;
+let lastDiskMtimeMs = 0;
+
+function isCloudSqlConfigured(): boolean {
+  return Boolean(
+    process.env.SQL_HOST &&
+      process.env.SQL_USER &&
+      process.env.SQL_DB_NAME &&
+      process.env.NODE_ENV !== "test"
+  );
+}
+
+function serializeStoreSnapshot() {
+  return {
+    nextIds: store.nextIds,
+    adminConfig: store.adminConfig,
+    users: Array.from(store.users.values()),
+    transactions: Array.from(store.transactions.values()),
+    paymentOrders: Array.from(store.paymentOrders.values()),
+    usedUtrs: Array.from(store.usedUtrs.values()),
+    shifts: Array.from(store.shifts.values()),
+    applications: Array.from(store.applications.values()),
+    maskedCalls: Array.from(store.maskedCalls.values()),
+    workReports: Array.from(store.workReports.values()),
+    freePasses: Array.from(store.freePasses.values()),
+    shopReviews: Array.from(store.shopReviews.values()),
+    referrals: Array.from(store.referrals.values()),
+    referralStats: store.referralStats,
+  };
+}
+
+function hydrateStoreFromSnapshot(rawJson: string): boolean {
+  if (!rawJson || !rawJson.trim()) return false;
+  const parsed = JSON.parse(rawJson) as {
+    nextIds?: Partial<typeof store.nextIds>;
+    adminConfig?: {
+      owner_email?: string;
+      owner_phone?: string | null;
+      passcode_hash?: string | null;
+      claimed_at?: string | null;
+      free_registration_test_mode?: boolean;
+      free_test_auto_kyc?: boolean;
+      team_members?: AdminTeamMemberRecord[];
+      saved_snapshots?: AdminSnapshotArchiveRecord[];
+    };
+    users?: Array<UserRecord & { created_at: string; subscription_plan?: string }>;
+    transactions?: Array<WalletTransactionRecord & { created_at: string }>;
+    paymentOrders?: Array<
+      PaymentOrderRecord & { created_at: string; paid_at: string | null; purpose?: string }
+    >;
+    usedUtrs?: string[];
+    shifts?: Array<ShiftRecord & { created_at: string }>;
+    applications?: Array<ShiftApplicationRecord & { created_at: string }>;
+    maskedCalls?: Array<MaskedCallLogRecord & { created_at: string }>;
+    workReports?: Array<WorkProgressReportRecord & { created_at: string; updated_at: string }>;
+    freePasses?: Array<FreeRegistrationPassRecord & { created_at: string }>;
+    shopReviews?: Array<ShopReviewRecord & { created_at: string }>;
+    referrals?: Array<ReferralRecord & { created_at: string }>;
+    referralStats?: {
+      total_platform_referrals?: number;
+      global_cycle_count?: number;
+      global_reset_threshold?: number;
+    };
+  };
+
+  store.users.clear();
+  store.transactions.clear();
+  store.paymentOrders.clear();
+  store.usedUtrs.clear();
+  store.shifts.clear();
+  store.applications.clear();
+  store.maskedCalls.clear();
+  store.workReports.clear();
+  store.freePasses.clear();
+  store.shopReviews.clear();
+  store.referrals.clear();
+  store.referralStats.total_platform_referrals = Math.max(
+    0,
+    Number(parsed.referralStats?.total_platform_referrals) || 0
+  );
+  const savedThreshold = Number(parsed.referralStats?.global_reset_threshold);
+  store.referralStats.global_reset_threshold =
+    Number.isFinite(savedThreshold) &&
+    savedThreshold >= REFERRAL_GLOBAL_UNLOCK_20_MIN &&
+    savedThreshold <= REFERRAL_GLOBAL_UNLOCK_20_MAX
+      ? Math.floor(savedThreshold)
+      : pickNextGlobalReferralResetThreshold();
+  store.referralStats.global_cycle_count = Math.max(
+    0,
+    Math.min(
+      store.referralStats.global_reset_threshold - 1,
+      Math.floor(Number(parsed.referralStats?.global_cycle_count) || 0)
+    )
+  );
+
+  if (parsed.adminConfig) {
+    const envPhone = normalizeAdminPhone(process.env.ADMIN_OWNER_PHONE || "");
+    const savedPhone = normalizeAdminPhone(parsed.adminConfig.owner_phone || "");
+    store.adminConfig = {
+      owner_email: ADMIN_OWNER_EMAIL,
+      owner_phone: envPhone || savedPhone || null,
+      passcode_hash: parsed.adminConfig.passcode_hash ?? null,
+      claimed_at: parsed.adminConfig.claimed_at ?? null,
+      free_registration_test_mode: Boolean(parsed.adminConfig.free_registration_test_mode),
+      free_test_auto_kyc: Boolean(parsed.adminConfig.free_test_auto_kyc),
+      team_members: Array.isArray(parsed.adminConfig.team_members)
+        ? parsed.adminConfig.team_members.map((m) => ({
+            ...m,
+            phone: normalizeAdminPhone(m.phone || "") || null,
+            active: m.active !== false,
+          }))
+        : [],
+      saved_snapshots: Array.isArray(parsed.adminConfig.saved_snapshots)
+        ? parsed.adminConfig.saved_snapshots.map((s) => ({
+            ...s,
+            total_rows:
+              typeof s.total_rows === "number"
+                ? s.total_rows
+                : Array.isArray(s.files)
+                  ? s.files.reduce((sum, f) => sum + (Number(f.rows) || 0), 0)
+                  : 0,
+          }))
+        : [],
+    };
+  }
+
+  if (parsed.nextIds) {
+    store.nextIds = {
+      user: parsed.nextIds.user || 1,
+      transaction: parsed.nextIds.transaction || 1,
+      shift: parsed.nextIds.shift || 1,
+      application: parsed.nextIds.application || 1,
+      maskedCall: parsed.nextIds.maskedCall || 1,
+      workReport: parsed.nextIds.workReport || 1,
+      freePass: parsed.nextIds.freePass || 1,
+      shopReview: parsed.nextIds.shopReview || 1,
+      referral: parsed.nextIds.referral || 1,
+    };
+  }
+
+  const activeMonth = currentYearMonth();
+  for (const u of parsed.users || []) {
+    let plan: SubscriptionPlanType;
+    if (u.role === "shopkeeper") {
+      plan =
+        u.subscription_plan === "merchant_annual_100"
+          ? "merchant_annual_100"
+          : u.subscription_waived_by_admin
+            ? "admin_free_annual"
+            : "merchant_year1_free";
+    } else {
+      plan = u.subscription_waived_by_admin ? "admin_free_annual" : "student_monthly_100";
+    }
+
+    const createdAtDate = new Date(u.created_at || Date.now());
+    let subStart = u.subscription_started_at ?? null;
+    let subExpires = u.subscription_expires_at ?? null;
+    if (u.role === "shopkeeper") {
+      if (!subStart) subStart = createdAtDate.toISOString();
+      if (!subExpires) {
+        const baseMs = Date.parse(subStart) || createdAtDate.getTime();
+        subExpires = new Date(
+          baseMs + MERCHANT_FREE_YEAR_DAYS * 24 * 60 * 60 * 1000
+        ).toISOString();
+      }
+    }
+
+    const storedMonth = u.upi_outgoing_month || activeMonth;
+    const monthlyVol =
+      storedMonth === activeMonth
+        ? Number(u.upi_outgoing_monthly_volume ?? u.upi_outgoing_volume ?? 0) || 0
+        : 0;
+
+    store.users.set(u.id, {
+      ...u,
+      password_hash: u.password_hash ?? null,
+      subscription_plan: plan,
+      subscription_started_at: subStart,
+      subscription_expires_at: subExpires,
+      subscription_waived_by_admin: Boolean(u.subscription_waived_by_admin),
+      terms_accepted: u.terms_accepted !== false,
+      terms_accepted_at: u.terms_accepted_at ?? createdAtDate.toISOString(),
+      autopay_enabled: Boolean(u.autopay_enabled),
+      autopay_mandate_id: u.autopay_mandate_id ?? null,
+      autopay_upi_id: u.autopay_upi_id ?? null,
+      autopay_upi_app: u.autopay_upi_app ?? null,
+      autopay_next_charge_at: u.autopay_next_charge_at ?? null,
+      upi_outgoing_volume: Number(u.upi_outgoing_volume) || 0,
+      upi_outgoing_month: activeMonth,
+      upi_outgoing_monthly_volume: monthlyVol,
+      bank_upi_id: u.bank_upi_id ?? u.autopay_upi_id ?? null,
+      total_bank_wages_earned: Math.max(0, Number(u.total_bank_wages_earned ?? u.wallet_balance ?? 0) || 0),
+      pocket_shift_credits: Math.max(0, Number(u.pocket_shift_credits) || 0),
+      referral_code:
+        u.referral_code ||
+        (u.role === "student" ? generateStudentReferralCode(u.id, u.phone) : null),
+      referred_by_user_id: u.referred_by_user_id ?? null,
+      referral_total_count: Math.max(0, Number(u.referral_total_count) || 0),
+      referral_cycle_count: Math.max(0, Number(u.referral_cycle_count) || 0),
+      referral_total_earned: Math.max(0, Number(u.referral_total_earned) || 0),
+      kyc_selected_doc_type: u.kyc_selected_doc_type ?? null,
+      kyc_original_number_enc: u.kyc_original_number_enc ?? null,
+      kyc_photo_proof_file: u.kyc_photo_proof_file ?? null,
+      kyc_photo_proof_mime: u.kyc_photo_proof_mime ?? null,
+      kyc_photo_proof_uploaded_at: u.kyc_photo_proof_uploaded_at ?? null,
+      kyc_reviewed_by: u.kyc_reviewed_by ?? null,
+      kyc_review_note: u.kyc_review_note ?? null,
+      account_suspended: Boolean(u.account_suspended),
+      permanently_banned: Boolean(u.permanently_banned),
+      violation_strike_count: Math.max(0, Number(u.violation_strike_count) || 0),
+      vacancy_suspended_until: u.vacancy_suspended_until ?? null,
+      suspension_public_notice: u.suspension_public_notice ?? null,
+      rating_average: typeof u.rating_average === "number" ? u.rating_average : 5.0,
+      rating_count: Math.max(0, Number(u.rating_count) || 0),
+      kyc_documents: u.kyc_documents || createEmptyKycDocuments(),
+      created_at: createdAtDate,
+    });
+  }
+  for (const t of parsed.transactions || []) {
+    let cleanTitle = String(t.title || "");
+    if (/₹100\/Year Student Annual Membership \(365 Days\)/i.test(cleanTitle)) {
+      cleanTitle = "₹100/Month Student Membership (30 Days)";
+    }
+    store.transactions.set(t.id, {
+      ...t,
+      title: cleanTitle,
+      utr_number: t.utr_number ?? null,
+      created_at: new Date(t.created_at || Date.now()),
+    });
+  }
+  for (const o of parsed.paymentOrders || []) {
+    const normalizedPurpose: PaymentOrderRecord["purpose"] =
+      o.purpose === "wallet_topup"
+        ? "wallet_topup"
+        : o.purpose === "merchant_annual_100"
+          ? "merchant_annual_100"
+          : "student_monthly_100";
+    store.paymentOrders.set(o.order_id, {
+      ...o,
+      purpose: normalizedPurpose,
+      created_at: new Date(o.created_at || Date.now()),
+      paid_at: o.paid_at ? new Date(o.paid_at) : null,
+    });
+  }
+  for (const utr of parsed.usedUtrs || []) {
+    store.usedUtrs.add(utr);
+  }
+  for (const s of parsed.shifts || []) {
+    store.shifts.set(s.id, {
+      ...s,
+      otp_verified_at: s.otp_verified_at ?? null,
+      completed_at: s.completed_at ?? null,
+      created_at: new Date(s.created_at || Date.now()),
+    });
+  }
+  for (const a of parsed.applications || []) {
+    store.applications.set(a.id, {
+      ...a,
+      created_at: new Date(a.created_at || Date.now()),
+    });
+  }
+  for (const m of parsed.maskedCalls || []) {
+    store.maskedCalls.set(m.id, {
+      ...m,
+      created_at: new Date(m.created_at || Date.now()),
+    });
+  }
+  for (const r of parsed.workReports || []) {
+    store.workReports.set(r.id, {
+      ...r,
+      checklist_items: Array.isArray(r.checklist_items) ? r.checklist_items : [],
+      created_at: new Date(r.created_at || Date.now()),
+      updated_at: new Date(r.updated_at || Date.now()),
+    });
+  }
+  for (const fp of parsed.freePasses || []) {
+    store.freePasses.set(fp.id, {
+      ...fp,
+      role: fp.role === "shopkeeper" || fp.role === "both" ? fp.role : "student",
+      target_phone: fp.target_phone ?? null,
+      target_email: fp.target_email ?? null,
+      max_uses: Math.max(1, Number(fp.max_uses) || 1),
+      used_count: Math.max(0, Number(fp.used_count) || 0),
+      auto_approve_kyc: Boolean(fp.auto_approve_kyc),
+      note: String(fp.note || ""),
+      active: fp.active !== false,
+      redeemed_by_user_ids: Array.isArray(fp.redeemed_by_user_ids) ? fp.redeemed_by_user_ids : [],
+      created_at: new Date(fp.created_at || Date.now()),
+    });
+  }
+  for (const sr of parsed.shopReviews || []) {
+    store.shopReviews.set(sr.id, {
+      ...sr,
+      shift_id: sr.shift_id ?? null,
+      stars: Math.max(0, Math.min(5, Number(sr.stars) || 0)),
+      problem_from_merchant_side: Boolean(sr.problem_from_merchant_side),
+      is_big_problem: Boolean(sr.is_big_problem),
+      private_reason_enc: sr.private_reason_enc ?? null,
+      ai_credible: Boolean(sr.ai_credible),
+      ai_credibility_score: Number(sr.ai_credibility_score) || 0,
+      ai_severity: sr.ai_severity || "none",
+      ai_detected_categories: Array.isArray(sr.ai_detected_categories)
+        ? sr.ai_detected_categories
+        : [],
+      ai_action_taken: sr.ai_action_taken || "none",
+      ai_public_verdict: String(sr.ai_public_verdict || ""),
+      created_at: new Date(sr.created_at || Date.now()),
+    });
+  }
+  for (const ref of parsed.referrals || []) {
+    store.referrals.set(ref.id, {
+      ...ref,
+      reward_amount_inr: Math.max(0, Number(ref.reward_amount_inr) || 0),
+      created_at: new Date(ref.created_at || Date.now()),
+    });
+  }
+  if (store.referrals.size > store.referralStats.total_platform_referrals) {
+    store.referralStats.total_platform_referrals = store.referrals.size;
+  }
+  return true;
+}
+
+function queueCloudSqlSave(serializedJson: string, savedAt: Date): void {
+  if (!isCloudSqlConfigured()) return;
+  cloudSqlSaveQueue = cloudSqlSaveQueue
+    .then(async () => {
+      await db
+        .insert(appStoreState)
+        .values({
+          id: CLOUD_SQL_SNAPSHOT_ID,
+          payload: serializedJson,
+          updatedAt: savedAt,
+        })
+        .onConflictDoUpdate({
+          target: appStoreState.id,
+          set: {
+            payload: serializedJson,
+            updatedAt: savedAt,
+          },
+        });
+    })
+    .catch((err) => {
+      console.warn(
+        "PocketShift Cloud SQL sync warning:",
+        err instanceof Error ? err.message : err
+      );
+    });
+}
+
+export async function flushStoreToDb(): Promise<void> {
+  try {
+    await cloudSqlSaveQueue;
+  } catch {
+    // Already logged inside queue
+  }
+}
 
 export function saveStoreToDisk(): void {
+  const now = new Date();
+  localLastSavedAtMs = now.getTime();
+  const serializedJson = JSON.stringify(serializeStoreSnapshot(), null, 2);
+
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    const payload = {
-      nextIds: store.nextIds,
-      adminConfig: store.adminConfig,
-      users: Array.from(store.users.values()),
-      transactions: Array.from(store.transactions.values()),
-      paymentOrders: Array.from(store.paymentOrders.values()),
-      usedUtrs: Array.from(store.usedUtrs.values()),
-      shifts: Array.from(store.shifts.values()),
-      applications: Array.from(store.applications.values()),
-      maskedCalls: Array.from(store.maskedCalls.values()),
-      workReports: Array.from(store.workReports.values()),
-      freePasses: Array.from(store.freePasses.values()),
-      shopReviews: Array.from(store.shopReviews.values()),
-      referrals: Array.from(store.referrals.values()),
-      referralStats: store.referralStats,
-    };
     const tmpFile = `${DB_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(tmpFile, serializedJson, { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmpFile, DB_FILE);
+    try {
+      lastDiskMtimeMs = fs.statSync(DB_FILE).mtimeMs;
+    } catch {}
   } catch (err) {
     console.warn("PocketShift persistence warning:", err instanceof Error ? err.message : err);
   }
+
+  queueCloudSqlSave(serializedJson, now);
 }
 
 export function loadStoreFromDisk(): void {
   try {
     if (!fs.existsSync(DB_FILE)) return;
+    const stat = fs.statSync(DB_FILE);
+    if (lastDiskMtimeMs > 0 && stat.mtimeMs <= lastDiskMtimeMs && store.users.size > 0) {
+      return;
+    }
     const raw = fs.readFileSync(DB_FILE, "utf8");
-    if (!raw.trim()) return;
-    const parsed = JSON.parse(raw) as {
-      nextIds?: Partial<typeof store.nextIds>;
-      adminConfig?: {
-        owner_email?: string;
-        owner_phone?: string | null;
-        passcode_hash?: string | null;
-        claimed_at?: string | null;
-        free_registration_test_mode?: boolean;
-        free_test_auto_kyc?: boolean;
-        team_members?: AdminTeamMemberRecord[];
-        saved_snapshots?: AdminSnapshotArchiveRecord[];
-      };
-      users?: Array<UserRecord & { created_at: string; subscription_plan?: string }>;
-      transactions?: Array<WalletTransactionRecord & { created_at: string }>;
-      paymentOrders?: Array<
-        PaymentOrderRecord & { created_at: string; paid_at: string | null; purpose?: string }
-      >;
-      usedUtrs?: string[];
-      shifts?: Array<ShiftRecord & { created_at: string }>;
-      applications?: Array<ShiftApplicationRecord & { created_at: string }>;
-      maskedCalls?: Array<MaskedCallLogRecord & { created_at: string }>;
-      workReports?: Array<WorkProgressReportRecord & { created_at: string; updated_at: string }>;
-      freePasses?: Array<FreeRegistrationPassRecord & { created_at: string }>;
-      shopReviews?: Array<ShopReviewRecord & { created_at: string }>;
-      referrals?: Array<ReferralRecord & { created_at: string }>;
-      referralStats?: {
-        total_platform_referrals?: number;
-        global_cycle_count?: number;
-        global_reset_threshold?: number;
-      };
-    };
-
-    store.users.clear();
-    store.transactions.clear();
-    store.paymentOrders.clear();
-    store.usedUtrs.clear();
-    store.shifts.clear();
-    store.applications.clear();
-    store.maskedCalls.clear();
-    store.workReports.clear();
-    store.freePasses.clear();
-    store.shopReviews.clear();
-    store.referrals.clear();
-    store.referralStats.total_platform_referrals = Math.max(
-      0,
-      Number(parsed.referralStats?.total_platform_referrals) || 0
-    );
-    const savedThreshold = Number(parsed.referralStats?.global_reset_threshold);
-    store.referralStats.global_reset_threshold =
-      Number.isFinite(savedThreshold) &&
-      savedThreshold >= REFERRAL_GLOBAL_UNLOCK_20_MIN &&
-      savedThreshold <= REFERRAL_GLOBAL_UNLOCK_20_MAX
-        ? Math.floor(savedThreshold)
-        : pickNextGlobalReferralResetThreshold();
-    store.referralStats.global_cycle_count = Math.max(
-      0,
-      Math.min(
-        store.referralStats.global_reset_threshold - 1,
-        Math.floor(Number(parsed.referralStats?.global_cycle_count) || 0)
-      )
-    );
-
-    if (parsed.adminConfig) {
-      const envPhone = normalizeAdminPhone(process.env.ADMIN_OWNER_PHONE || "");
-      const savedPhone = normalizeAdminPhone(parsed.adminConfig.owner_phone || "");
-      store.adminConfig = {
-        owner_email: ADMIN_OWNER_EMAIL,
-        owner_phone: envPhone || savedPhone || null,
-        passcode_hash: parsed.adminConfig.passcode_hash ?? null,
-        claimed_at: parsed.adminConfig.claimed_at ?? null,
-        free_registration_test_mode: Boolean(parsed.adminConfig.free_registration_test_mode),
-        free_test_auto_kyc: Boolean(parsed.adminConfig.free_test_auto_kyc),
-        team_members: Array.isArray(parsed.adminConfig.team_members)
-          ? parsed.adminConfig.team_members.map((m) => ({
-              ...m,
-              phone: normalizeAdminPhone(m.phone || "") || null,
-              active: m.active !== false,
-            }))
-          : [],
-        saved_snapshots: Array.isArray(parsed.adminConfig.saved_snapshots)
-          ? parsed.adminConfig.saved_snapshots.map((s) => ({
-              ...s,
-              total_rows:
-                typeof s.total_rows === "number"
-                  ? s.total_rows
-                  : Array.isArray(s.files)
-                    ? s.files.reduce((sum, f) => sum + (Number(f.rows) || 0), 0)
-                    : 0,
-            }))
-          : [],
-      };
-    }
-
-    if (parsed.nextIds) {
-      store.nextIds = {
-        user: parsed.nextIds.user || 1,
-        transaction: parsed.nextIds.transaction || 1,
-        shift: parsed.nextIds.shift || 1,
-        application: parsed.nextIds.application || 1,
-        maskedCall: parsed.nextIds.maskedCall || 1,
-        workReport: parsed.nextIds.workReport || 1,
-        freePass: parsed.nextIds.freePass || 1,
-        shopReview: parsed.nextIds.shopReview || 1,
-        referral: parsed.nextIds.referral || 1,
-      };
-    }
-
-    const activeMonth = currentYearMonth();
-    for (const u of parsed.users || []) {
-      let plan: SubscriptionPlanType;
-      if (u.role === "shopkeeper") {
-        plan =
-          u.subscription_plan === "merchant_annual_100"
-            ? "merchant_annual_100"
-            : u.subscription_waived_by_admin
-              ? "admin_free_annual"
-              : "merchant_year1_free";
-      } else {
-        plan = u.subscription_waived_by_admin ? "admin_free_annual" : "student_monthly_100";
+    if (hydrateStoreFromSnapshot(raw)) {
+      lastDiskMtimeMs = stat.mtimeMs;
+      if (stat.mtimeMs > localLastSavedAtMs) {
+        localLastSavedAtMs = stat.mtimeMs;
       }
-
-      const createdAtDate = new Date(u.created_at || Date.now());
-      let subStart = u.subscription_started_at ?? null;
-      let subExpires = u.subscription_expires_at ?? null;
-      if (u.role === "shopkeeper") {
-        if (!subStart) subStart = createdAtDate.toISOString();
-        if (!subExpires) {
-          const baseMs = Date.parse(subStart) || createdAtDate.getTime();
-          subExpires = new Date(
-            baseMs + MERCHANT_FREE_YEAR_DAYS * 24 * 60 * 60 * 1000
-          ).toISOString();
-        }
-      }
-
-      const storedMonth = u.upi_outgoing_month || activeMonth;
-      const monthlyVol =
-        storedMonth === activeMonth
-          ? Number(u.upi_outgoing_monthly_volume ?? u.upi_outgoing_volume ?? 0) || 0
-          : 0;
-
-      store.users.set(u.id, {
-        ...u,
-        password_hash: u.password_hash ?? null,
-        subscription_plan: plan,
-        subscription_started_at: subStart,
-        subscription_expires_at: subExpires,
-        subscription_waived_by_admin: Boolean(u.subscription_waived_by_admin),
-        terms_accepted: u.terms_accepted !== false,
-        terms_accepted_at: u.terms_accepted_at ?? createdAtDate.toISOString(),
-        autopay_enabled: Boolean(u.autopay_enabled),
-        autopay_mandate_id: u.autopay_mandate_id ?? null,
-        autopay_upi_id: u.autopay_upi_id ?? null,
-        autopay_upi_app: u.autopay_upi_app ?? null,
-        autopay_next_charge_at: u.autopay_next_charge_at ?? null,
-        upi_outgoing_volume: Number(u.upi_outgoing_volume) || 0,
-        upi_outgoing_month: activeMonth,
-        upi_outgoing_monthly_volume: monthlyVol,
-        bank_upi_id: u.bank_upi_id ?? u.autopay_upi_id ?? null,
-        total_bank_wages_earned: Math.max(0, Number(u.total_bank_wages_earned ?? u.wallet_balance ?? 0) || 0),
-        pocket_shift_credits: Math.max(0, Number(u.pocket_shift_credits) || 0),
-        referral_code:
-          u.referral_code ||
-          (u.role === "student" ? generateStudentReferralCode(u.id, u.phone) : null),
-        referred_by_user_id: u.referred_by_user_id ?? null,
-        referral_total_count: Math.max(0, Number(u.referral_total_count) || 0),
-        referral_cycle_count: Math.max(0, Number(u.referral_cycle_count) || 0),
-        referral_total_earned: Math.max(0, Number(u.referral_total_earned) || 0),
-        kyc_selected_doc_type: u.kyc_selected_doc_type ?? null,
-        kyc_original_number_enc: u.kyc_original_number_enc ?? null,
-        kyc_photo_proof_file: u.kyc_photo_proof_file ?? null,
-        kyc_photo_proof_mime: u.kyc_photo_proof_mime ?? null,
-        kyc_photo_proof_uploaded_at: u.kyc_photo_proof_uploaded_at ?? null,
-        kyc_reviewed_by: u.kyc_reviewed_by ?? null,
-        kyc_review_note: u.kyc_review_note ?? null,
-        account_suspended: Boolean(u.account_suspended),
-        permanently_banned: Boolean(u.permanently_banned),
-        violation_strike_count: Math.max(0, Number(u.violation_strike_count) || 0),
-        vacancy_suspended_until: u.vacancy_suspended_until ?? null,
-        suspension_public_notice: u.suspension_public_notice ?? null,
-        rating_average: typeof u.rating_average === "number" ? u.rating_average : 5.0,
-        rating_count: Math.max(0, Number(u.rating_count) || 0),
-        kyc_documents: u.kyc_documents || createEmptyKycDocuments(),
-        created_at: createdAtDate,
-      });
-    }
-    for (const t of parsed.transactions || []) {
-      let cleanTitle = String(t.title || "");
-      if (/₹100\/Year Student Annual Membership \(365 Days\)/i.test(cleanTitle)) {
-        cleanTitle = "₹100/Month Student Membership (30 Days)";
-      }
-      store.transactions.set(t.id, {
-        ...t,
-        title: cleanTitle,
-        utr_number: t.utr_number ?? null,
-        created_at: new Date(t.created_at || Date.now()),
-      });
-    }
-    for (const o of parsed.paymentOrders || []) {
-      const normalizedPurpose: PaymentOrderRecord["purpose"] =
-        o.purpose === "wallet_topup"
-          ? "wallet_topup"
-          : o.purpose === "merchant_annual_100"
-            ? "merchant_annual_100"
-            : "student_monthly_100";
-      store.paymentOrders.set(o.order_id, {
-        ...o,
-        purpose: normalizedPurpose,
-        created_at: new Date(o.created_at || Date.now()),
-        paid_at: o.paid_at ? new Date(o.paid_at) : null,
-      });
-    }
-    for (const utr of parsed.usedUtrs || []) {
-      store.usedUtrs.add(utr);
-    }
-    for (const s of parsed.shifts || []) {
-      store.shifts.set(s.id, {
-        ...s,
-        otp_verified_at: s.otp_verified_at ?? null,
-        completed_at: s.completed_at ?? null,
-        created_at: new Date(s.created_at || Date.now()),
-      });
-    }
-    for (const a of parsed.applications || []) {
-      store.applications.set(a.id, {
-        ...a,
-        created_at: new Date(a.created_at || Date.now()),
-      });
-    }
-    for (const m of parsed.maskedCalls || []) {
-      store.maskedCalls.set(m.id, {
-        ...m,
-        created_at: new Date(m.created_at || Date.now()),
-      });
-    }
-    for (const r of parsed.workReports || []) {
-      store.workReports.set(r.id, {
-        ...r,
-        checklist_items: Array.isArray(r.checklist_items) ? r.checklist_items : [],
-        created_at: new Date(r.created_at || Date.now()),
-        updated_at: new Date(r.updated_at || Date.now()),
-      });
-    }
-    for (const fp of parsed.freePasses || []) {
-      store.freePasses.set(fp.id, {
-        ...fp,
-        role: fp.role === "shopkeeper" || fp.role === "both" ? fp.role : "student",
-        target_phone: fp.target_phone ?? null,
-        target_email: fp.target_email ?? null,
-        max_uses: Math.max(1, Number(fp.max_uses) || 1),
-        used_count: Math.max(0, Number(fp.used_count) || 0),
-        auto_approve_kyc: Boolean(fp.auto_approve_kyc),
-        note: String(fp.note || ""),
-        active: fp.active !== false,
-        redeemed_by_user_ids: Array.isArray(fp.redeemed_by_user_ids) ? fp.redeemed_by_user_ids : [],
-        created_at: new Date(fp.created_at || Date.now()),
-      });
-    }
-    for (const sr of parsed.shopReviews || []) {
-      store.shopReviews.set(sr.id, {
-        ...sr,
-        shift_id: sr.shift_id ?? null,
-        stars: Math.max(0, Math.min(5, Number(sr.stars) || 0)),
-        problem_from_merchant_side: Boolean(sr.problem_from_merchant_side),
-        is_big_problem: Boolean(sr.is_big_problem),
-        private_reason_enc: sr.private_reason_enc ?? null,
-        ai_credible: Boolean(sr.ai_credible),
-        ai_credibility_score: Number(sr.ai_credibility_score) || 0,
-        ai_severity: sr.ai_severity || "none",
-        ai_detected_categories: Array.isArray(sr.ai_detected_categories)
-          ? sr.ai_detected_categories
-          : [],
-        ai_action_taken: sr.ai_action_taken || "none",
-        ai_public_verdict: String(sr.ai_public_verdict || ""),
-        created_at: new Date(sr.created_at || Date.now()),
-      });
-    }
-    for (const ref of parsed.referrals || []) {
-      store.referrals.set(ref.id, {
-        ...ref,
-        reward_amount_inr: Math.max(0, Number(ref.reward_amount_inr) || 0),
-        created_at: new Date(ref.created_at || Date.now()),
-      });
-    }
-    if (store.referrals.size > store.referralStats.total_platform_referrals) {
-      store.referralStats.total_platform_referrals = store.referrals.size;
     }
   } catch (err) {
     console.warn("PocketShift load warning:", err instanceof Error ? err.message : err);
   }
+}
+
+/**
+ * Lazily hydrates the in-memory store from Cloud SQL PostgreSQL (never called at startup).
+ * When forceCheckNewer is true (e.g., on Admin Panel overview reads), pulls fresh state from
+ * Cloud SQL if another process wrote a newer snapshot.
+ */
+export async function ensureStoreHydratedFromDb(options?: {
+  forceCheckNewer?: boolean;
+}): Promise<void> {
+  loadStoreFromDisk();
+  if (!isCloudSqlConfigured()) {
+    hasHydratedFromCloudSql = true;
+    return;
+  }
+  if (hasHydratedFromCloudSql && !options?.forceCheckNewer) {
+    return;
+  }
+
+  const runHydration = async () => {
+    try {
+      await cloudSqlSaveQueue;
+      const rows = await db
+        .select()
+        .from(appStoreState)
+        .where(eq(appStoreState.id, CLOUD_SQL_SNAPSHOT_ID))
+        .limit(1);
+
+      const row = rows[0];
+      if (row && row.payload) {
+        const dbUpdatedMs = row.updatedAt ? new Date(row.updatedAt).getTime() : 0;
+        const shouldHydrate =
+          (!hasHydratedFromCloudSql && (store.users.size === 0 || dbUpdatedMs >= localLastSavedAtMs)) ||
+          (Boolean(options?.forceCheckNewer) && dbUpdatedMs > localLastSavedAtMs + 50);
+
+        if (shouldHydrate) {
+          if (hydrateStoreFromSnapshot(row.payload)) {
+            localLastSavedAtMs = Math.max(localLastSavedAtMs, dbUpdatedMs || Date.now());
+            try {
+              if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+              const tmpFile = `${DB_FILE}.tmp`;
+              fs.writeFileSync(tmpFile, row.payload, { encoding: "utf8", mode: 0o600 });
+              fs.renameSync(tmpFile, DB_FILE);
+              lastDiskMtimeMs = fs.statSync(DB_FILE).mtimeMs;
+            } catch {}
+          }
+        }
+      } else if (!hasHydratedFromCloudSql && store.users.size > 0) {
+        // First time syncing existing local disk records up to Cloud SQL
+        queueCloudSqlSave(JSON.stringify(serializeStoreSnapshot(), null, 2), new Date());
+      }
+      hasHydratedFromCloudSql = true;
+    } catch (err) {
+      console.warn(
+        "PocketShift Cloud SQL hydrate warning:",
+        err instanceof Error ? err.message : err
+      );
+    }
+  };
+
+  if (options?.forceCheckNewer) {
+    await runHydration();
+    return;
+  }
+
+  if (!cloudSqlHydrationPromise) {
+    cloudSqlHydrationPromise = runHydration().finally(() => {
+      cloudSqlHydrationPromise = null;
+    });
+  }
+  await cloudSqlHydrationPromise;
 }
 
 export function buildUpiId(phone: string): string {

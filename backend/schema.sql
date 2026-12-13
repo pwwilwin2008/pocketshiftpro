@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS users (
     phone VARCHAR(24) NOT NULL,
     email VARCHAR(160),
     google_sub VARCHAR(128),
+    firebase_uid VARCHAR(128),
     password_hash VARCHAR(255),
     role VARCHAR(24) NOT NULL,
     location VARCHAR(120) NOT NULL DEFAULT 'Kerala',
@@ -15,7 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
     business_name VARCHAR(160),
     registration_completed BOOLEAN NOT NULL DEFAULT 0,
     registration_fee_paid BOOLEAN NOT NULL DEFAULT 0,
-    subscription_plan VARCHAR(48) NOT NULL DEFAULT 'student_annual_100',
+    subscription_plan VARCHAR(48) NOT NULL DEFAULT 'student_monthly_100',
     subscription_started_at TIMESTAMP,
     subscription_expires_at TIMESTAMP,
     subscription_waived_by_admin BOOLEAN NOT NULL DEFAULT 0,
@@ -27,22 +28,45 @@ CREATE TABLE IF NOT EXISTS users (
     autopay_upi_app VARCHAR(40),
     autopay_next_charge_at TIMESTAMP,
     upi_id VARCHAR(120),
+    bank_upi_id VARCHAR(120),
     wallet_balance REAL NOT NULL DEFAULT 0,
+    total_bank_wages_earned REAL NOT NULL DEFAULT 0,
+    pocket_shift_credits REAL NOT NULL DEFAULT 0,
     pocket_goal REAL NOT NULL DEFAULT 3000,
     upi_outgoing_volume REAL NOT NULL DEFAULT 0,
     upi_outgoing_month VARCHAR(10) NOT NULL DEFAULT '',
     upi_outgoing_monthly_volume REAL NOT NULL DEFAULT 0,
+    referral_code VARCHAR(48),
+    referred_by_user_id INTEGER,
+    referral_total_count INTEGER NOT NULL DEFAULT 0,
+    referral_cycle_count INTEGER NOT NULL DEFAULT 0,
+    referral_total_earned REAL NOT NULL DEFAULT 0,
+    aadhaar_number VARCHAR(32),
+    pan_number VARCHAR(32),
+    driving_license VARCHAR(48),
     kyc_selected_doc_type VARCHAR(32),
     kyc_masked_number VARCHAR(64),
+    kyc_original_number_enc TEXT,
     kyc_photo_proof_file VARCHAR(255),
+    kyc_photo_proof_mime VARCHAR(64),
+    kyc_photo_proof_uploaded_at TIMESTAMP,
     kyc_verified BOOLEAN NOT NULL DEFAULT 0,
     kyc_status VARCHAR(24) NOT NULL DEFAULT 'not_submitted',
-    kyc_provider_ref VARCHAR(80),
+    kyc_verification_mode VARCHAR(64) NOT NULL DEFAULT 'not_submitted',
+    kyc_provider_ref VARCHAR(120),
+    kyc_provider_message TEXT,
     kyc_reviewed_by VARCHAR(160),
     kyc_review_note VARCHAR(300),
     kyc_submitted_at TIMESTAMP,
     kyc_verified_at TIMESTAMP,
+    kyc_documents_json TEXT,
     account_suspended BOOLEAN NOT NULL DEFAULT 0,
+    permanently_banned BOOLEAN NOT NULL DEFAULT 0,
+    violation_strike_count INTEGER NOT NULL DEFAULT 0,
+    vacancy_suspended_until TIMESTAMP,
+    suspension_public_notice TEXT,
+    rating_average REAL NOT NULL DEFAULT 5.0,
+    rating_count INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (phone, role)
 );
@@ -51,20 +75,28 @@ CREATE INDEX IF NOT EXISTS idx_users_phone ON users (phone);
 CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
 CREATE INDEX IF NOT EXISTS idx_users_role ON users (role);
 CREATE INDEX IF NOT EXISTS idx_users_kyc_status ON users (kyc_status);
+CREATE INDEX IF NOT EXISTS idx_users_referral_code ON users (referral_code);
+CREATE INDEX IF NOT EXISTS idx_users_firebase_uid ON users (firebase_uid);
 
 CREATE TABLE IF NOT EXISTS shifts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     merchant_id INTEGER NOT NULL REFERENCES users(id),
     title VARCHAR(160) NOT NULL,
+    category VARCHAR(120) NOT NULL DEFAULT 'General',
     job_mode VARCHAR(20) NOT NULL DEFAULT 'offline',
     description TEXT NOT NULL DEFAULT '',
     location VARCHAR(140) NOT NULL DEFAULT 'Remote',
+    shift_date VARCHAR(32),
     timing VARCHAR(120) NOT NULL DEFAULT 'Flexible',
     pay_amount REAL NOT NULL,
+    poster_image TEXT,
+    is_urgent_sos BOOLEAN NOT NULL DEFAULT 0,
     status VARCHAR(24) NOT NULL DEFAULT 'open',
     assigned_student_id INTEGER REFERENCES users(id),
     arrival_otp VARCHAR(12),
     arrival_verified BOOLEAN NOT NULL DEFAULT 0,
+    otp_verified_at TIMESTAMP,
+    completed_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -76,7 +108,8 @@ CREATE TABLE IF NOT EXISTS shift_applications (
     shift_id INTEGER NOT NULL REFERENCES shifts(id),
     student_id INTEGER NOT NULL REFERENCES users(id),
     note TEXT NOT NULL DEFAULT '',
-    status VARCHAR(24) NOT NULL DEFAULT 'applied',
+    screening_note TEXT,
+    status VARCHAR(24) NOT NULL DEFAULT 'pending',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (shift_id, student_id)
 );
@@ -95,32 +128,99 @@ CREATE TABLE IF NOT EXISTS work_progress_reports (
     status VARCHAR(32) NOT NULL DEFAULT 'milestone_submitted',
     merchant_feedback TEXT,
     ai_summary TEXT,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS wallet_transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
     tx_ref VARCHAR(64) NOT NULL UNIQUE,
+    gateway_order_id VARCHAR(80),
     tx_type VARCHAR(16) NOT NULL,
-    title VARCHAR(200) NOT NULL,
+    title VARCHAR(240) NOT NULL,
     amount REAL NOT NULL,
     upi_handle VARCHAR(120),
     utr_number VARCHAR(32),
-    status VARCHAR(32) NOT NULL DEFAULT 'completed',
+    status VARCHAR(32) NOT NULL DEFAULT 'SUCCESS',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS payment_orders (
+    order_id VARCHAR(80) PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    purpose VARCHAR(48) NOT NULL,
+    amount REAL NOT NULL,
+    mode VARCHAR(32) NOT NULL,
+    merchant_upi_id VARCHAR(120) NOT NULL,
+    upi_intent_url TEXT NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'pending',
+    utr_number VARCHAR(32),
+    razorpay_payment_id VARCHAR(80),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    paid_at TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_orders_user ON payment_orders (user_id);
+
+CREATE TABLE IF NOT EXISTS used_utrs (
+    utr_number VARCHAR(32) PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id),
+    order_id VARCHAR(80),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS referral_rewards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    referrer_user_id INTEGER NOT NULL REFERENCES users(id),
+    referred_user_id INTEGER NOT NULL REFERENCES users(id),
+    referred_user_name VARCHAR(120) NOT NULL,
+    referral_code_used VARCHAR(48) NOT NULL,
+    reward_amount_inr REAL NOT NULL,
+    tier VARCHAR(48) NOT NULL,
+    global_referral_number INTEGER NOT NULL,
+    student_cycle_step INTEGER NOT NULL,
+    restarted_cycle BOOLEAN NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_referral_rewards_referrer ON referral_rewards (referrer_user_id);
+
+CREATE TABLE IF NOT EXISTS shop_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shift_id INTEGER REFERENCES shifts(id),
+    shopkeeper_id INTEGER NOT NULL REFERENCES users(id),
+    student_id INTEGER NOT NULL REFERENCES users(id),
+    stars INTEGER NOT NULL,
+    problem_from_merchant_side BOOLEAN NOT NULL DEFAULT 0,
+    is_big_problem BOOLEAN NOT NULL DEFAULT 0,
+    private_reason_enc TEXT,
+    ai_credible BOOLEAN NOT NULL DEFAULT 1,
+    ai_credibility_score INTEGER NOT NULL DEFAULT 0,
+    ai_severity VARCHAR(32) NOT NULL DEFAULT 'none',
+    ai_detected_categories_json TEXT NOT NULL DEFAULT '[]',
+    ai_action_taken VARCHAR(48) NOT NULL DEFAULT 'none',
+    ai_public_verdict TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_shop_reviews_shopkeeper ON shop_reviews (shopkeeper_id);
+CREATE INDEX IF NOT EXISTS idx_shop_reviews_student ON shop_reviews (student_id);
 
 CREATE TABLE IF NOT EXISTS free_registration_passes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     code VARCHAR(48) NOT NULL UNIQUE,
-    role VARCHAR(24) NOT NULL DEFAULT 'both',
+    role VARCHAR(24) NOT NULL DEFAULT 'student',
     target_phone VARCHAR(24),
     target_email VARCHAR(160),
     max_uses INTEGER NOT NULL DEFAULT 1,
     used_count INTEGER NOT NULL DEFAULT 0,
+    auto_approve_kyc BOOLEAN NOT NULL DEFAULT 0,
+    note VARCHAR(200) NOT NULL DEFAULT '',
     active BOOLEAN NOT NULL DEFAULT 1,
     created_by VARCHAR(160) NOT NULL,
+    redeemed_by_json TEXT NOT NULL DEFAULT '[]',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -130,7 +230,11 @@ CREATE TABLE IF NOT EXISTS admin_settings (
     owner_phone VARCHAR(24),
     passcode_hash VARCHAR(255),
     claimed_at TIMESTAMP,
-    free_registration_test_mode BOOLEAN NOT NULL DEFAULT 0
+    free_registration_test_mode BOOLEAN NOT NULL DEFAULT 0,
+    free_test_auto_kyc BOOLEAN NOT NULL DEFAULT 0,
+    total_platform_referrals INTEGER NOT NULL DEFAULT 0,
+    global_cycle_count INTEGER NOT NULL DEFAULT 0,
+    global_reset_threshold INTEGER NOT NULL DEFAULT 35
 );
 
 CREATE TABLE IF NOT EXISTS admin_team_members (
@@ -145,10 +249,24 @@ CREATE TABLE IF NOT EXISTS admin_team_members (
     added_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS admin_snapshot_archives (
+    id VARCHAR(80) PRIMARY KEY,
+    label VARCHAR(120) NOT NULL,
+    from_date VARCHAR(16),
+    to_date VARCHAR(16),
+    saved_by VARCHAR(160) NOT NULL,
+    saved_at VARCHAR(48) NOT NULL,
+    total_rows INTEGER NOT NULL DEFAULT 0,
+    files_json TEXT NOT NULL DEFAULT '[]'
+);
+
 CREATE TABLE IF NOT EXISTS rtc_signals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     application_id INTEGER NOT NULL REFERENCES shift_applications(id),
     caller_id INTEGER NOT NULL REFERENCES users(id),
+    student_id INTEGER REFERENCES users(id),
     channel_code VARCHAR(64) NOT NULL,
+    virtual_number VARCHAR(40),
+    status VARCHAR(32) NOT NULL DEFAULT 'BRIDGE_CONNECTED',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

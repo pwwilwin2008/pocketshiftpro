@@ -14,6 +14,7 @@
   let currentAdminEmail = "";
   let canClaimFirstRunPasscode = false;
   let proofBlobUrls = [];
+  let lastOverviewLoadedAt = 0;
 
   function clearProofBlobUrls() {
     proofBlobUrls.forEach((u) => {
@@ -64,7 +65,10 @@
     const res = await fetch(url, options);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.detail || `Request failed (${res.status})`);
+      const err = new Error(data.detail || `Request failed (${res.status})`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
     return data;
   }
@@ -81,6 +85,61 @@
       btn.classList.toggle("active", btn.dataset.view === viewId);
     });
     closeMobileDrawer();
+    if (adminToken && Date.now() - lastOverviewLoadedAt > 4000) {
+      loadOverview();
+    }
+  }
+
+  async function impersonateUser(payload) {
+    const matchesBox = document.getElementById("adminQuickEnterMatches");
+    if (matchesBox) {
+      matchesBox.classList.add("hidden");
+      matchesBox.innerHTML = "";
+    }
+    try {
+      const resp = await apiFetch("/api/admin/impersonate", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const label =
+        resp.role === "shopkeeper"
+          ? resp.user?.business_name || resp.user?.name || "Merchant"
+          : resp.user?.name || "Student";
+      window.psToast(`Entering ${resp.role === "shopkeeper" ? "Merchant" : "Student"} portal as ${label}...`, "success");
+      if (resp.portal_url) {
+        window.location.assign(resp.portal_url);
+      }
+    } catch (err) {
+      if (err.status === 409 && Array.isArray(err.data?.matches) && err.data.matches.length && matchesBox) {
+        matchesBox.classList.remove("hidden");
+        matchesBox.innerHTML =
+          `<div style="font-size:0.82rem; font-weight:700; color:var(--amber);">Multiple accounts matched. Tap the exact account to enter:</div>` +
+          err.data.matches
+            .map(
+              (m) => `
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border:1px solid var(--border-subtle); border-radius:10px; background:var(--bg-canvas-alt); flex-wrap:wrap;">
+                <div>
+                  <strong>${window.escapeHtml(m.role === "shopkeeper" && m.business_name ? `${m.business_name} (${m.name})` : m.name)}</strong>
+                  <span class="status-label brand" style="margin-left:6px;">${m.role === "shopkeeper" ? "Merchant" : "Student"}</span>
+                  <div class="mono" style="font-size:0.76rem; color:var(--text-secondary); margin-top:2px;">${window.escapeHtml(m.phone)} · ${window.escapeHtml(m.location || "")}</div>
+                </div>
+                <button type="button" class="btn btn-indigo btn-sm pick-impersonate-match-btn" data-user-id="${m.id}">
+                  Enter ${m.role === "shopkeeper" ? "Merchant" : "Student"} Portal
+                </button>
+              </div>`
+            )
+            .join("");
+        matchesBox.querySelectorAll(".pick-impersonate-match-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            impersonateUser({ user_id: Number(btn.dataset.userId) });
+          });
+        });
+        window.psToast(err.message, "warning");
+        return;
+      }
+      window.psToast(err.message || "Unable to open user portal.", "error");
+    }
   }
 
   function showAuthGate() {
@@ -876,6 +935,9 @@
               </div>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <button type="button" class="btn btn-indigo btn-sm impersonate-user-btn" data-user-id="${u.id}">
+                Enter ${u.role === "shopkeeper" ? "Merchant" : "Student"} Portal
+              </button>
               ${contactHtml}
               ${grantFreeBtn}
               <button type="button" class="btn ${u.account_suspended ? "btn-emerald" : "btn-danger"} btn-sm toggle-suspend-btn" data-user-id="${u.id}">
@@ -886,6 +948,14 @@
         </article>`;
       })
       .join("");
+
+    listEl.querySelectorAll(".impersonate-user-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        await impersonateUser({ user_id: Number(btn.dataset.userId) });
+        btn.disabled = false;
+      });
+    });
 
     listEl.querySelectorAll(".grant-free-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -951,12 +1021,18 @@
   }
 
   // --- OVERVIEW LOADER & FIRESTORE SYNC ---
-  async function loadOverview(autoSync = false) {
+  async function loadOverview(autoSync = false, options = {}) {
+    const throwOnError = Boolean(options && options.throwOnError);
+    const errBanner = document.getElementById("adminOverviewErrorBanner");
+    const errText = document.getElementById("adminOverviewErrorText");
+    if (errBanner) errBanner.classList.add("hidden");
+
     try {
       const data = await apiFetch(`/api/admin/overview${buildDateQueryString()}`, {
         headers: authHeaders(),
       });
       overviewData = data;
+      lastOverviewLoadedAt = Date.now();
       if (data.admin_role) currentAdminRole = data.admin_role;
       if (data.admin_email) currentAdminEmail = data.admin_email;
       const badge = document.getElementById("adminOwnerBadge");
@@ -997,13 +1073,34 @@
       if (autoSync) {
         await autoSyncFirestoreIfSignedIn();
       }
+      return data;
     } catch (err) {
-      if (String(err.message).toLowerCase().includes("session") || String(err.message).toLowerCase().includes("auth")) {
+      const msg = err?.message || "Failed to fetch live Admin Panel data.";
+      const isAuthErr =
+        err?.status === 401 ||
+        err?.status === 403 ||
+        msg.toLowerCase().includes("session") ||
+        msg.toLowerCase().includes("auth") ||
+        msg.toLowerCase().includes("unauthorized");
+      if (isAuthErr) {
         sessionStorage.removeItem(ADMIN_TOKEN_KEY);
         adminToken = "";
+        overviewData = null;
         showAuthGate();
+      } else {
+        if (errBanner && errText) {
+          errText.textContent = `Unable to fetch live database records: ${msg}`;
+          errBanner.classList.remove("hidden");
+        }
+        const stackEl = document.getElementById("stackedSpreadsheetsContainer");
+        if (stackEl && !overviewData) {
+          stackEl.innerHTML = `<div class="panel"><p style="color:var(--danger); margin-bottom:10px;">Could not load master spreadsheets: ${window.escapeHtml(msg)}</p><button type="button" class="btn btn-primary btn-sm" id="inlineRetryOverviewBtn">Retry Fetch</button></div>`;
+          document.getElementById("inlineRetryOverviewBtn")?.addEventListener("click", () => loadOverview());
+        }
       }
-      window.psToast(err.message, "error");
+      window.psToast(msg, "error");
+      if (throwOnError) throw err;
+      return null;
     }
   }
 
@@ -1410,7 +1507,7 @@
       }
     });
 
-    // Users Control Filters
+    // Users Control Filters & Quick Passwordless Portal Entry
     document.querySelectorAll(".user-filter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         activeRoleFilter = btn.dataset.role;
@@ -1422,14 +1519,46 @@
     });
     document.getElementById("userControlSearch")?.addEventListener("input", renderUsersControl);
 
+    document.getElementById("adminRetryOverviewBtn")?.addEventListener("click", () => {
+      loadOverview();
+    });
+
+    async function handleQuickPortalEntry() {
+      const role = document.getElementById("adminQuickEnterRole")?.value || "any";
+      const query = (document.getElementById("adminQuickEnterQuery")?.value || "").trim();
+      if (!query) {
+        window.psToast("Enter a Student Name or Merchant Shop Name first.", "warning");
+        return;
+      }
+      const btn = document.getElementById("adminQuickEnterBtn");
+      if (btn) btn.disabled = true;
+      await impersonateUser({ query, role });
+      if (btn) btn.disabled = false;
+    }
+
+    document.getElementById("adminQuickEnterBtn")?.addEventListener("click", handleQuickPortalEntry);
+    document.getElementById("adminQuickEnterQuery")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        handleQuickPortalEntry();
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && adminToken && Date.now() - lastOverviewLoadedAt > 4000) {
+        loadOverview();
+      }
+    });
+
     // Restore active vault session if token exists
     if (adminToken) {
       try {
-        await loadOverview();
-        showDashboard("Owner Session Active");
+        await loadOverview(false, { throwOnError: true });
+        showDashboard(currentAdminEmail || "Owner Session Active", currentAdminRole);
       } catch {
         sessionStorage.removeItem(ADMIN_TOKEN_KEY);
         adminToken = "";
+        overviewData = null;
         showAuthGate();
       }
     } else {

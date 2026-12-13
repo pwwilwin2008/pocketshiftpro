@@ -1,5 +1,5 @@
 /* PocketShift Student App Service Worker — Independent Scope (/student/) */
-const CACHE_NAME = "pocketshift-student-v8";
+const CACHE_NAME = "pocketshift-student-v10";
 const PRECACHE = [
   "/student/",
   "/student/manifest.json?v=8",

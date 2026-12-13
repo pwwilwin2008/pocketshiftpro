@@ -47,6 +47,7 @@
         <a href="/chat/" class="btn btn-outline btn-sm">PocketShift AI</a>
         <select id="headerLangSelect" class="lang-select" aria-label="Select Language"></select>
         <span id="headerVerifiedBadge" class="hidden"></span>
+        <a id="merchantAdminBackToVaultLink" href="/admin-vault/" class="btn btn-outline btn-sm hidden">← Back to Admin</a>
         <button id="logoutBtn" class="btn btn-ghost btn-sm hidden" type="button">Logout</button>
       </div>
     </header>
@@ -245,6 +246,7 @@
               <p id="shopMetaLine" style="font-size:0.86rem; color:var(--text-secondary); margin-top:4px;"></p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm" id="openMerchantEditProfileBtn">Edit Profile</button>
               <button type="button" class="btn btn-primary btn-sm" id="quickOfflineBtn">+ Offline Shift</button>
               <button type="button" class="btn btn-emerald btn-sm" id="quickMerchantUpiBtn">Merchant UPI Pay</button>
               <button type="button" class="btn btn-indigo btn-sm" id="renewMerchantPlanBtn">Renew ₹100/yr</button>
@@ -290,6 +292,33 @@
                 <h3 style="font-size:1.22rem; margin-top:4px;">Publish Offline Job Vacancy</h3>
               </div>
               <button id="aiDraftOfflineBtn" type="button" class="btn btn-indigo btn-sm">AI Draft Vacancy</button>
+            </div>
+
+            <!-- AI Job Poster / Photo Upload & Auto-Fill -->
+            <div id="offPosterDropZone" class="poster-upload-zone" style="background:linear-gradient(135deg, rgba(79,70,229,0.06), rgba(14,165,233,0.05)); border:1.5px dashed rgba(79,70,229,0.4); border-radius:14px; padding:14px 16px; margin-bottom:16px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+                <div style="min-width:210px; flex:1;">
+                  <div style="font-size:0.9rem; font-weight:800; color:var(--text-primary);">Skip Typing — Upload Job Poster or Photo</div>
+                  <div style="font-size:0.79rem; color:var(--text-secondary); margin-top:2px;">
+                    Upload a hiring poster or snap a picture. AI detects every detail, auto-fills the form below, and shows the poster to students.
+                  </div>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                  <label for="offPosterFileInput" class="btn btn-indigo btn-sm" style="cursor:pointer;">Upload Poster / Photo</label>
+                  <input id="offPosterFileInput" type="file" accept="image/jpeg,image/png,image/webp" style="display:none;" />
+                </div>
+              </div>
+              <div id="offPosterPreviewBox" class="hidden" style="margin-top:12px; padding-top:12px; border-top:1px solid rgba(79,70,229,0.18); display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+                <img id="offPosterPreviewImg" src="" alt="Uploaded job poster preview" style="width:128px; height:96px; object-fit:cover; border-radius:10px; border:1px solid var(--border-subtle); background:#fff; cursor:zoom-in;" />
+                <div style="flex:1; min-width:190px;">
+                  <div id="offPosterFileLabel" style="font-size:0.82rem; font-weight:700; color:var(--text-primary); margin-bottom:6px;">Poster attached — visible to students</div>
+                  <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button id="offPosterRescanBtn" type="button" class="btn btn-outline btn-sm">Re-Scan with AI</button>
+                    <button id="offPosterRemoveBtn" type="button" class="btn btn-ghost btn-sm">Remove Poster</button>
+                  </div>
+                </div>
+              </div>
+              <div id="offPosterScanStatus" class="notice notice-brand hidden" style="margin-top:10px; font-size:0.82rem; line-height:1.45;"></div>
             </div>
 
             <div class="form-group">
@@ -338,6 +367,15 @@
               <textarea id="offDesc" placeholder="Describe shift expectations, dress code, or billing software needed..."></textarea>
             </div>
 
+            <!-- Platform Responsibility Disclaimer Box -->
+            <div class="notice notice-amber" style="margin-bottom:14px; font-size:0.83rem; line-height:1.55;">
+              <strong>Platform Responsibility Disclaimer:</strong> PocketShift only connects merchants and students. Once you connect with a student, <strong>PocketShift is not responsible</strong> for workplace incidents, attendance, work quality, personal conduct, payment disputes, or any direct agreement or issue between the merchant and the student.
+              <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; margin-top:10px; font-weight:700; color:var(--text-primary);">
+                <input id="offDisclaimerCheck" type="checkbox" style="width:17px; height:17px; margin-top:2px; accent-color:var(--brand-primary);" />
+                <span>I understand and accept that PocketShift is only a connection platform and is not responsible after connecting with a student.</span>
+              </label>
+            </div>
+
             <button id="publishOfflineBtn" type="button" class="btn btn-primary btn-lg">
               Publish Offline Vacancy
             </button>
@@ -353,6 +391,33 @@
                 <h3 style="font-size:1.22rem; margin-top:4px;">Publish Online Job Vacancy</h3>
               </div>
               <button id="aiDraftOnlineBtn" type="button" class="btn btn-indigo btn-sm">AI Draft Vacancy</button>
+            </div>
+
+            <!-- AI Job Poster / Photo Upload & Auto-Fill (Online) -->
+            <div id="onPosterDropZone" class="poster-upload-zone" style="background:linear-gradient(135deg, rgba(79,70,229,0.06), rgba(16,185,129,0.05)); border:1.5px dashed rgba(79,70,229,0.4); border-radius:14px; padding:14px 16px; margin-bottom:16px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+                <div style="min-width:210px; flex:1;">
+                  <div style="font-size:0.9rem; font-weight:800; color:var(--text-primary);">Skip Typing — Upload Job Poster or Photo</div>
+                  <div style="font-size:0.79rem; color:var(--text-secondary); margin-top:2px;">
+                    Upload a job flyer or brief image. AI reads all details, auto-fills every field below, and displays the poster to students.
+                  </div>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                  <label for="onPosterFileInput" class="btn btn-indigo btn-sm" style="cursor:pointer;">Upload Poster / Photo</label>
+                  <input id="onPosterFileInput" type="file" accept="image/jpeg,image/png,image/webp" style="display:none;" />
+                </div>
+              </div>
+              <div id="onPosterPreviewBox" class="hidden" style="margin-top:12px; padding-top:12px; border-top:1px solid rgba(79,70,229,0.18); display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+                <img id="onPosterPreviewImg" src="" alt="Uploaded online job poster preview" style="width:128px; height:96px; object-fit:cover; border-radius:10px; border:1px solid var(--border-subtle); background:#fff; cursor:zoom-in;" />
+                <div style="flex:1; min-width:190px;">
+                  <div id="onPosterFileLabel" style="font-size:0.82rem; font-weight:700; color:var(--text-primary); margin-bottom:6px;">Poster attached — visible to students</div>
+                  <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button id="onPosterRescanBtn" type="button" class="btn btn-outline btn-sm">Re-Scan with AI</button>
+                    <button id="onPosterRemoveBtn" type="button" class="btn btn-ghost btn-sm">Remove Poster</button>
+                  </div>
+                </div>
+              </div>
+              <div id="onPosterScanStatus" class="notice notice-brand hidden" style="margin-top:10px; font-size:0.82rem; line-height:1.45;"></div>
             </div>
 
             <div class="form-group">
@@ -383,6 +448,15 @@
             <div class="form-group">
               <label for="onDesc">Deliverables &amp; Milestone Requirements</label>
               <textarea id="onDesc" placeholder="Specify expected outputs and progress report milestones..."></textarea>
+            </div>
+
+            <!-- Platform Responsibility Disclaimer Box -->
+            <div class="notice notice-amber" style="margin-bottom:14px; font-size:0.83rem; line-height:1.55;">
+              <strong>Platform Responsibility Disclaimer:</strong> PocketShift only connects merchants and students. Once you connect with a student, <strong>PocketShift is not responsible</strong> for deliverables, deadlines, confidentiality, payment disputes, or any direct agreement or issue between the merchant and the student.
+              <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; margin-top:10px; font-weight:700; color:var(--text-primary);">
+                <input id="onDisclaimerCheck" type="checkbox" style="width:17px; height:17px; margin-top:2px; accent-color:var(--brand-primary);" />
+                <span>I understand and accept that PocketShift is only a connection platform and is not responsible after connecting with a student.</span>
+              </label>
             </div>
 
             <button id="publishOnlineBtn" type="button" class="btn btn-primary btn-lg">
@@ -851,6 +925,67 @@
     </div>
   </div>
 
+  <!-- MERCHANT EDIT PROFILE MODAL -->
+  <div id="editMerchantProfileModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="editMerchantProfileTitle">
+    <div class="modal-card" style="max-width:600px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Account Settings</span>
+          <h3 id="editMerchantProfileTitle" style="font-size:1.22rem; margin-top:4px;">Edit Your Merchant Profile</h3>
+        </div>
+        <button id="closeEditMerchantProfileBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close edit profile">✕</button>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label for="editShopBizName">Business / Shop Name *</label>
+          <input id="editShopBizName" type="text" placeholder="e.g., Metro Electronics & Cafe" />
+        </div>
+        <div class="form-group">
+          <label for="editShopOwnerName">Owner / Manager Name *</label>
+          <input id="editShopOwnerName" type="text" placeholder="Enter full name" />
+        </div>
+        <div class="form-group">
+          <label for="editShopPhone">Business Phone *</label>
+          <input id="editShopPhone" type="tel" placeholder="10-digit mobile number" />
+        </div>
+        <div class="form-group">
+          <label for="editShopEmail">Business Email</label>
+          <input id="editShopEmail" type="email" placeholder="owner@business.com" />
+        </div>
+        <div class="form-group">
+          <label for="editShopLocation">Town / City *</label>
+          <input id="editShopLocation" type="text" placeholder="e.g., Thrissur, Kochi" />
+        </div>
+        <div class="form-group">
+          <label for="editShopAutopayUpi">Business UPI ID (Optional)</label>
+          <input id="editShopAutopayUpi" type="text" placeholder="business@okicici" />
+        </div>
+      </div>
+
+      <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:12px;">
+        <button id="cancelEditMerchantProfileBtn" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="saveMerchantProfileBtn" type="button" class="btn btn-primary">Save Profile Changes</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MERCHANT POSTER FULL-VIEW LIGHTBOX MODAL -->
+  <div id="merchantPosterLightboxModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="merchantPosterLightboxTitle">
+    <div class="modal-card" style="max-width:680px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Vacancy Poster</span>
+          <h3 id="merchantPosterLightboxTitle" style="font-size:1.15rem; margin-top:4px;">Job Poster Preview</h3>
+        </div>
+        <button id="closeMerchantPosterLightboxBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close poster preview">✕</button>
+      </div>
+      <div style="text-align:center;">
+        <img id="merchantPosterLightboxImg" src="" alt="Full-size job poster" style="max-width:100%; max-height:72vh; border-radius:12px; border:1px solid var(--border-subtle); object-fit:contain; background:#f8fafc;" />
+      </div>
+    </div>
+  </div>
+
   <!-- Mobile iOS & Android Bottom Navigation Bar -->
   <nav id="merchantMobileNav" class="mobile-bottom-nav hidden" aria-label="Mobile Navigation">
     <button type="button" class="mobile-nav-btn active" data-view="viewOfflinePost">
@@ -880,6 +1015,6 @@
   <script src="./shared/ui.js"></script>
   <script src="./shared/i18n.js"></script>
   <script src="./shared/ai_fx.js"></script>
-  <script src="js/shopkeeper.js"></script>
+  <script src="js/shopkeeper.js?v=11"></script>
 </body>
 </html>

@@ -33,7 +33,7 @@
 
     <header class="site-header">
       <div style="display:flex; align-items:center; gap:12px;">
-        <button id="mobileMenuBtn" class="mobile-menu-btn hidden" type="button" aria-label="Toggle Menu">☰</button>
+        <button id="mobileMenuBtn" class="mobile-menu-btn" type="button" aria-label="Toggle Menu">☰</button>
         <a href="/" class="brand-link" data-no-i18n="true">
           <img src="/shared/icons/pocketshift-logo.png?v=6" alt="PocketShift Logo" class="brand-logo-img" />
           <span>Pocket<span class="brand-accent">Shift</span></span>
@@ -47,12 +47,14 @@
         <a href="/chat/" class="btn btn-outline btn-sm">PocketShift AI</a>
         <select id="headerLangSelect" class="lang-select" aria-label="Select Language"></select>
         <span id="headerVerifiedBadge" class="hidden"></span>
+        <a id="adminBackToVaultLink" href="/admin-vault/" class="btn btn-outline btn-sm hidden">← Back to Admin</a>
+        <button id="headerRegisterLoginBtn" class="btn btn-indigo btn-sm" type="button">Register</button>
         <button id="logoutBtn" class="btn btn-ghost btn-sm hidden" type="button">Logout</button>
       </div>
     </header>
 
     <!-- AUTH SCREEN -->
-    <div id="authSection" class="auth-wrapper">
+    <div id="authSection" class="auth-wrapper hidden">
       <div class="panel-dark" style="display:flex; flex-direction:column; justify-content:space-between; gap:20px;">
         <div>
           <span class="eyebrow eyebrow-amber">Student Monthly Pass · ₹100 / Month</span>
@@ -79,12 +81,36 @@
       </div>
 
       <div class="panel">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+          <button id="backToGuestJobsBtn" type="button" class="btn btn-ghost btn-sm hidden">← Back to Browse Jobs</button>
+          <span class="status-label brand" style="font-size:0.74rem;">Step 1: Register · Step 2: ₹100/mo Payment</span>
+        </div>
+        <div id="authGateBanner" class="notice notice-brand hidden" style="margin-bottom:14px; font-size:0.84rem; line-height:1.45;"></div>
+
         <div class="tab-bar" role="tablist">
           <button id="tabRegisterBtn" class="tab-btn active" type="button" role="tab">New Student Registration</button>
           <button id="tabLoginBtn" class="tab-btn" type="button" role="tab">Returning Student Login</button>
         </div>
 
         <div id="registerFormBox">
+          <!-- Skip Registration via PDF Resume Upload (AI Extracts Profile, Then Ask Password / Referral / UPI) -->
+          <div id="resumeSkipDropZone" style="background:linear-gradient(135deg, rgba(16,185,129,0.08), rgba(79,70,229,0.06)); border:1.5px dashed rgba(16,185,129,0.52); border-radius:14px; padding:14px 16px; margin-bottom:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+              <div style="min-width:210px; flex:1;">
+                <div style="font-size:0.92rem; font-weight:800; color:var(--text-primary);">Skip Registration — Upload Resume (PDF Only)</div>
+                <div style="font-size:0.79rem; color:var(--text-secondary); margin-top:2px;">
+                  Upload your resume PDF in the standard format. PocketShift AI fills your profile automatically — then just set your <strong>Password</strong>, optional <strong>Referral Code</strong>, and <strong>UPI ID</strong>. Need one? Create it with <strong>Make Resume PDF</strong> first.
+                </div>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <a id="makeResumeExternalLink" href="https://digvirtual.com/upsert-resume.html" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Make Resume PDF ↗</a>
+                <label for="studentResumeFileInput" class="btn btn-emerald btn-sm" style="cursor:pointer;">Upload Resume PDF</label>
+                <input id="studentResumeFileInput" type="file" accept="application/pdf,.pdf" style="display:none;" />
+              </div>
+            </div>
+            <div id="studentResumeScanStatus" class="notice notice-brand hidden" style="margin-top:10px; font-size:0.81rem; line-height:1.45;"></div>
+          </div>
+
           <div class="grid-2">
             <div class="form-group">
               <label for="regName">Full Name *</label>
@@ -100,7 +126,7 @@
             </div>
             <div class="form-group">
               <label for="regInst">College / Institution *</label>
-              <input id="regInst" type="text" placeholder="e.g., Royal Collage of engineering and technology" />
+              <input id="regInst" type="text" placeholder="e.g., Royal College of Engineering and Technology" />
             </div>
             <div class="form-group">
               <label for="regLocation">Town / City *</label>
@@ -212,10 +238,14 @@
     </div>
 
     <!-- DASHBOARD WORKSPACE -->
-    <div id="dashboardSection" class="workspace-shell hidden">
+    <div id="dashboardSection" class="workspace-shell">
       <aside id="workspaceSidebar" class="workspace-sidebar">
         <div class="sidebar-section-label">Workspace</div>
-        <button type="button" class="sidebar-btn active" data-view="viewOffline">
+        <button type="button" class="sidebar-btn active" data-view="viewAllVacancies">
+          <span>All Vacancies (Offline &amp; Online)</span>
+          <span class="mono" id="badgeAllVacanciesCount" style="font-size:0.75rem;">0</span>
+        </button>
+        <button type="button" class="sidebar-btn" data-view="viewOffline">
           <span>Offline Vacancies</span>
           <span class="mono" id="badgeOfflineCount" style="font-size:0.75rem;">0</span>
         </button>
@@ -261,6 +291,9 @@
               <p id="studentMetaLine" style="font-size:0.86rem; color:var(--text-secondary); margin-top:4px;"></p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button id="openEditProfileBtn" type="button" class="btn btn-outline btn-sm hidden">
+                Edit Profile
+              </button>
               <button id="openSubscriptionModalBtn" type="button" class="btn btn-primary btn-sm">
                 Activate / Renew ₹100/mo
               </button>
@@ -310,7 +343,7 @@
           <div class="panel" style="margin-bottom:18px;">
             <div class="item-header" style="margin-bottom:14px;">
               <div>
-                <span class="eyebrow">Local On-Site Shifts</span>
+                <span class="eyebrow">Local On-Site Shifts · Offline</span>
                 <h3 style="font-size:1.2rem; margin-top:4px;">Browse Verified Offline Vacancies</h3>
               </div>
               <button id="runAiMatchBtn" type="button" class="btn btn-indigo btn-sm">Run AI Shift Matcher</button>
@@ -322,8 +355,8 @@
                 <input id="searchLocation" type="text" placeholder="e.g., Kochi, Thrissur, Calicut" />
               </div>
               <div class="form-group" style="margin-bottom:0;">
-                <label for="searchNeeded">Filter by Role or Skill</label>
-                <input id="searchNeeded" type="text" placeholder="e.g., Billing, Cafe, Delivery" />
+                <label for="searchNeeded">Filter by Role or Skill (Offline &amp; Online)</label>
+                <input id="searchNeeded" type="text" placeholder="e.g., Billing, Cafe, Canva, Coding" />
               </div>
               <div class="form-group" style="margin-bottom:0; justify-content:flex-end;">
                 <button id="applyFilterBtn" type="button" class="btn btn-primary" style="width:100%;">Search Shifts</button>
@@ -337,12 +370,12 @@
         </section>
 
         <!-- VIEW 2: ONLINE VACANCIES -->
-        <section id="viewOnline" class="student-view hidden">
+        <section id="viewOnline" class="student-view" style="margin-top:22px;">
           <div class="panel" style="margin-bottom:18px;">
-            <span class="eyebrow">Remote &amp; Flexible Tasks</span>
+            <span class="eyebrow eyebrow-emerald">Remote &amp; Flexible Tasks · Online</span>
             <h3 style="font-size:1.2rem; margin-top:4px;">Browse Verified Online Vacancies</h3>
             <p style="font-size:0.86rem; color:var(--text-secondary); margin-top:4px;">
-              Work remotely from campus or home, log progress reports, and get paid into your Pocket UPI Wallet.
+              Work remotely from campus or home, log progress reports, and get paid via Direct Bank UPI.
             </p>
           </div>
           <div id="onlineShiftsList" style="display:flex; flex-direction:column; gap:14px;"></div>
@@ -1038,9 +1071,197 @@
     </div>
   </div>
 
+  <!-- STUDENT EDIT PROFILE MODAL -->
+  <div id="editStudentProfileModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="editStudentProfileTitle">
+    <div class="modal-card" style="max-width:600px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Account Settings</span>
+          <h3 id="editStudentProfileTitle" style="font-size:1.22rem; margin-top:4px;">Edit Your Student Profile</h3>
+        </div>
+        <button id="closeEditStudentProfileBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close edit profile">✕</button>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label for="editStuName">Full Name *</label>
+          <input id="editStuName" type="text" placeholder="Enter your full name" />
+        </div>
+        <div class="form-group">
+          <label for="editStuPhone">Mobile Number *</label>
+          <input id="editStuPhone" type="tel" placeholder="10-digit mobile number" />
+        </div>
+        <div class="form-group">
+          <label for="editStuEmail">Email Address</label>
+          <input id="editStuEmail" type="email" placeholder="student@gmail.com" />
+        </div>
+        <div class="form-group">
+          <label for="editStuInst">College / Institution *</label>
+          <input id="editStuInst" type="text" placeholder="e.g., Royal College of Engineering and Technology" />
+        </div>
+        <div class="form-group">
+          <label for="editStuLocation">Town / City *</label>
+          <input id="editStuLocation" type="text" placeholder="e.g., Thrissur, Kochi" />
+        </div>
+        <div class="form-group">
+          <label for="editStuSkills">Key Skills *</label>
+          <input id="editStuSkills" type="text" placeholder="Billing, Canva, Delivery, Coding" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="editStuBankUpi">Personal Bank UPI ID (For Direct Shift Wages)</label>
+        <input id="editStuBankUpi" type="text" placeholder="e.g., yourname@okaxis, name@ybl" />
+      </div>
+
+      <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:12px;">
+        <button id="cancelEditStudentProfileBtn" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="saveStudentProfileBtn" type="button" class="btn btn-primary">Save Profile Changes</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDENT APPLY & PLATFORM RESPONSIBILITY DISCLAIMER MODAL -->
+  <div id="applyDisclaimerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="applyDisclaimerTitle">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow eyebrow-amber">Important Responsibility Notice</span>
+          <h3 id="applyDisclaimerTitle" style="font-size:1.2rem; margin-top:4px;">Confirm Application &amp; Platform Disclaimer</h3>
+        </div>
+        <button id="closeApplyDisclaimerBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close disclaimer dialog">✕</button>
+      </div>
+
+      <p id="applyDiscShiftMeta" style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:12px;"></p>
+
+      <div class="notice notice-amber" style="margin-bottom:14px; font-size:0.85rem; line-height:1.55;">
+        <strong>Platform Responsibility Disclaimer:</strong> PocketShift only connects students and merchants. Once you connect with each other, <strong>PocketShift is not responsible</strong> for workplace conditions, personal safety, payment disputes, work quality, damages, or any direct agreement or issue between the student and the merchant. Please verify shift details, timings, and pay directly with the merchant before starting work.
+      </div>
+
+      <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.85rem; font-weight:600; color:var(--text-primary); margin-bottom:16px;">
+        <input id="stuApplyDisclaimerCheck" type="checkbox" style="width:18px; height:18px; margin-top:2px; accent-color:var(--brand-primary);" />
+        <span>I understand and agree that PocketShift is only a connection platform and is not responsible after I connect with the merchant.</span>
+      </label>
+
+      <div style="display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap;">
+        <button id="cancelApplyDisclaimerBtn" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="confirmApplyDisclaimerBtn" type="button" class="btn btn-primary">Accept Disclaimer &amp; Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDENT VACANCY POSTER FULL-VIEW LIGHTBOX MODAL -->
+  <div id="studentPosterLightboxModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="studentPosterLightboxTitle">
+    <div class="modal-card" style="max-width:680px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Merchant Vacancy Poster</span>
+          <h3 id="studentPosterLightboxTitle" style="font-size:1.15rem; margin-top:4px;">Job Poster</h3>
+        </div>
+        <button id="closeStudentPosterLightboxBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close job poster">✕</button>
+      </div>
+      <div style="text-align:center;">
+        <img id="studentPosterLightboxImg" src="" alt="Full-size vacancy poster" style="max-width:100%; max-height:72vh; border-radius:12px; border:1px solid var(--border-subtle); object-fit:contain; background:#f8fafc;" />
+      </div>
+    </div>
+  </div>
+
+  <!-- RESUME UPLOAD QUICK FINISH MODAL (Ask Password, Referral Code & UPI ID) -->
+  <div id="resumeFinishModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="resumeFinishModalTitle">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Resume Scanned · Final Step</span>
+          <h3 id="resumeFinishModalTitle" style="font-size:1.22rem; margin-top:4px;">Set Password, Referral Code &amp; UPI ID</h3>
+        </div>
+        <button id="closeResumeFinishModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close resume registration popup">✕</button>
+      </div>
+
+      <!-- AI-Extracted Resume Summary -->
+      <div style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.3); border-radius:12px; padding:12px 14px; margin-bottom:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+          <strong style="font-size:0.84rem; color:var(--text-primary);">✓ Auto-filled from your Resume PDF</strong>
+          <button id="resumeFinishEditFullBtn" type="button" class="btn btn-ghost btn-sm" style="padding:3px 9px; font-size:0.75rem;">Edit full details</button>
+        </div>
+        <div id="resumeFinishSummaryBox" style="font-size:0.81rem; color:var(--text-secondary); line-height:1.55;"></div>
+      </div>
+
+      <!-- Fallback inputs if any required field wasn't found in the PDF -->
+      <div id="resumeFinishMissingBox" class="hidden" style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.35); border-radius:12px; padding:12px 14px; margin-bottom:14px;">
+        <div style="font-size:0.82rem; font-weight:700; color:var(--text-primary); margin-bottom:8px;">
+          Please fill the field(s) not found in your PDF:
+        </div>
+        <div id="resumeFinishMissingFields" class="grid-2"></div>
+      </div>
+
+      <!-- 1. Password & Confirm Password -->
+      <div class="grid-2">
+        <div class="form-group">
+          <label for="resumeFinishPassword">Create Password *</label>
+          <div class="password-wrap">
+            <input id="resumeFinishPassword" type="password" placeholder="Min 8 chars, letters &amp; numbers" autocomplete="new-password" />
+            <button type="button" class="password-toggle-btn" data-target="resumeFinishPassword">Show</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="resumeFinishConfirmPassword">Confirm Password *</label>
+          <div class="password-wrap">
+            <input id="resumeFinishConfirmPassword" type="password" placeholder="Re-enter password" autocomplete="new-password" />
+            <button type="button" class="password-toggle-btn" data-target="resumeFinishConfirmPassword">Show</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. Referral Code (Optional) & 3. Personal Bank UPI ID -->
+      <div class="grid-2">
+        <div class="form-group">
+          <label for="resumeFinishReferralCode">Referral Code (Optional)</label>
+          <input id="resumeFinishReferralCode" type="text" placeholder="e.g., PSREF21122 (if available)" class="mono" style="text-transform:uppercase;" />
+        </div>
+        <div class="form-group">
+          <label for="resumeFinishUpiId">Personal Bank UPI ID (Optional)</label>
+          <input id="resumeFinishUpiId" type="text" placeholder="e.g., yourname@okaxis, name@ybl" />
+        </div>
+      </div>
+
+      <!-- Optional Auto-Pay linked to UPI ID -->
+      <div class="autopay-card" style="margin-bottom:12px; padding:10px 12px;">
+        <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-size:0.81rem; font-weight:700; color:var(--text-primary);">
+          <input id="resumeFinishAutopayCheck" type="checkbox" checked style="width:16px; height:16px; margin-top:2px; accent-color:var(--brand-primary);" />
+          <span>Use this UPI ID for ₹100/mo Auto-Pay (applied if UPI ID is entered)</span>
+        </label>
+        <div id="resumeFinishAutopayAppWrap" style="margin-top:8px;">
+          <label for="resumeFinishAutopayApp" style="font-size:0.76rem; font-weight:600; color:var(--text-secondary); display:block; margin-bottom:4px;">Preferred UPI App</label>
+          <select id="resumeFinishAutopayApp" class="input">
+            <option value="GPay">Google Pay (GPay)</option>
+            <option value="PhonePe">PhonePe</option>
+            <option value="Paytm">Paytm UPI</option>
+            <option value="BHIM">BHIM / Bank UPI</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Terms & Conditions -->
+      <div class="tc-box" style="margin-bottom:12px;">
+        <input id="resumeFinishTermsCheck" type="checkbox" />
+        <label for="resumeFinishTermsCheck" style="cursor:pointer;">
+          I agree to the PocketShift
+          <button id="openResumeFinishTermsBtn" type="button" class="tc-link-btn">Terms &amp; Conditions</button>,
+          including the ₹100/month student pass, KYC verification, and workplace conduct policy.
+        </label>
+      </div>
+
+      <div id="resumeFinishError" class="notice notice-amber hidden" style="margin-bottom:12px; font-size:0.81rem;"></div>
+
+      <button id="resumeFinishSubmitBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
+        Create Student Account &amp; Proceed to ₹100/mo Payment
+      </button>
+    </div>
+  </div>
+
   <!-- Mobile iOS & Android Bottom Navigation Bar -->
-  <nav id="studentMobileNav" class="mobile-bottom-nav hidden" aria-label="Mobile Navigation">
-    <button type="button" class="mobile-nav-btn active" data-view="viewOffline">
+  <nav id="studentMobileNav" class="mobile-bottom-nav" aria-label="Mobile Navigation">
+    <button type="button" class="mobile-nav-btn active" data-view="viewAllVacancies">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
       <span>Shifts</span>
     </button>
@@ -1067,6 +1288,6 @@
   <script src="/shared/ui.js"></script>
   <script src="/shared/i18n.js"></script>
   <script src="/shared/ai_fx.js"></script>
-  <script src="js/student.js"></script>
+  <script src="js/student.js?v=12"></script>
 </body>
 </html>

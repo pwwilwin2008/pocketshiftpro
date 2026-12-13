@@ -10,6 +10,153 @@
   let kycFlowOpen = false;
   let kycPhotoProofDataUrl = "";
   let activeDirectWageShiftId = null;
+  let offlinePosterDataUrl = "";
+  let onlinePosterDataUrl = "";
+
+  const SAFE_POSTER_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+  function isSafePosterDataUrl(val) {
+    return typeof val === "string" && SAFE_POSTER_DATA_URL_RE.test(val.trim());
+  }
+
+  function openMerchantPosterLightbox(src, title) {
+    if (!isSafePosterDataUrl(src)) return;
+    const modal = document.getElementById("merchantPosterLightboxModal");
+    const img = document.getElementById("merchantPosterLightboxImg");
+    const heading = document.getElementById("merchantPosterLightboxTitle");
+    if (img) img.src = src;
+    if (heading) heading.textContent = title || "Job Poster Preview";
+    modal?.classList.remove("hidden");
+  }
+
+  function setPosterScanStatus(mode, text, variant = "brand") {
+    const el = document.getElementById(mode === "online" ? "onPosterScanStatus" : "offPosterScanStatus");
+    if (!el) return;
+    el.classList.remove("hidden", "notice-brand", "notice-emerald", "notice-amber");
+    el.classList.add(
+      variant === "emerald" ? "notice-emerald" : variant === "amber" ? "notice-amber" : "notice-brand"
+    );
+    el.textContent = text;
+  }
+
+  function setPosterPreview(mode, dataUrl, fileName) {
+    const isOnline = mode === "online";
+    if (isOnline) {
+      onlinePosterDataUrl = dataUrl;
+    } else {
+      offlinePosterDataUrl = dataUrl;
+    }
+    const box = document.getElementById(isOnline ? "onPosterPreviewBox" : "offPosterPreviewBox");
+    const img = document.getElementById(isOnline ? "onPosterPreviewImg" : "offPosterPreviewImg");
+    const lbl = document.getElementById(isOnline ? "onPosterFileLabel" : "offPosterFileLabel");
+    if (img) img.src = dataUrl;
+    if (lbl) {
+      lbl.textContent = fileName
+        ? `${fileName} — attached & visible to students`
+        : "Poster attached — visible to students";
+    }
+    box?.classList.remove("hidden");
+  }
+
+  function clearPosterPreview(mode) {
+    const isOnline = mode === "online";
+    if (isOnline) {
+      onlinePosterDataUrl = "";
+    } else {
+      offlinePosterDataUrl = "";
+    }
+    const box = document.getElementById(isOnline ? "onPosterPreviewBox" : "offPosterPreviewBox");
+    const img = document.getElementById(isOnline ? "onPosterPreviewImg" : "offPosterPreviewImg");
+    const status = document.getElementById(isOnline ? "onPosterScanStatus" : "offPosterScanStatus");
+    const input = document.getElementById(isOnline ? "onPosterFileInput" : "offPosterFileInput");
+    if (img) img.src = "";
+    box?.classList.add("hidden");
+    status?.classList.add("hidden");
+    if (input) input.value = "";
+  }
+
+  function applyExtractedPosterToForm(vacancy, sourceMode, posterDataUrl, fileName) {
+    const targetMode = vacancy.job_mode === "online" ? "online" : "offline";
+    if (targetMode !== sourceMode) {
+      clearPosterPreview(sourceMode);
+      setPosterPreview(targetMode, posterDataUrl, fileName);
+      switchView(targetMode === "online" ? "viewOnlinePost" : "viewOfflinePost");
+    }
+    if (targetMode === "online") {
+      if (vacancy.title) document.getElementById("onTitle").value = vacancy.title;
+      if (vacancy.pay_amount) document.getElementById("onPay").value = String(vacancy.pay_amount);
+      if (vacancy.shift_time) document.getElementById("onTime").value = vacancy.shift_time;
+      if (vacancy.description) document.getElementById("onDesc").value = vacancy.description;
+    } else {
+      if (vacancy.title) document.getElementById("offTitle").value = vacancy.title;
+      if (vacancy.pay_amount) document.getElementById("offPay").value = String(vacancy.pay_amount);
+      if (vacancy.shift_date) document.getElementById("offDate").value = vacancy.shift_date;
+      if (vacancy.shift_time) document.getElementById("offTime").value = vacancy.shift_time;
+      if (vacancy.location) document.getElementById("offLocation").value = vacancy.location;
+      const urgentEl = document.getElementById("offUrgent");
+      if (urgentEl) urgentEl.checked = Boolean(vacancy.is_urgent_sos);
+      if (vacancy.description) document.getElementById("offDesc").value = vacancy.description;
+    }
+    const switchedNote =
+      targetMode !== sourceMode
+        ? ` Switched to ${targetMode === "online" ? "Online" : "Offline"} vacancy form automatically.`
+        : "";
+    setPosterScanStatus(
+      targetMode,
+      `✓ ${vacancy.detected_summary || "AI read your poster and auto-filled the vacancy form."}${switchedNote} Review and tap Publish when ready.`,
+      "emerald"
+    );
+    window.psToast("AI detected your poster details and filled the form!", "success");
+  }
+
+  async function scanPosterWithAi(mode, dataUrl, fileName) {
+    if (!isSafePosterDataUrl(dataUrl)) {
+      window.psToast("Upload a valid JPEG, PNG, or WebP poster first.", "warning");
+      return;
+    }
+    setPosterScanStatus(mode, "Scanning your job poster with PocketShift AI and auto-filling fields...", "brand");
+    try {
+      const resp = await apiFetch("/api/ai/extract-vacancy-poster", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          image_data_url: dataUrl,
+          preferred_mode: mode,
+          default_location: (document.getElementById("offLocation")?.value || currentUser?.location || "").trim(),
+          language: window.psI18n.getCurrentLang(),
+        }),
+      });
+      if (resp && resp.vacancy) {
+        applyExtractedPosterToForm(resp.vacancy, mode, dataUrl, fileName);
+      }
+    } catch (err) {
+      const msg = err.message || "AI poster scan could not complete.";
+      const fullMsg = /attached/i.test(msg)
+        ? msg
+        : `${msg} Your poster is still attached and will be shown to students.`;
+      setPosterScanStatus(mode, fullMsg, "amber");
+      window.psToast(msg, "warning");
+    }
+  }
+
+  async function handlePosterFileSelected(file, mode) {
+    if (!file) return;
+    try {
+      setPosterScanStatus(mode, "Preparing poster image...", "brand");
+      const compressed = await window.psCompressImageToDataUrl(file, 1100, 0.8);
+      setPosterPreview(mode, compressed, file.name);
+      await scanPosterWithAi(mode, compressed, file.name);
+    } catch (err) {
+      setPosterScanStatus(mode, err.message || "Could not read selected image file.", "amber");
+      window.psToast(err.message || "Could not read selected image file.", "error");
+    }
+  }
+
+  function syncMerchantAdminBackLink() {
+    const link = document.getElementById("merchantAdminBackToVaultLink");
+    if (!link) return;
+    const active = sessionStorage.getItem("ps_admin_entry_active") === "1" && Boolean(token && currentUser);
+    link.classList.toggle("hidden", !active);
+  }
 
   const KYC_DOC_META = {
     aadhaar: {
@@ -214,6 +361,7 @@
     document.getElementById("logoutBtn").classList.remove("hidden");
     document.getElementById("mobileMenuBtn").classList.remove("hidden");
     document.getElementById("merchantMobileNav")?.classList.remove("hidden");
+    syncMerchantAdminBackLink();
     renderUserChrome();
     loadPostedShifts();
     loadMerchantReports();
@@ -228,9 +376,41 @@
     document.getElementById("mobileMenuBtn").classList.add("hidden");
     document.getElementById("headerVerifiedBadge").classList.add("hidden");
     document.getElementById("merchantMobileNav")?.classList.add("hidden");
+    syncMerchantAdminBackLink();
   }
 
   async function restoreSession() {
+    // Check single-use Admin passwordless portal handoff code first
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const adminEntryCode = (params.get("admin_entry") || "").trim();
+      if (adminEntryCode) {
+        params.delete("admin_entry");
+        const cleanQuery = params.toString();
+        const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ""}${window.location.hash || ""}`;
+        window.history.replaceState({}, document.title, cleanUrl);
+        try {
+          const data = await apiFetch("/api/auth/admin-handoff-exchange", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: adminEntryCode, expected_role: "shopkeeper" }),
+          });
+          token = data.access_token;
+          localStorage.setItem(TOKEN_KEY, token);
+          sessionStorage.setItem("ps_admin_entry_active", "1");
+          currentUser = data.user;
+          showDashboard();
+          window.psToast(
+            `Admin entry active: signed in as ${currentUser.business_name || currentUser.name}`,
+            "success"
+          );
+          return;
+        } catch (err) {
+          window.psToast(err.message || "Admin entry link expired. Launch again from Admin Panel.", "error");
+        }
+      }
+    } catch {}
+
     if (!token) {
       showAuth();
       return;
@@ -332,6 +512,19 @@
                 ).toFixed(0)} via Direct UPI (₹0 Fee)</button>`
               : "";
 
+          const isConnected =
+            s.status === "assigned" ||
+            s.status === "in_progress" ||
+            (s.applicants || []).some((a) => a.status === "accepted");
+
+          const connectedDisclaimer = isConnected
+            ? `<div class="notice notice-amber" style="font-size:0.81rem; line-height:1.5;">
+                <strong>Platform Responsibility Notice:</strong> You are now directly connected with <strong>${window.escapeHtml(
+                  s.assigned_student_name || "the approved student"
+                )}</strong>. PocketShift only connects merchants and students and is <strong>not responsible</strong> for workplace incidents, attendance, work quality, or direct payment/work disputes after you connect with each other.
+              </div>`
+            : "";
+
           return `
           <article class="item-card">
             <div class="item-header">
@@ -362,12 +555,32 @@
               </div>
               ${completeBtn}
             </div>
+            ${
+              isSafePosterDataUrl(s.poster_image)
+                ? `<div style="margin:10px 0;">
+                    <button type="button" class="merchant-shift-poster-trigger" data-shift-title="${window.escapeHtml(s.title)}" style="display:block; padding:0; border:1px solid var(--border-subtle); border-radius:12px; overflow:hidden; background:#f8fafc; cursor:zoom-in; max-width:360px; width:100%;">
+                      <img src="${s.poster_image}" alt="Vacancy poster for ${window.escapeHtml(s.title)}" style="display:block; width:100%; max-height:220px; object-fit:contain; background:#f8fafc;" />
+                      <div style="font-size:0.74rem; color:var(--text-secondary); padding:6px 10px; text-align:left; background:var(--surface-1); border-top:1px solid var(--border-subtle);">Attached Job Poster · Click to view full size</div>
+                    </button>
+                  </div>`
+                : ""
+            }
+            ${connectedDisclaimer}
             <div style="display:flex; flex-direction:column; gap:10px;">
               ${appsHtml}
             </div>
           </article>`;
         })
         .join("");
+
+      container.querySelectorAll(".merchant-shift-poster-trigger").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const img = btn.querySelector("img");
+          if (img?.src) {
+            openMerchantPosterLightbox(img.src, btn.dataset.shiftTitle || "Vacancy Poster");
+          }
+        });
+      });
 
       container.querySelectorAll(".approve-app-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -1220,11 +1433,57 @@
     // Navigation & Drawer
     document.getElementById("logoutBtn").addEventListener("click", () => {
       localStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem("ps_admin_entry_active");
       token = "";
       currentUser = null;
       showAuth();
       window.psToast("Logged out.", "info");
     });
+
+    // Merchant Edit Profile Modal Events
+    document.getElementById("openMerchantEditProfileBtn")?.addEventListener("click", () => {
+      if (!currentUser) return;
+      document.getElementById("editShopBizName").value = currentUser.business_name || "";
+      document.getElementById("editShopOwnerName").value = currentUser.name || "";
+      document.getElementById("editShopPhone").value = currentUser.phone || "";
+      document.getElementById("editShopEmail").value = currentUser.email || "";
+      document.getElementById("editShopLocation").value = currentUser.location || "";
+      document.getElementById("editShopAutopayUpi").value = currentUser.autopay_upi_id || "";
+      document.getElementById("editMerchantProfileModal")?.classList.remove("hidden");
+    });
+    document.getElementById("closeEditMerchantProfileBtn")?.addEventListener("click", () => {
+      document.getElementById("editMerchantProfileModal")?.classList.add("hidden");
+    });
+    document.getElementById("cancelEditMerchantProfileBtn")?.addEventListener("click", () => {
+      document.getElementById("editMerchantProfileModal")?.classList.add("hidden");
+    });
+    document.getElementById("saveMerchantProfileBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("saveMerchantProfileBtn");
+      if (btn) btn.disabled = true;
+      try {
+        const resp = await apiFetch("/api/auth/update-profile", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            business_name: document.getElementById("editShopBizName").value,
+            name: document.getElementById("editShopOwnerName").value,
+            phone: document.getElementById("editShopPhone").value,
+            email: document.getElementById("editShopEmail").value,
+            location: document.getElementById("editShopLocation").value,
+            autopay_upi_id: document.getElementById("editShopAutopayUpi").value,
+          }),
+        });
+        currentUser = resp.user;
+        renderUserChrome();
+        document.getElementById("editMerchantProfileModal")?.classList.add("hidden");
+        window.psToast(resp.message || "Merchant profile updated!", "success");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
     document.getElementById("mobileMenuBtn").addEventListener("click", () => {
       document.getElementById("workspaceSidebar").classList.toggle("open");
       document.getElementById("drawerOverlay").classList.toggle("open");
@@ -1451,8 +1710,84 @@
       }
     });
 
-    // Publish Offline & Online Vacancies
+    // AI Poster Upload, Drag-and-Drop, Re-Scan, Remove, and Lightbox
+    [
+      {
+        mode: "offline",
+        inputId: "offPosterFileInput",
+        zoneId: "offPosterDropZone",
+        rescanId: "offPosterRescanBtn",
+        removeId: "offPosterRemoveBtn",
+        previewImgId: "offPosterPreviewImg",
+      },
+      {
+        mode: "online",
+        inputId: "onPosterFileInput",
+        zoneId: "onPosterDropZone",
+        rescanId: "onPosterRescanBtn",
+        removeId: "onPosterRemoveBtn",
+        previewImgId: "onPosterPreviewImg",
+      },
+    ].forEach(({ mode, inputId, zoneId, rescanId, removeId, previewImgId }) => {
+      const fileInput = document.getElementById(inputId);
+      const dropZone = document.getElementById(zoneId);
+      const rescanBtn = document.getElementById(rescanId);
+      const removeBtn = document.getElementById(removeId);
+      const previewImg = document.getElementById(previewImgId);
+
+      fileInput?.addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (file) handlePosterFileSelected(file, mode);
+        e.target.value = "";
+      });
+
+      dropZone?.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropZone.style.borderColor = "var(--brand-primary)";
+      });
+      dropZone?.addEventListener("dragleave", () => {
+        dropZone.style.borderColor = "rgba(79,70,229,0.4)";
+      });
+      dropZone?.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropZone.style.borderColor = "rgba(79,70,229,0.4)";
+        const file = e.dataTransfer?.files && e.dataTransfer.files[0];
+        if (file) handlePosterFileSelected(file, mode);
+      });
+
+      rescanBtn?.addEventListener("click", () => {
+        const dataUrl = mode === "online" ? onlinePosterDataUrl : offlinePosterDataUrl;
+        scanPosterWithAi(mode, dataUrl, "");
+      });
+      removeBtn?.addEventListener("click", () => {
+        clearPosterPreview(mode);
+        window.psToast("Poster removed.", "info");
+      });
+      previewImg?.addEventListener("click", () => {
+        const dataUrl = mode === "online" ? onlinePosterDataUrl : offlinePosterDataUrl;
+        if (dataUrl) openMerchantPosterLightbox(dataUrl, "Uploaded Job Poster");
+      });
+    });
+
+    document.getElementById("closeMerchantPosterLightboxBtn")?.addEventListener("click", () => {
+      document.getElementById("merchantPosterLightboxModal")?.classList.add("hidden");
+    });
+    document.getElementById("merchantPosterLightboxModal")?.addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) {
+        e.currentTarget.classList.add("hidden");
+      }
+    });
+
+    // Publish Offline & Online Vacancies (with Mandatory Platform Responsibility Disclaimer + Optional Poster Image)
     document.getElementById("publishOfflineBtn").addEventListener("click", async () => {
+      const disclaimerChecked = Boolean(document.getElementById("offDisclaimerCheck")?.checked);
+      if (!disclaimerChecked) {
+        window.psToast(
+          "Please read and check the Platform Responsibility Disclaimer box before posting a vacancy.",
+          "warning"
+        );
+        return;
+      }
       try {
         const resp = await apiFetch("/api/shifts/create", {
           method: "POST",
@@ -1466,11 +1801,16 @@
             location: document.getElementById("offLocation").value,
             description: document.getElementById("offDesc").value,
             is_urgent_sos: document.getElementById("offUrgent").checked,
+            poster_image: offlinePosterDataUrl || null,
+            disclaimer_accepted: true,
           }),
         });
         window.psToast(resp.message, "success");
         document.getElementById("offTitle").value = "";
         document.getElementById("offDesc").value = "";
+        clearPosterPreview("offline");
+        const offDisc = document.getElementById("offDisclaimerCheck");
+        if (offDisc) offDisc.checked = false;
         switchView("viewApplicants");
       } catch (err) {
         window.psToast(err.message, "error");
@@ -1478,6 +1818,14 @@
     });
 
     document.getElementById("publishOnlineBtn").addEventListener("click", async () => {
+      const disclaimerChecked = Boolean(document.getElementById("onDisclaimerCheck")?.checked);
+      if (!disclaimerChecked) {
+        window.psToast(
+          "Please read and check the Platform Responsibility Disclaimer box before posting an online vacancy.",
+          "warning"
+        );
+        return;
+      }
       try {
         const resp = await apiFetch("/api/shifts/create", {
           method: "POST",
@@ -1488,11 +1836,16 @@
             pay_amount: Number(document.getElementById("onPay").value),
             shift_time: document.getElementById("onTime").value,
             description: document.getElementById("onDesc").value,
+            poster_image: onlinePosterDataUrl || null,
+            disclaimer_accepted: true,
           }),
         });
         window.psToast(resp.message, "success");
         document.getElementById("onTitle").value = "";
         document.getElementById("onDesc").value = "";
+        clearPosterPreview("online");
+        const onDisc = document.getElementById("onDisclaimerCheck");
+        if (onDisc) onDisc.checked = false;
         switchView("viewApplicants");
       } catch (err) {
         window.psToast(err.message, "error");

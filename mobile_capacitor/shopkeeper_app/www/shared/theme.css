@@ -1023,6 +1023,9 @@ textarea {
   gap: 24px;
   align-items: stretch;
 }
+.auth-wrapper > * {
+  min-width: 0;
+}
 
 .tab-bar {
   display: grid;
@@ -2367,7 +2370,8 @@ body.landing-royal .eyebrow-amber {
     display: inline-flex;
   }
   .auth-wrapper {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 12px;
   }
   .grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));

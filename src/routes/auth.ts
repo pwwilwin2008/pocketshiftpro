@@ -18,6 +18,7 @@ import {
 } from "../security.ts";
 import {
   buildUpiId,
+  consumeAdminHandoffCode,
   createEmptyKycDocuments,
   findUserByEmail,
   findUserByPhone,
@@ -707,6 +708,169 @@ authRouter.get("/me", requireAuth, (req: AuthenticatedRequest, res: Response) =>
     processDueStudentMonthlyRenewal(user);
   }
   res.json({ user: serializeUser(user) });
+});
+
+// ADMIN PASSWORDLESS PORTAL ENTRY — Single-Use 60s Handoff Exchange
+authRouter.post("/admin-handoff-exchange", authRateLimit, (req: Request, res: Response) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const code = String(body.code || "").trim();
+  const rawExpectedRole = String(body.expected_role || "").trim().toLowerCase();
+  const expectedRole =
+    rawExpectedRole === "student" || rawExpectedRole === "shopkeeper"
+      ? rawExpectedRole
+      : undefined;
+
+  if (!code || code.length < 16) {
+    res.status(400).json({ detail: "Invalid or missing admin entry handoff code." });
+    return;
+  }
+
+  const handoff = consumeAdminHandoffCode(code, expectedRole);
+  if (!handoff) {
+    res.status(401).json({
+      detail:
+        "This admin entry link has expired or has already been used. Launch portal entry again from the Admin Panel.",
+    });
+    return;
+  }
+
+  const user = store.users.get(handoff.userId);
+  if (!user) {
+    res.status(404).json({ detail: "Target account no longer exists." });
+    return;
+  }
+
+  if (user.role === "student") {
+    processDueStudentMonthlyRenewal(user);
+    saveStoreToDisk();
+  }
+
+  const token = createAccessToken({ sub: String(user.id), role: user.role });
+  res.json({
+    access_token: token,
+    token_type: "bearer",
+    admin_entry: true,
+    admin_email: handoff.adminEmail,
+    user: serializeUser(user),
+  });
+});
+
+// AUTHENTICATED SELF-SERVICE PROFILE EDIT (Students & Merchants)
+authRouter.post("/update-profile", requireAuth, authRateLimit, (req: AuthenticatedRequest, res: Response) => {
+  const user = req.currentUser!;
+  const body = (req.body || {}) as Record<string, unknown>;
+
+  const name =
+    body.name !== undefined ? String(body.name || "").trim() : user.name;
+  if (!name || name.length < 2 || name.length > 100) {
+    res.status(400).json({ detail: "Please enter a valid full name (2–100 characters)." });
+    return;
+  }
+
+  const phone =
+    body.phone !== undefined ? String(body.phone || "").trim() : user.phone;
+  if (!phone || phone.length < 8 || phone.length > 20) {
+    res.status(400).json({ detail: "Please enter a valid mobile number (at least 8 digits)." });
+    return;
+  }
+  const existingPhone = findUserByPhone(phone);
+  if (existingPhone && existingPhone.id !== user.id) {
+    res.status(409).json({
+      detail: "This mobile number is already linked to another PocketShift account.",
+    });
+    return;
+  }
+
+  let emailVal: string | null = user.email;
+  if (body.email !== undefined) {
+    const rawEmail = String(body.email || "").trim().toLowerCase();
+    if (rawEmail) {
+      if (!rawEmail.includes("@") || rawEmail.length < 5 || /\s/.test(rawEmail)) {
+        res.status(400).json({ detail: "Please enter a valid email address." });
+        return;
+      }
+      const existingEmail = findUserByEmail(rawEmail);
+      if (existingEmail && existingEmail.id !== user.id) {
+        res.status(409).json({
+          detail: "This email address is already linked to another PocketShift account.",
+        });
+        return;
+      }
+      emailVal = rawEmail;
+    } else {
+      emailVal = null;
+    }
+  }
+
+  const location =
+    body.location !== undefined ? String(body.location || "").trim() : user.location;
+  if (!location || location.length < 2) {
+    res.status(400).json({ detail: "Please enter your town or city." });
+    return;
+  }
+
+  if (user.role === "student") {
+    const inst =
+      body.institution_type !== undefined
+        ? String(body.institution_type || "").trim()
+        : user.institution_type || "";
+    const skills =
+      body.skills !== undefined ? String(body.skills || "").trim() : user.skills || "";
+    if (!inst || !skills) {
+      res.status(400).json({ detail: "College/Institution and Key Skills are required." });
+      return;
+    }
+    if (body.bank_upi_id !== undefined) {
+      const bankUpi = String(body.bank_upi_id || "").trim();
+      if (bankUpi && (!bankUpi.includes("@") || bankUpi.length < 5 || /\s/.test(bankUpi))) {
+        res.status(400).json({
+          detail: "Enter a valid Personal Bank UPI ID (e.g., yourname@okaxis) or leave it blank.",
+        });
+        return;
+      }
+      user.bank_upi_id = bankUpi || null;
+    }
+    user.institution_type = inst;
+    user.skills = skills;
+  } else if (user.role === "shopkeeper") {
+    const businessName =
+      body.business_name !== undefined
+        ? String(body.business_name || "").trim()
+        : user.business_name || "";
+    if (!businessName || businessName.length < 2 || businessName.length > 120) {
+      res.status(400).json({ detail: "Please enter a valid Business / Shop Name." });
+      return;
+    }
+    if (body.autopay_upi_id !== undefined) {
+      const upi = String(body.autopay_upi_id || "").trim();
+      if (upi && (!upi.includes("@") || upi.length < 5 || /\s/.test(upi))) {
+        res.status(400).json({
+          detail: "Enter a valid Business UPI ID (e.g., business@okicici) or leave it blank.",
+        });
+        return;
+      }
+      user.autopay_upi_id = upi || null;
+    }
+    if (body.autopay_upi_app !== undefined) {
+      const app = String(body.autopay_upi_app || "").trim();
+      if (app) user.autopay_upi_app = app;
+    }
+    user.business_name = businessName;
+  }
+
+  user.name = name;
+  if (phone !== user.phone) {
+    user.phone = phone;
+    user.upi_id = buildUpiId(phone);
+  }
+  user.email = emailVal;
+  user.location = location;
+
+  saveStoreToDisk();
+  res.json({
+    message: "Profile updated successfully!",
+    user: serializeUser(user),
+  });
 });
 
 authRouter.get("/kyc-status", requireAuth, (req: AuthenticatedRequest, res: Response) => {

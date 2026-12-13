@@ -1,5 +1,5 @@
-const CACHE_NAME = "ps-admin-vault-v1";
-const STATIC_ASSETS = ["./", "./index.html", "./js/admin.js", "./manifest.json"];
+const CACHE_NAME = "ps-admin-vault-v2";
+const STATIC_ASSETS = ["./", "./index.html", "./js/admin.js?v=2", "./manifest.json"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -23,19 +23,24 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.pathname.startsWith("/api/")) {
+  const req = event.request;
+  const url = new URL(req.url);
+  if (req.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
     return;
   }
+  const isAssetFile = /\.(js|css|json|png|jpg|jpeg|webp|svg|ico)$/i.test(url.pathname);
   event.respondWith(
-    fetch(event.request)
+    fetch(req)
       .then((response) => {
-        if (response && response.status === 200) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+        if (response && response.status === 200 && response.type === "basic") {
+          const ct = (response.headers.get("content-type") || "").toLowerCase();
+          if (!(isAssetFile && ct.includes("text/html"))) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
+          }
         }
         return response;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => caches.match(req))
   );
 });

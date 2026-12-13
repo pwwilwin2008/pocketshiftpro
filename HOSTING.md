@@ -14,7 +14,8 @@ PocketShift includes a complete **Python FastAPI + SQL (SQLAlchemy)** backend in
 | Variable | Required | Description |
 |---|---|---|
 | `DATABASE_URL` | Auto-linked on Render | PostgreSQL SQL connection string (falls back to local SQLite `data/pocketshift.db` when unset locally). |
-| `GEMINI_API_KEY` | Yes (for PocketShift AI) | Server-side Gemini API key powering PocketShift AI (`google-genai` SDK). |
+| `ANTHROPIC_API_KEY` | Yes (for PocketShift AI) | Server-side Anthropic API key powering PocketShift AI (`/api/chat`, `claude-sonnet-5-5`). |
+| `GEMINI_API_KEY` | Optional | Optional server-side Gemini API key for enhanced translation and vacancy drafting (`google-genai` SDK). |
 | `ADMIN_OWNER_EMAIL` | Yes | Primary Admin Owner email (`wilwin2008pw@gmail.com`). |
 | `ADMIN_OWNER_PHONE` | Yes | Authorized 10-digit Primary Admin phone number. |
 | `ADMIN_PASSCODE` | Yes | Strong private Admin Password (10+ characters with letters and numbers). |

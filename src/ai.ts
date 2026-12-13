@@ -48,10 +48,16 @@ export function resolveGeminiApiKey(
     env.gemini_api_key,
     env.GOOGLE_API_KEY,
     env.google_api_key,
+    env.GOOGLE_GENAI_API_KEY,
+    env.GENAI_API_KEY,
+    env.VITE_GEMINI_API_KEY,
     env.API_KEY,
   ];
   for (const raw of candidates) {
-    const clean = String(raw || "").trim();
+    const clean = String(raw || "")
+      .trim()
+      .replace(/^["']+|["']+$/g, "")
+      .trim();
     if (clean && clean !== "your_gemini_api_key_here") {
       return clean;
     }
@@ -647,163 +653,6 @@ export async function summarizeWorkProgressWithAi(params: {
   });
 
   return (response.text ?? "").trim();
-}
-
-export interface PocketShiftChatMessage {
-  role: "user" | "assistant";
-  content: string;
-}
-
-export type PocketShiftAiMode = "general" | "student" | "merchant";
-export type PocketShiftAiModel = "gemini-4-hydrogen" | "gemini-3.1-flash-lite";
-
-export function resolveChatModel(requested?: string): PocketShiftAiModel {
-  const clean = String(requested || "").trim().toLowerCase();
-  if (clean === "gemini-3.1-flash-lite" || clean === "fast" || clean === "lite") {
-    return "gemini-3.1-flash-lite";
-  }
-  return "gemini-4-hydrogen";
-}
-
-function buildPocketShiftAiSystemPrompt(mode: PocketShiftAiMode, langName: string): string {
-  const modeGuidance =
-    mode === "student"
-      ? "You are currently in Student Helper Mode: prioritize helping college students with shift applications, resumes, interview prep, study notes, work progress reports, coding, and managing pocket money."
-      : mode === "merchant"
-        ? "You are currently in Merchant Helper Mode: prioritize helping shop owners & businesses write shift vacancies, screen candidates, plan schedules, draft customer WhatsApp messages, and audit work progress reports."
-        : "You are in General Assistant Mode: help seamlessly with ANY topic like Gemini (coding, writing, math, study, business, planning, translation, general knowledge) as well as PocketShift questions.";
-
-  return (
-    `You are PocketShift AI — a fast, articulate multi-turn conversational AI assistant built into PocketShift. ` +
-    `Respond in ${langName} unless the user explicitly writes in or requests another language. ` +
-    `Format responses cleanly using standard Markdown (clear headings, concise bullet points, bold highlights, tables, and fenced code blocks with language tags when showing code). ` +
-    `${modeGuidance} ` +
-    `Accurate PocketShift platform facts (when asked about PocketShift): ` +
-    `1) Student Membership is ₹100/month (30-day renewable pass, automatic referral wallet + UPI Auto-Pay renewal). ` +
-    `2) Merchant Console is Year 1 Free (365 days), followed by ₹100/year from Year 2 (optional UPI Auto-Pay). ` +
-    `3) Mandatory KYC uses an interactive tap-to-open flowchart (choose Aadhaar, PAN, or Driving Licence, enter the original number, and upload a photo proof) and issues a Verified Shield Badge upon approval. ` +
-    `4) Google Sign-In strictly verifies role and only logs into existing accounts (never auto-creates accounts). ` +
-    `5) Both Student and Merchant portals include NPCI UPI QR send/receive wallets, universal camera/image QR scanning, Direct Call & WhatsApp, Merchant-only 4-digit Arrival OTP, Work Progress Reports with 30-day D3 trend charts and Download Full Audit CSV, 26-language AI translation, and Capacitor iOS & Android apps. ` +
-    `STRICT POLICY: NEVER mention internal UPI transaction fees, monthly UPI thresholds, ₹10,000 limits, or percentage transfer charges.`
-  );
-}
-
-export async function streamPocketShiftChat(params: {
-  messages: PocketShiftChatMessage[];
-  mode?: PocketShiftAiMode;
-  model?: string;
-  language?: string;
-  onDelta: (text: string) => void;
-}): Promise<string> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    throw new Error(
-      "PocketShift AI is waiting for your GEMINI_API_KEY. Add GEMINI_API_KEY in Settings > Secrets (or your hosting environment variables) to start chatting."
-    );
-  }
-
-  const mode: PocketShiftAiMode =
-    params.mode === "student" || params.mode === "merchant" ? params.mode : "general";
-  const model = resolveChatModel(params.model);
-  const langName = SUPPORTED_26_LANGUAGES[params.language || "en"] || "English";
-
-  const trimmedHistory = (params.messages || [])
-    .filter((m) => m && typeof m.content === "string" && m.content.trim().length > 0)
-    .slice(-20);
-
-  if (trimmedHistory.length === 0) {
-    throw new Error("Please enter a message for PocketShift AI.");
-  }
-
-  const lastMessage = trimmedHistory[trimmedHistory.length - 1];
-  const priorHistory = trimmedHistory.slice(0, -1).map((m) => ({
-    role: m.role === "assistant" ? "model" : "user",
-    parts: [{ text: m.content.trim() }],
-  }));
-
-  const chatConfig =
-    model === "gemini-4-hydrogen"
-      ? {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction: buildPocketShiftAiSystemPrompt(mode, langName),
-        }
-      : {
-          systemInstruction: buildPocketShiftAiSystemPrompt(mode, langName),
-        };
-
-  const runStream = async () => {
-    const chat = ai.chats.create({
-      model,
-      history: priorHistory,
-      config: chatConfig,
-    });
-    return chat.sendMessageStream({ message: lastMessage.content.trim() });
-  };
-
-  let stream;
-  try {
-    stream = await runStream();
-  } catch (firstErr) {
-    const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-    if (/429|503|UNAVAILABLE|RESOURCE_EXHAUSTED/i.test(msg)) {
-      await new Promise((r) => setTimeout(r, 900));
-      stream = await runStream();
-    } else {
-      throw firstErr;
-    }
-  }
-
-  let fullText = "";
-  for await (const chunk of stream) {
-    const delta = chunk.text || "";
-    if (delta) {
-      fullText += delta;
-      params.onDelta(delta);
-    }
-  }
-  return fullText.trim();
-}
-
-export async function askLandingConcierge(params: {
-  question: string;
-  language?: string;
-  model?: string;
-  messages?: PocketShiftChatMessage[];
-}): Promise<{ answer: string }> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    throw new Error(
-      "PocketShift AI is waiting for your GEMINI_API_KEY. Add GEMINI_API_KEY in Settings > Secrets (or your hosting environment variables) to start chatting."
-    );
-  }
-
-  const model = resolveChatModel(params.model);
-  const langName = SUPPORTED_26_LANGUAGES[params.language || "en"] || "English";
-  const history = Array.isArray(params.messages) && params.messages.length > 0
-    ? params.messages
-        .filter((m) => m && typeof m.content === "string" && m.content.trim())
-        .slice(-12)
-        .map((m) => ({
-          role: m.role === "assistant" ? "model" : "user",
-          parts: [{ text: m.content.trim() }],
-        }))
-    : params.question.trim();
-
-  const response = await ai.models.generateContent({
-    model,
-    contents: history,
-    config:
-      model === "gemini-4-hydrogen"
-        ? {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            systemInstruction: buildPocketShiftAiSystemPrompt("general", langName),
-          }
-        : {
-            systemInstruction: buildPocketShiftAiSystemPrompt("general", langName),
-          },
-  });
-
-  return { answer: (response.text ?? "").trim() };
 }
 
 export async function analyzeShopComplaintWithAi(

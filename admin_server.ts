@@ -6,7 +6,12 @@ import express, { type NextFunction, type Request, type Response } from "express
 import cors from "cors";
 import { getAdminPort, isOriginAllowed, isProduction } from "./src/config.ts";
 import { securityHeadersMiddleware } from "./src/security.ts";
-import { loadStoreFromDisk, saveStoreToDisk } from "./src/store.ts";
+import {
+  ensureStoreHydratedFromDb,
+  flushStoreToDb,
+  loadStoreFromDisk,
+  saveStoreToDisk,
+} from "./src/store.ts";
 import { adminRouter } from "./src/routes/admin.ts";
 
 dotenv.config();
@@ -43,9 +48,9 @@ adminApp.use((_req, res, next) => {
   next();
 });
 
-// Reload shared disk store on read/write requests so standalone Admin Panel stays in sync with main Student/Merchant server
-adminApp.use("/api/admin", (_req, _res, next) => {
-  loadStoreFromDisk();
+// Reload shared disk & Cloud SQL store on requests so standalone Admin Panel stays in sync with Student/Merchant server
+adminApp.use("/api/admin", async (_req, _res, next) => {
+  await ensureStoreHydratedFromDb({ forceCheckNewer: true });
   next();
 });
 
@@ -110,7 +115,9 @@ const adminHttpServer = adminApp.listen(ADMIN_PORT, HOST, () => {
 function gracefulAdminShutdown(signal: string): void {
   console.log(`Admin server received ${signal}. Flushing store and shutting down...`);
   saveStoreToDisk();
-  adminHttpServer.close(() => process.exit(0));
+  void flushStoreToDb().finally(() => {
+    adminHttpServer.close(() => process.exit(0));
+  });
   setTimeout(() => process.exit(0), 5000).unref();
 }
 

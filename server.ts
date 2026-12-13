@@ -1,3 +1,4 @@
+import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,21 +6,24 @@ import dotenv from "dotenv";
 import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
 import {
-  askLandingConcierge,
   draftVacancyWithAi,
-  formatGeminiError,
   matchShiftsWithAi,
   resolveGeminiApiKey,
-  streamPocketShiftChat,
   SUPPORTED_26_LANGUAGES,
   translateBatchWithAi,
-  type PocketShiftAiMode,
-  type PocketShiftChatMessage,
 } from "./src/ai.ts";
+import {
+  extractStudentRegistrationFromResume,
+  extractVacancyFromPoster,
+  resolveAnthropicApiKey,
+  runPocketShiftAnthropicChat,
+} from "./src/anthropic_chat.ts";
 import { requireAuth, type AuthenticatedRequest } from "./src/auth.ts";
 import { getDataDir, getPublicPort, isOriginAllowed, isProduction } from "./src/config.ts";
 import { createRateLimiter, securityHeadersMiddleware } from "./src/security.ts";
 import {
+  ensureStoreHydratedFromDb,
+  flushStoreToDb,
   loadStoreFromDisk,
   runScheduledStudentAutoRenewals,
   saveStoreToDisk,
@@ -58,6 +62,9 @@ app.use(
   })
 );
 app.use("/api/auth/kyc-update", express.json({ limit: "2.5mb" }));
+app.use("/api/ai/extract-vacancy-poster", express.json({ limit: "6mb" }));
+app.use("/api/ai/extract-student-resume", express.json({ limit: "7mb" }));
+app.use("/api/shifts/create", express.json({ limit: "1.5mb" }));
 app.use(express.json({ limit: "256kb" }));
 app.use(securityHeadersMiddleware);
 
@@ -67,6 +74,16 @@ const paymentVerifyRateLimit = createRateLimiter({
   label: "payment verification",
 });
 app.use("/api/payments/gateway/verify", paymentVerifyRateLimit);
+
+// Lazily hydrate store from Cloud SQL on first API request (never blocks server startup)
+app.use("/api", async (req: Request, _res: Response, next: NextFunction) => {
+  if (req.path === "/health") {
+    next();
+    return;
+  }
+  await ensureStoreHydratedFromDb();
+  next();
+});
 
 // Core API Routers
 app.use("/api/auth", authRouter);
@@ -84,7 +101,7 @@ app.get("/api/health", (_req: Request, res: Response) => {
     env: isProduction() ? "production" : "development",
     uptime_seconds: Math.round(process.uptime()),
     data_dir_ready: fs.existsSync(getDataDir()) || true,
-    ai_enabled: Boolean(resolveGeminiApiKey()),
+    ai_enabled: Boolean(resolveAnthropicApiKey() || resolveGeminiApiKey()),
     translation_ready: true,
     firebase_configured: fs.existsSync(path.join(BASE_DIR, "firebase-applet-config.json")),
     razorpay_live: Boolean(
@@ -140,89 +157,93 @@ app.post("/api/translate", async (req: Request, res: Response) => {
   res.json(result);
 });
 
-// Real-Time AI Endpoints (server-side only)
+// PocketShift AI Chat (Anthropic Claude) & Shift Helpers (server-side only)
 const aiChatRateLimit = createRateLimiter({
   windowMs: 60 * 1000,
   max: 35,
   label: "PocketShift AI chat",
 });
 
-app.post("/api/ai/chat/stream", aiChatRateLimit, async (req: Request, res: Response) => {
-  const body = (req.body || {}) as {
-    messages?: PocketShiftChatMessage[];
-    mode?: PocketShiftAiMode;
-    model?: string;
-    language?: string;
-  };
-  const messages = Array.isArray(body.messages) ? body.messages : [];
-  if (!messages.length) {
-    res.status(400).json({ detail: "Please send at least one message to PocketShift AI." });
-    return;
-  }
-
-  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
-  res.setHeader("Connection", "keep-alive");
-  res.setHeader("X-Accel-Buffering", "no");
-  res.flushHeaders?.();
-
-  let clientClosed = false;
-  res.on("close", () => {
-    if (!res.writableEnded) {
-      clientClosed = true;
-    }
-  });
-
+app.post("/api/chat", aiChatRateLimit, async (req: Request, res: Response) => {
   try {
-    await streamPocketShiftChat({
-      messages,
-      mode: body.mode || "general",
-      model: body.model,
-      language: body.language || "en",
-      onDelta: (delta) => {
-        if (!clientClosed && !res.writableEnded) {
-          res.write(`data: ${JSON.stringify({ delta })}\n\n`);
-        }
-      },
-    });
-    if (!clientClosed && !res.writableEnded) {
-      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-      res.end();
-    }
-  } catch (err) {
-    const msg = formatGeminiError(err);
-    if (!clientClosed && !res.writableEnded) {
-      res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
-      res.end();
-    }
-  }
-});
-
-app.post("/api/ai/concierge", aiChatRateLimit, async (req: Request, res: Response) => {
-  const body = (req.body || {}) as {
-    question?: string;
-    language?: string;
-    model?: string;
-    messages?: PocketShiftChatMessage[];
-  };
-  const question = String(body.question || "").trim();
-  const messages = Array.isArray(body.messages) ? body.messages : undefined;
-  if (!question && (!messages || !messages.length)) {
-    res.status(400).json({ detail: "Please enter a question for PocketShift AI." });
-    return;
-  }
-  try {
-    const result = await askLandingConcierge({
-      question,
-      language: body.language || "en",
-      model: body.model,
-      messages,
-    });
+    const result = await runPocketShiftAnthropicChat(req.body?.messages);
     res.json(result);
-  } catch (err) {
-    res.status(503).json({ detail: formatGeminiError(err) });
+  } catch (e) {
+    const err = e as Error & { statusCode?: number };
+    const status = typeof err.statusCode === "number" ? err.statusCode : 500;
+    const message =
+      status === 400 || status === 503
+        ? err.message
+        : "Request failed";
+    res.status(status).json({ error: message });
   }
 });
+
+app.post(
+  "/api/ai/extract-vacancy-poster",
+  requireAuth,
+  aiChatRateLimit,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    if (user.role !== "shopkeeper") {
+      res.status(403).json({ detail: "Only merchants can scan job posters with AI." });
+      return;
+    }
+    const body = (req.body || {}) as {
+      image_data_url?: string;
+      preferred_mode?: string;
+      default_location?: string;
+      language?: string;
+    };
+    const imageDataUrl = String(body.image_data_url || "").trim();
+    if (!imageDataUrl) {
+      res.status(400).json({ detail: "Please upload a job poster or photo first." });
+      return;
+    }
+    try {
+      const result = await extractVacancyFromPoster({
+        imageDataUrl,
+        preferredMode: body.preferred_mode === "online" ? "online" : "offline",
+        defaultLocation: String(body.default_location || user.location || ""),
+        language: String(body.language || "en"),
+      });
+      res.json(result);
+    } catch (e) {
+      const err = e as Error & { statusCode?: number };
+      const status = typeof err.statusCode === "number" ? err.statusCode : 502;
+      res.status(status).json({ detail: err.message || "AI poster scan failed." });
+    }
+  }
+);
+
+app.post(
+  "/api/ai/extract-student-resume",
+  aiChatRateLimit,
+  async (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      file_data_url?: string;
+      file_name?: string;
+      language?: string;
+    };
+    const fileDataUrl = String(body.file_data_url || "").trim();
+    if (!fileDataUrl) {
+      res.status(400).json({ detail: "Please upload your resume in PDF format (.pdf)." });
+      return;
+    }
+    try {
+      const result = await extractStudentRegistrationFromResume({
+        fileDataUrl,
+        fileName: String(body.file_name || ""),
+        language: String(body.language || "en"),
+      });
+      res.json(result);
+    } catch (e) {
+      const err = e as Error & { statusCode?: number };
+      const status = typeof err.statusCode === "number" ? err.statusCode : 502;
+      res.status(status).json({ detail: err.message || "AI resume scan failed." });
+    }
+  }
+);
 
 app.post("/api/ai/draft-vacancy", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   const user = req.currentUser!;
@@ -411,6 +432,27 @@ app.get("/shopkeeper/sw.js", (_req: Request, res: Response) => {
 });
 app.get("/shopkeeper/manifest.json", (_req: Request, res: Response) => {
   const manifestPath = path.join(shopkeeperDir, "manifest.json");
+  if (fs.existsSync(manifestPath)) {
+    res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.sendFile(manifestPath);
+  } else {
+    res.status(404).end();
+  }
+});
+app.get("/admin-vault/sw.js", (_req: Request, res: Response) => {
+  const swPath = path.join(adminDir, "sw.js");
+  if (fs.existsSync(swPath)) {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Service-Worker-Allowed", "/admin-vault/");
+    res.sendFile(swPath);
+  } else {
+    res.status(404).end();
+  }
+});
+app.get("/admin-vault/manifest.json", (_req: Request, res: Response) => {
+  const manifestPath = path.join(adminDir, "manifest.json");
   if (fs.existsSync(manifestPath)) {
     res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -616,10 +658,12 @@ const httpServer = app.listen(PORT, HOST, () => {
 });
 
 function gracefulShutdown(signal: string): void {
-  console.log(`Received ${signal}. Flushing store to disk and shutting down gracefully...`);
+  console.log(`Received ${signal}. Flushing store to disk and Cloud SQL before shutdown...`);
   saveStoreToDisk();
-  httpServer.close(() => {
-    process.exit(0);
+  void flushStoreToDb().finally(() => {
+    httpServer.close(() => {
+      process.exit(0);
+    });
   });
   setTimeout(() => process.exit(0), 5000).unref();
 }

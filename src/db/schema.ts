@@ -79,6 +79,12 @@ export const ledgerTransactions = pgTable("ledger_transactions", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+export const appStoreState = pgTable("app_store_state", {
+  id: text("id").primaryKey(),
+  payload: text("payload").notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   merchantShifts: many(shifts, { relationName: "merchantShifts" }),
   assignedShifts: many(shifts, { relationName: "assignedShifts" }),
