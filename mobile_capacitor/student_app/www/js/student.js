@@ -295,8 +295,9 @@
         reject(new Error("Only PDF resumes (.pdf) are accepted."));
         return;
       }
-      if (file.size > 5 * 1024 * 1024) {
-        reject(new Error("Resume PDF is too large (max 5 MB)."));
+      if (file.size > 15 * 1024 * 1024) {
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+        reject(new Error(`Resume PDF is too large (${sizeMb} MB, max 15 MB). Please compress your PDF and try again.`));
         return;
       }
       const reader = new FileReader();
@@ -313,12 +314,77 @@
     });
   }
 
+  function extractEmbeddedJpegBlobFromPdfDataUrl(fileDataUrl) {
+    try {
+      const idx = String(fileDataUrl || "").indexOf(",");
+      if (idx < 0) return null;
+      const bin = atob(fileDataUrl.slice(idx + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      let start = -1;
+      for (let i = 0; i < bytes.length - 2; i++) {
+        if (bytes[i] === 0xff && bytes[i + 1] === 0xd8 && bytes[i + 2] === 0xff) {
+          start = i;
+          break;
+        }
+      }
+      if (start < 0) return null;
+      let end = -1;
+      for (let i = bytes.length - 2; i > start + 16; i--) {
+        if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) {
+          end = i + 2;
+          break;
+        }
+      }
+      if (end <= start + 100) return null;
+      return new Blob([bytes.subarray(start, end)], { type: "image/jpeg" });
+    } catch {
+      return null;
+    }
+  }
+
+  let browserTesseractLoader = null;
+  function loadFreeBrowserTesseract() {
+    if (window.Tesseract && typeof window.Tesseract.recognize === "function") {
+      return Promise.resolve(window.Tesseract);
+    }
+    if (!browserTesseractLoader) {
+      browserTesseractLoader = new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+        s.async = true;
+        s.onload = () => {
+          if (window.Tesseract && typeof window.Tesseract.recognize === "function") {
+            resolve(window.Tesseract);
+          } else {
+            browserTesseractLoader = null;
+            reject(new Error("Automatic PDF reader could not initialize."));
+          }
+        };
+        s.onerror = () => {
+          browserTesseractLoader = null;
+          reject(new Error("Could not load free PDF reader module."));
+        };
+        document.head.appendChild(s);
+      });
+    }
+    return browserTesseractLoader;
+  }
+
+  async function runFreeBrowserOcrOnPdfDataUrl(fileDataUrl) {
+    const jpegBlob = extractEmbeddedJpegBlobFromPdfDataUrl(fileDataUrl);
+    if (!jpegBlob) return "";
+    const Tesseract = await loadFreeBrowserTesseract();
+    const res = await Tesseract.recognize(jpegBlob, "eng");
+    return String(res?.data?.text || "").trim();
+  }
+
   async function handleStudentResumeSelected(file) {
     if (!file) return;
     try {
-      setResumeScanStatus("Reading your PDF resume with PocketShift AI...", "brand");
+      setResumeScanStatus("Reading your PDF resume automatically...", "brand");
       const fileDataUrl = await readPdfFileAsDataUrl(file);
-      const resp = await apiFetch("/api/ai/extract-student-resume", {
+      let resp = await apiFetch("/api/ai/extract-student-resume", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -327,6 +393,26 @@
           language: window.psI18n.getCurrentLang(),
         }),
       });
+
+      // On lightweight Python deployments (Render), image-based PDFs (e.g., jsPDF from digvirtual.com)
+      // run 100% free on-device OCR right in the student's browser and re-parse automatically.
+      if (resp?.needs_client_ocr) {
+        setResumeScanStatus("Scanning resume PDF image automatically on your device (free)...", "brand");
+        const ocrText = await runFreeBrowserOcrOnPdfDataUrl(fileDataUrl);
+        if (ocrText) {
+          resp = await apiFetch("/api/ai/extract-student-resume", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              file_data_url: fileDataUrl,
+              file_name: file.name || "resume.pdf",
+              language: window.psI18n.getCurrentLang(),
+              extracted_text: ocrText,
+            }),
+          });
+        }
+      }
+
       const profile = resp?.profile || {};
       if (profile.name) document.getElementById("regName").value = profile.name;
       if (profile.phone) document.getElementById("regPhone").value = profile.phone;
@@ -341,13 +427,13 @@
       }
 
       setResumeScanStatus(
-        `✓ ${profile.detected_summary || "Resume read!"} Enter your Password, optional Referral Code, and UPI ID to finish registration.`,
+        `✓ ${profile.detected_summary || "Resume read automatically!"} Enter your Password, optional Referral Code, and UPI ID to finish registration.`,
         "emerald"
       );
       openResumeFinishModal(profile);
     } catch (err) {
-      setResumeScanStatus(err.message || "Could not scan resume PDF.", "amber");
-      window.psToast(err.message || "Could not scan resume PDF.", "error");
+      setResumeScanStatus(err.message || "Could not read resume PDF.", "amber");
+      window.psToast(err.message || "Could not read resume PDF.", "error");
     }
   }
 

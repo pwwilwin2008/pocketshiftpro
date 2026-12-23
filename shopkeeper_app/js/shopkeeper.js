@@ -249,6 +249,9 @@
       document.getElementById("offLocation").value = currentUser.location || "";
     }
 
+    const isManualPay = Boolean(currentUser.manual_payment_mode);
+    document.getElementById("openMerchantTopupBtn")?.classList.toggle("hidden", isManualPay);
+
     const balText = `₹${Number(currentUser.wallet_balance || 0).toFixed(0)}`;
     const kpiBal = document.getElementById("kpiMerchantBalance");
     const sideBal = document.getElementById("sidebarMerchantBalance");
@@ -454,6 +457,9 @@
                   const vBadge = window.psVerifiedBadgeHtml(Boolean(a.kyc_verified), {
                     label: "KYC Verified",
                   });
+                  const resumeBadge = a.has_resume
+                    ? `<span class="status-label approved" style="font-size:0.72rem;">PDF Resume Attached</span>`
+                    : `<span class="status-label rejected" style="font-size:0.72rem;">Resume Missing</span>`;
                   return `
                   <div style="border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px; background:var(--bg-canvas); display:flex; flex-direction:column; gap:8px;">
                     <div class="item-header">
@@ -461,6 +467,7 @@
                         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                           <strong>${window.escapeHtml(a.student_name)}</strong>
                           ${vBadge}
+                          ${resumeBadge}
                         </div>
                         <div style="font-size:0.8rem; color:var(--text-secondary);">
                           ${window.escapeHtml(a.institution_type)} · Skills: ${window.escapeHtml(
@@ -481,6 +488,11 @@
                     )}"</p>
                     <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
                       ${
+                        a.has_resume && a.student_id
+                          ? `<button type="button" class="btn btn-primary btn-sm view-student-resume-btn" data-student-id="${a.student_id}" data-student-name="${window.escapeHtml(a.student_name)}" data-resume-name="${window.escapeHtml(a.resume_filename || "student_resume.pdf")}">View Student Resume (PDF)</button>`
+                          : ""
+                      }
+                      ${
                         a.student_phone
                           ? window.psCallWhatsappButtonsHtml(
                               a.student_phone,
@@ -497,6 +509,11 @@
                       ${
                         s.status === "open" && a.status === "pending"
                           ? `<button type="button" class="btn btn-emerald btn-sm approve-app-btn" data-app-id="${a.application_id}">Approve Candidate</button>`
+                          : ""
+                      }
+                      ${
+                        a.student_id
+                          ? `<button type="button" class="btn btn-ghost btn-sm report-student-btn" data-student-id="${a.student_id}" data-shift-id="${s.id}" data-student-name="${window.escapeHtml(a.student_name)}">Report / Block</button>`
                           : ""
                       }
                     </div>
@@ -525,6 +542,13 @@
               </div>`
             : "";
 
+          const otpBlock =
+            s.status === "assigned"
+              ? `<span style="color:var(--brand-primary); font-weight:700;">Arrival OTP (hashed &amp; 30m expiry): <strong id="shiftOtpDisplay_${s.id}" class="mono">${
+                  s.start_otp ? window.escapeHtml(s.start_otp) : "Hidden"
+                }</strong> <button type="button" class="btn btn-outline btn-sm regen-otp-btn" data-shift-id="${s.id}" style="padding:2px 8px; font-size:0.75rem; margin-left:6px;">Generate New OTP</button></span>`
+              : "";
+
           return `
           <article class="item-card">
             <div class="item-header">
@@ -544,13 +568,7 @@
                   <span>Pay: <strong class="mono">₹${Number(s.pay_amount).toFixed(0)}</strong></span>
                   <span>Date: ${window.escapeHtml(s.shift_date)}</span>
                   <span>Location: ${window.escapeHtml(s.location)}</span>
-                  ${
-                    s.start_otp
-                      ? `<span style="color:var(--brand-primary); font-weight:700;">Private Arrival OTP (Give to student on arrival): <strong class="mono">${window.escapeHtml(
-                          s.start_otp
-                        )}</strong></span>`
-                      : ""
-                  }
+                  ${otpBlock}
                 </div>
               </div>
               ${completeBtn}
@@ -589,11 +607,48 @@
               method: "POST",
               headers: authHeaders(),
             });
-            window.psToast(`${resp.message} Check-in OTP: ${resp.start_otp}`, "success");
+            window.psToast(`${resp.message} Check-in OTP (valid 30 min): ${resp.start_otp}`, "success");
             loadPostedShifts();
           } catch (err) {
             window.psToast(err.message, "error");
           }
+        });
+      });
+
+      container.querySelectorAll(".regen-otp-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const shiftId = btn.dataset.shiftId;
+          try {
+            const resp = await apiFetch(`/api/shifts/${shiftId}/regenerate-arrival-otp`, {
+              method: "POST",
+              headers: authHeaders(),
+            });
+            const disp = document.getElementById(`shiftOtpDisplay_${shiftId}`);
+            if (disp) disp.textContent = resp.start_otp || "Generated";
+            window.psToast(`New Arrival OTP (valid 30 min): ${resp.start_otp}`, "success");
+          } catch (err) {
+            window.psToast(err.message, "error");
+          }
+        });
+      });
+
+      container.querySelectorAll(".view-student-resume-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          window.openMerchantStudentResume(
+            Number(btn.dataset.studentId),
+            btn.dataset.studentName || "Student",
+            btn.dataset.resumeName || "student_resume.pdf"
+          );
+        });
+      });
+
+      container.querySelectorAll(".report-student-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          openMerchantSafetyModal(
+            Number(btn.dataset.studentId),
+            btn.dataset.studentName || "Student",
+            Number(btn.dataset.shiftId || 0) || null
+          );
         });
       });
 
@@ -1403,30 +1458,16 @@
       }
     });
 
-    // Strict Google Sign-In (Existing Merchant Accounts Only)
-    document.getElementById("googleMerchantBtn").addEventListener("click", async () => {
-      const email = (document.getElementById("googleMerchantEmailInput").value || "").trim();
-      if (!email) {
-        window.psToast("Enter your registered merchant Google email first.", "warning");
-        return;
-      }
-      try {
-        const data = await apiFetch("/api/auth/google-signin", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            role: "shopkeeper",
-            email,
-            preferred_lang: window.psI18n.getCurrentLang(),
-          }),
-        });
-        token = data.access_token;
-        localStorage.setItem(TOKEN_KEY, token);
-        currentUser = data.user;
-        window.psToast("Signed in via Google (Role verified: Merchant).", "success");
-        showDashboard();
-      } catch (err) {
-        window.psToast(err.message, "error");
+    // Strict Google Sign-In (Requires verified Google Identity token)
+    document.getElementById("googleMerchantBtn").addEventListener("click", () => {
+      if (window.google?.accounts?.id) {
+        window.google.accounts.id.prompt();
+        window.psToast("Complete verification in the Google Sign-In popup.", "info");
+      } else {
+        window.psToast(
+          "Google Sign-In requires Google OAuth to be configured. Please sign in with your business phone/email and password.",
+          "warning"
+        );
       }
     });
 
@@ -1568,11 +1609,104 @@
             enable_autopay: Boolean(document.getElementById("mGwEnableAutopayCheck")?.checked),
           }),
         });
-        currentUser = resp.user;
+        if (resp.user) currentUser = resp.user;
         renderUserChrome();
         loadMerchantWallet();
-        document.getElementById("merchantPaymentModal").classList.add("hidden");
-        window.psToast(resp.message, "success");
+        const pendBox = document.getElementById("merchantCheckoutPendingBox");
+        if (resp.status === "pending_review") {
+          if (pendBox) {
+            pendBox.classList.remove("hidden");
+            pendBox.innerHTML = `<strong>Waiting for Admin Approval:</strong> ${window.escapeHtml(
+              resp.message || "Your UTR has been submitted and is waiting for manual admin review."
+            )}`;
+          }
+          window.psToast(resp.message || "UTR submitted for admin approval.", "info");
+        } else {
+          pendBox?.classList.add("hidden");
+          document.getElementById("merchantPaymentModal").classList.add("hidden");
+          window.psToast(resp.message, "success");
+        }
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Merchant Account Deletion
+    document.getElementById("deleteMerchantAccountBtn")?.addEventListener("click", async () => {
+      const password = document.getElementById("deleteMerchantAccountPwd")?.value || "";
+      if (!password) {
+        window.psToast("Enter your account password to confirm deletion.", "warning");
+        return;
+      }
+      try {
+        const resp = await apiFetch("/api/auth/delete-account", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ password }),
+        });
+        localStorage.removeItem(TOKEN_KEY);
+        token = "";
+        currentUser = null;
+        document.getElementById("editMerchantProfileModal")?.classList.add("hidden");
+        window.psToast(resp.message || "Your merchant account and personal data have been deleted.", "info");
+        showAuth();
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Merchant Safety Report / Block Student Modal
+    let activeMerchantSafetyTarget = null;
+    function openMerchantSafetyModal(targetUserId, targetName, shiftId) {
+      activeMerchantSafetyTarget = { targetUserId, targetName, shiftId };
+      const meta = document.getElementById("merchantSafetyTargetMeta");
+      if (meta) {
+        meta.textContent = `Reporting student: ${targetName}${shiftId ? ` (Shift #${shiftId})` : ""}`;
+      }
+      const desc = document.getElementById("merchantSafetyDesc");
+      if (desc) desc.value = "";
+      const blk = document.getElementById("merchantSafetyAlsoBlock");
+      if (blk) blk.checked = false;
+      document.getElementById("merchantSafetyModal")?.classList.remove("hidden");
+    }
+    const closeMerchantSafetyModal = () => {
+      document.getElementById("merchantSafetyModal")?.classList.add("hidden");
+      activeMerchantSafetyTarget = null;
+    };
+    document.getElementById("closeMerchantSafetyModalBtn")?.addEventListener("click", closeMerchantSafetyModal);
+    document.getElementById("cancelMerchantSafetyBtn")?.addEventListener("click", closeMerchantSafetyModal);
+    document.getElementById("submitMerchantSafetyBtn")?.addEventListener("click", async () => {
+      if (!activeMerchantSafetyTarget) return;
+      const category = document.getElementById("merchantSafetyCategory")?.value || "other";
+      const description = (document.getElementById("merchantSafetyDesc")?.value || "").trim();
+      const alsoBlock = Boolean(document.getElementById("merchantSafetyAlsoBlock")?.checked);
+      if (description.length < 5) {
+        window.psToast("Please describe the issue briefly before submitting.", "warning");
+        return;
+      }
+      try {
+        const resp = await apiFetch("/api/safety/report", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            target_user_id: activeMerchantSafetyTarget.targetUserId,
+            shift_id: activeMerchantSafetyTarget.shiftId || null,
+            category,
+            description,
+          }),
+        });
+        if (alsoBlock) {
+          await apiFetch("/api/safety/block", {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({
+              target_user_id: activeMerchantSafetyTarget.targetUserId,
+              reason: description.slice(0, 200),
+            }),
+          });
+        }
+        closeMerchantSafetyModal();
+        window.psToast(resp.message || "Safety report submitted to Admin Team.", "success");
       } catch (err) {
         window.psToast(err.message, "error");
       }
@@ -2014,6 +2148,52 @@
       } catch (err) {
         window.psToast(err.message, "error");
       }
+    });
+
+    let merchantResumeBlobUrl = "";
+
+    function closeMerchantStudentResume() {
+      document.getElementById("merchantResumeModal")?.classList.add("hidden");
+      const frame = document.getElementById("merchantResumeFrame");
+      if (frame) frame.src = "about:blank";
+      if (merchantResumeBlobUrl) {
+        URL.revokeObjectURL(merchantResumeBlobUrl);
+        merchantResumeBlobUrl = "";
+      }
+    }
+
+    async function openMerchantStudentResume(studentId, studentName, resumeFilename) {
+      if (!studentId) return;
+      try {
+        const res = await fetch(`/api/auth/student-resume/${encodeURIComponent(studentId)}`, {
+          headers: authHeaders(),
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.detail || "Unable to load student resume PDF.");
+        }
+        const blob = await res.blob();
+        if (merchantResumeBlobUrl) URL.revokeObjectURL(merchantResumeBlobUrl);
+        merchantResumeBlobUrl = URL.createObjectURL(blob);
+        const frame = document.getElementById("merchantResumeFrame");
+        const dl = document.getElementById("merchantResumeDownloadLink");
+        const title = document.getElementById("merchantResumeModalTitle");
+        if (frame) frame.src = merchantResumeBlobUrl;
+        if (dl) {
+          dl.href = merchantResumeBlobUrl;
+          dl.download = resumeFilename || `${studentName || "student"}_resume.pdf`;
+        }
+        if (title) title.textContent = `${studentName || "Student"} — Resume (PDF)`;
+        document.getElementById("merchantResumeModal")?.classList.remove("hidden");
+      } catch (err) {
+        window.psToast(err.message || "Could not open student resume PDF.", "error");
+      }
+    }
+
+    window.openMerchantStudentResume = openMerchantStudentResume;
+    document.getElementById("closeMerchantResumeModalBtn")?.addEventListener("click", closeMerchantStudentResume);
+    document.getElementById("merchantResumeModal")?.addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) closeMerchantStudentResume();
     });
 
     await restoreSession();

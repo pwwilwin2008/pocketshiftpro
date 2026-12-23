@@ -1,23 +1,23 @@
-"""KYC validation, encrypted original document storage, photo proof verification, and Admin-only approval flow.
-
-1:1 port of src/kyc.ts.
-"""
+"""Privacy-first KYC validation, masked-only ID storage, persistent photo proof storage (Cloudflare R2 or DATA_DIR volume), and Admin approval flow."""
 
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
 import secrets
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from backend.config import get_data_dir
-from backend.security import encrypt_sensitive_value, resolve_safe_path
+from backend.security import resolve_safe_path
 
 MAX_KYC_PROOF_BYTES = 1_572_864  # 1.5 MB decoded image cap
 
@@ -68,6 +68,101 @@ PAN_ENTITY_LABELS: dict[str, str] = {
 }
 
 
+# --- Persistent KYC Proof Storage (Cloudflare R2 S3-compatible SigV4 OR DATA_DIR volume) ---
+
+def _r2_config() -> dict[str, str] | None:
+    endpoint = os.environ.get("R2_ENDPOINT_URL", "").strip().rstrip("/")
+    bucket = os.environ.get("R2_BUCKET", "").strip()
+    access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
+    secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
+    if endpoint and bucket and access_key and secret_key:
+        return {
+            "endpoint": endpoint,
+            "bucket": bucket,
+            "access_key": access_key,
+            "secret_key": secret_key,
+            "region": os.environ.get("R2_REGION", "auto").strip() or "auto",
+        }
+    return None
+
+
+def r2_enabled() -> bool:
+    return _r2_config() is not None
+
+
+def _r2_signed_request(
+    method: str,
+    object_key: str,
+    body: bytes = b"",
+    content_type: str | None = None,
+) -> tuple[int, bytes, str]:
+    cfg = _r2_config()
+    if not cfg:
+        raise RuntimeError("Cloudflare R2 is not configured.")
+
+    clean_key = object_key.lstrip("/")
+    url = f"{cfg['endpoint']}/{cfg['bucket']}/{urllib.parse.quote(clean_key, safe='/')}"
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.netloc
+    canonical_uri = parsed.path
+
+    now = datetime.now(timezone.utc)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+    payload_hash = hashlib.sha256(body).hexdigest()
+
+    headers_map: dict[str, str] = {
+        "host": host,
+        "x-amz-content-sha256": payload_hash,
+        "x-amz-date": amz_date,
+    }
+    if content_type:
+        headers_map["content-type"] = content_type
+
+    sorted_keys = sorted(headers_map.keys())
+    canonical_headers = "".join(f"{k}:{headers_map[k]}\n" for k in sorted_keys)
+    signed_headers = ";".join(sorted_keys)
+    canonical_request = "\n".join(
+        [method.upper(), canonical_uri, "", canonical_headers, signed_headers, payload_hash]
+    )
+
+    credential_scope = f"{date_stamp}/{cfg['region']}/s3/aws4_request"
+    string_to_sign = "\n".join(
+        [
+            "AWS4-HMAC-SHA256",
+            amz_date,
+            credential_scope,
+            hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+        ]
+    )
+
+    def _sign(key_bytes: bytes, msg: str) -> bytes:
+        return hmac.new(key_bytes, msg.encode("utf-8"), hashlib.sha256).digest()
+
+    k_date = _sign(("AWS4" + cfg["secret_key"]).encode("utf-8"), date_stamp)
+    k_region = _sign(k_date, cfg["region"])
+    k_service = _sign(k_region, "s3")
+    k_signing = _sign(k_service, "aws4_request")
+    signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    auth_header = (
+        f"AWS4-HMAC-SHA256 Credential={cfg['access_key']}/{credential_scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}"
+    )
+
+    req_headers = {
+        "Authorization": auth_header,
+        "x-amz-date": amz_date,
+        "x-amz-content-sha256": payload_hash,
+    }
+    if content_type:
+        req_headers["Content-Type"] = content_type
+
+    req = urllib.request.Request(url, data=body if body else None, headers=req_headers, method=method.upper())
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return resp.status, resp.read(), resp.headers.get("Content-Type", "application/octet-stream")
+
+
 def get_kyc_proofs_dir() -> Path:
     d = get_data_dir() / "kyc_proofs"
     d.mkdir(parents=True, exist_ok=True)
@@ -109,8 +204,11 @@ def save_user_kyc_documents(user: Any, docs: dict[str, dict[str, Any]]) -> None:
 def mask_aadhaar(aadhaar: str | None) -> str | None:
     if not aadhaar:
         return None
-    clean = re.sub(r"\D", "", str(aadhaar))
-    if len(clean) != 12:
+    raw = str(aadhaar).strip()
+    if raw.startswith("XXXX-XXXX-") and len(raw) == 14:
+        return raw
+    clean = re.sub(r"\D", "", raw)
+    if len(clean) < 4:
         return "XXXX-XXXX-XXXX"
     return f"XXXX-XXXX-{clean[-4:]}"
 
@@ -119,18 +217,22 @@ def mask_pan(pan: str | None) -> str | None:
     if not pan:
         return None
     clean = str(pan).strip().upper()
-    if len(clean) != 10:
-        return "XXXXX****X"
-    return f"{clean[:2]}XXXXX{clean[-3:]}"
+    if clean.startswith("XXXXXX") and len(clean) == 10:
+        return clean
+    if len(clean) < 4:
+        return "XXXXXXXXXX"
+    return f"XXXXXX{clean[-4:]}"
 
 
 def mask_driving_license(dl: str | None) -> str | None:
     if not dl:
         return None
     clean = re.sub(r"[\s-]", "", str(dl).strip().upper())
-    if len(clean) < 6:
-        return "XXXXXX"
-    return f"{clean[:4]}******{clean[-4:]}"
+    if clean.startswith("XXXXXXXX") and len(clean) >= 12:
+        return clean
+    if len(clean) < 4:
+        return "XXXXXXXXXXXX"
+    return f"XXXXXXXX{clean[-4:]}"
 
 
 def validate_kyc_photo_proof_data_url(data_url: str) -> dict[str, Any]:
@@ -173,11 +275,18 @@ def validate_kyc_photo_proof_data_url(data_url: str) -> dict[str, Any]:
     }
 
 
-def resolve_safe_kyc_proof_path(filename: str | None) -> Path | None:
+def _is_valid_kyc_filename(filename: str | None) -> str | None:
     if not filename:
         return None
     clean = os.path.basename(str(filename).strip())
     if not re.fullmatch(r"kyc_u\d+_\d+_[a-f0-9]{6}\.(jpg|png|webp)", clean):
+        return None
+    return clean
+
+
+def resolve_safe_kyc_proof_path(filename: str | None) -> Path | None:
+    clean = _is_valid_kyc_filename(filename)
+    if not clean:
         return None
     return resolve_safe_path(get_kyc_proofs_dir(), clean)
 
@@ -186,8 +295,22 @@ def validate_and_save_kyc_photo_proof(user_id: int, data_url: str) -> dict[str, 
     checked = validate_kyc_photo_proof_data_url(data_url)
     if not checked.get("valid"):
         return {"ok": False, "error": checked.get("error")}
-    proofs_dir = get_kyc_proofs_dir()
     safe_name = f"kyc_u{user_id}_{int(time.time() * 1000)}_{secrets.token_hex(3)}.{checked['ext']}"
+
+    if r2_enabled():
+        try:
+            status, _, _ = _r2_signed_request(
+                "PUT",
+                f"kyc_proofs/{safe_name}",
+                body=checked["buffer"],
+                content_type=checked["mime"],
+            )
+            if 200 <= status < 300:
+                return {"ok": True, "fileName": safe_name, "mime": checked["mime"], "storage": "r2"}
+        except Exception:
+            return {"ok": False, "error": "Unable to upload KYC photo proof to persistent storage."}
+
+    proofs_dir = get_kyc_proofs_dir()
     target = resolve_safe_path(proofs_dir, safe_name)
     if target is None:
         return {"ok": False, "error": "Unable to allocate secure storage path for photo proof."}
@@ -196,7 +319,194 @@ def validate_and_save_kyc_photo_proof(user_id: int, data_url: str) -> dict[str, 
         os.chmod(target, 0o600)
     except OSError:
         pass
-    return {"ok": True, "fileName": safe_name, "mime": checked["mime"]}
+    return {"ok": True, "fileName": safe_name, "mime": checked["mime"], "storage": "data_dir"}
+
+
+def read_kyc_photo_proof(filename: str | None, default_mime: str = "image/jpeg") -> tuple[bytes, str] | None:
+    clean = _is_valid_kyc_filename(filename)
+    if not clean:
+        return None
+    if r2_enabled():
+        try:
+            status, data, ctype = _r2_signed_request("GET", f"kyc_proofs/{clean}")
+            if status == 200 and data:
+                return data, (ctype or default_mime)
+        except Exception:
+            pass
+    path = resolve_safe_kyc_proof_path(clean)
+    if path and path.exists():
+        return path.read_bytes(), default_mime
+    return None
+
+
+def delete_kyc_photo_proof(filename: str | None) -> bool:
+    clean = _is_valid_kyc_filename(filename)
+    if not clean:
+        return False
+    deleted = False
+    if r2_enabled():
+        try:
+            status, _, _ = _r2_signed_request("DELETE", f"kyc_proofs/{clean}")
+            if 200 <= status < 300 or status == 404:
+                deleted = True
+        except Exception:
+            pass
+    path = resolve_safe_kyc_proof_path(clean)
+    if path and path.exists():
+        try:
+            path.unlink()
+            deleted = True
+        except OSError:
+            pass
+    return deleted
+
+
+MAX_STUDENT_RESUME_BYTES = 15 * 1024 * 1024
+
+
+def get_student_resumes_dir() -> Path:
+    d = get_data_dir() / "student_resumes"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _is_valid_resume_filename(filename: str | None) -> str | None:
+    if not filename:
+        return None
+    clean = str(filename).strip()
+    if not re.fullmatch(r"resume_u\d+_\d+_[a-f0-9]{6}\.pdf", clean):
+        return None
+    return clean
+
+
+def resolve_safe_student_resume_path(filename: str | None) -> Path | None:
+    clean = _is_valid_resume_filename(filename)
+    if not clean:
+        return None
+    return resolve_safe_path(get_student_resumes_dir(), clean)
+
+
+def validate_student_resume_pdf_data_url(
+    data_url: str, original_filename: str | None = None
+) -> dict[str, Any]:
+    raw = str(data_url or "").strip()
+    match = re.match(
+        r"^data:(?:application/pdf|application/octet-stream|application/x-pdf);base64,([A-Za-z0-9+/=\r\n]+)$",
+        raw,
+        re.IGNORECASE,
+    )
+    if not match:
+        return {
+            "valid": False,
+            "error": "Only PDF resumes (.pdf) are accepted. Please upload a valid PDF file.",
+        }
+    b64 = re.sub(r"\s+", "", match.group(1))
+    try:
+        buf = base64.b64decode(b64, validate=True)
+    except Exception:
+        return {"valid": False, "error": "Corrupt PDF resume data. Please upload your PDF again."}
+
+    if len(buf) < 64:
+        return {"valid": False, "error": "Uploaded PDF resume is empty or unreadable."}
+    if len(buf) > MAX_STUDENT_RESUME_BYTES:
+        size_mb = round(len(buf) / (1024 * 1024), 1)
+        return {
+            "valid": False,
+            "error": f"Resume PDF is too large ({size_mb} MB, max 15 MB). Please compress your PDF and try again.",
+        }
+    if not buf.startswith(b"%PDF-"):
+        return {
+            "valid": False,
+            "error": "Invalid file format: file header is not a genuine PDF (%PDF). Only PDF resumes are allowed.",
+        }
+
+    safe_orig = re.sub(r"[^A-Za-z0-9._ -]+", "_", str(original_filename or "student_resume.pdf")).strip()
+    if not safe_orig.lower().endswith(".pdf"):
+        safe_orig = f"{safe_orig or 'student_resume'}.pdf"
+    safe_orig = safe_orig[:120]
+    return {"valid": True, "buffer": buf, "mime": "application/pdf", "display_name": safe_orig}
+
+
+def validate_and_save_student_resume_pdf(
+    user_id: int, data_url: str, original_filename: str | None = None
+) -> dict[str, Any]:
+    checked = validate_student_resume_pdf_data_url(data_url, original_filename)
+    if not checked.get("valid"):
+        return {"ok": False, "error": checked.get("error")}
+    safe_name = f"resume_u{user_id}_{int(time.time() * 1000)}_{secrets.token_hex(3)}.pdf"
+
+    if r2_enabled():
+        try:
+            status, _, _ = _r2_signed_request(
+                "PUT",
+                f"student_resumes/{safe_name}",
+                body=checked["buffer"],
+                content_type="application/pdf",
+            )
+            if 200 <= status < 300:
+                return {
+                    "ok": True,
+                    "fileName": safe_name,
+                    "displayName": checked["display_name"],
+                    "storage": "r2",
+                }
+        except Exception:
+            return {"ok": False, "error": "Unable to save student resume PDF to persistent storage."}
+
+    resumes_dir = get_student_resumes_dir()
+    target = resolve_safe_path(resumes_dir, safe_name)
+    if target is None:
+        return {"ok": False, "error": "Unable to allocate secure storage path for student resume."}
+    target.write_bytes(checked["buffer"])
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
+    return {
+        "ok": True,
+        "fileName": safe_name,
+        "displayName": checked["display_name"],
+        "storage": "data_dir",
+    }
+
+
+def read_student_resume_pdf(filename: str | None) -> tuple[bytes, str] | None:
+    clean = _is_valid_resume_filename(filename)
+    if not clean:
+        return None
+    if r2_enabled():
+        try:
+            status, data, _ = _r2_signed_request("GET", f"student_resumes/{clean}")
+            if status == 200 and data:
+                return data, "application/pdf"
+        except Exception:
+            pass
+    path = resolve_safe_student_resume_path(clean)
+    if path and path.exists():
+        return path.read_bytes(), "application/pdf"
+    return None
+
+
+def delete_student_resume_pdf(filename: str | None) -> bool:
+    clean = _is_valid_resume_filename(filename)
+    if not clean:
+        return False
+    deleted = False
+    if r2_enabled():
+        try:
+            status, _, _ = _r2_signed_request("DELETE", f"student_resumes/{clean}")
+            if 200 <= status < 300 or status == 404:
+                deleted = True
+        except Exception:
+            pass
+    path = resolve_safe_student_resume_path(clean)
+    if path and path.exists():
+        try:
+            path.unlink()
+            deleted = True
+        except OSError:
+            pass
+    return deleted
 
 
 def validate_aadhaar(raw: str) -> dict[str, Any]:
@@ -329,7 +639,7 @@ def _call_external_kyc_provider(doc_type: str, doc_number: str, holder_name: str
     return {
         "status": "pending",
         "provider_ref": f"{ref_prefix}-{secrets.token_hex(4).upper()}",
-        "message": f"Original {doc_type.replace('_', ' ').upper()} number validated ({ref_prefix}) and submitted for verification approval.",
+        "message": f"{doc_type.replace('_', ' ').upper()} format validated ({ref_prefix}); only the masked last 4 characters are stored.",
         "mode": "admin_and_provider_approval",
     }
 
@@ -354,7 +664,7 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
             return {
                 "ok": False,
                 "httpStatus": 422,
-                "detail": "Enter the original number for your selected government ID document.",
+                "detail": "Enter the number for your selected government ID document.",
             }
         if not raw_photo and not user.kyc_photo_proof_file:
             return {
@@ -370,7 +680,7 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
         return {
             "ok": False,
             "httpStatus": 422,
-            "detail": "Select one official ID (Aadhaar, PAN, or Driving Licence) and enter its original number.",
+            "detail": "Select one official ID (Aadhaar, PAN, or Driving Licence) and enter its number.",
         }
 
     saved_proof: dict[str, str] | None = None
@@ -382,6 +692,8 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
                 "httpStatus": 422,
                 "detail": proof_res.get("error") or "Invalid KYC photo proof image.",
             }
+        if user.kyc_photo_proof_file and user.kyc_photo_proof_file != proof_res["fileName"]:
+            delete_kyc_photo_proof(user.kyc_photo_proof_file)
         saved_proof = {"fileName": proof_res["fileName"], "mime": proof_res["mime"]}
 
     submitted_docs: list[dict[str, Any]] = []
@@ -424,14 +736,11 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
 
         user.kyc_selected_doc_type = doc["key"]
         user.kyc_masked_number = doc["masked"]
-        user.kyc_original_number_enc = encrypt_sensitive_value(doc["cleaned"])
-
-        if doc["key"] == "aadhaar":
-            user.aadhaar_number = doc["cleaned"]
-        elif doc["key"] == "pan":
-            user.pan_number = doc["cleaned"]
-        else:
-            user.driving_license = doc["cleaned"]
+        # Privacy minimization: NEVER store full Aadhaar, PAN, or Driving Licence numbers in the database.
+        user.kyc_original_number_enc = None
+        user.aadhaar_number = None
+        user.pan_number = None
+        user.driving_license = None
         kyc_docs[doc["key"]] = record
 
     all_doc_statuses = [kyc_docs[k]["status"] for k in ("aadhaar", "pan", "driving_license")]
@@ -466,7 +775,7 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
             if kyc_docs[k]["masked_number"] or user.kyc_selected_doc_type == k:
                 kyc_docs[k]["status"] = "pending"
                 kyc_docs[k]["message"] = (
-                    "ID & Photo Proof received. Awaiting manual verification by the PocketShift Admin Team."
+                    "Masked ID & Photo Proof received. Awaiting manual verification by the PocketShift Admin Team."
                 )
 
     save_user_kyc_documents(user, kyc_docs)
@@ -474,12 +783,12 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
     user.kyc_verified = False
     user.kyc_verified_at = None
     user.kyc_provider_message = (
-        "KYC ID & Photo Proof submitted. Status is PENDING manual approval from the PocketShift Admin Panel."
+        "KYC Photo Proof & masked ID submitted. Status is PENDING manual approval from the PocketShift Admin Panel."
     )
     return {
         "ok": True,
         "httpStatus": 200,
-        "message": "KYC ID & Photo Proof submitted successfully! Status is PENDING until approved by the PocketShift Admin Team.",
+        "message": "KYC submitted! Only the last 4 characters are stored. Status is PENDING admin review.",
         "challenge_hint": None,
     }
 
@@ -501,7 +810,7 @@ def apply_admin_kyc_decision(user: Any, decision: str, admin_email: str, note: s
         user.kyc_verified = True
         user.kyc_verified_at = now_dt
         user.kyc_reviewed_by = admin_email
-        user.kyc_review_note = clean_note or "Approved by Owner Admin"
+        user.kyc_review_note = clean_note or "Approved by Admin"
         user.kyc_verification_mode = "admin_verified"
         user.kyc_provider_message = (
             clean_note or "KYC Approved & Verified! Your Verified Shield Badge is now active."

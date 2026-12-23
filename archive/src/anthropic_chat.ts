@@ -1,6 +1,41 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { createWorker, type Worker as TesseractWorker } from "tesseract.js";
 import { resolveGeminiApiKey } from "./ai.ts";
+import {
+  extractEmbeddedJpegFromPdfBuffer,
+  extractTextFromPdfBuffer,
+  parseStudentResumeText,
+  parseVacancyPosterText,
+} from "./resume_parser.ts";
+
+let sharedOcrWorkerPromise: Promise<TesseractWorker> | null = null;
+
+async function getFreeOcrWorker(): Promise<TesseractWorker> {
+  if (!sharedOcrWorkerPromise) {
+    const cacheDir = path.join(os.tmpdir(), "ps_tessdata");
+    try {
+      fs.mkdirSync(cacheDir, { recursive: true });
+    } catch {}
+    sharedOcrWorkerPromise = createWorker("eng", 1, {
+      cachePath: cacheDir,
+      logger: () => {},
+    }).catch((err) => {
+      sharedOcrWorkerPromise = null;
+      throw err;
+    });
+  }
+  return sharedOcrWorkerPromise;
+}
+
+export async function runFreeLocalOcr(imageBuffer: Buffer): Promise<string> {
+  const worker = await getFreeOcrWorker();
+  const res = await worker.recognize(imageBuffer);
+  return String(res?.data?.text || "").trim();
+}
 
 export interface AnthropicChatMessage {
   role: "user" | "assistant";
@@ -37,7 +72,7 @@ export const POCKETSHIFT_ANTHROPIC_SYSTEM_PROMPT =
 
 const MAX_POSTER_SCAN_BYTES = 4 * 1024 * 1024;
 const MAX_STORED_POSTER_BYTES = 950 * 1024;
-const MAX_RESUME_SCAN_BYTES = 5 * 1024 * 1024;
+const MAX_RESUME_SCAN_BYTES = 15 * 1024 * 1024;
 
 export function resolveAnthropicApiKey(env: Record<string, string | undefined> = process.env): string {
   const candidates = [env.ANTHROPIC_API_KEY, env.anthropic_api_key];
@@ -215,7 +250,7 @@ export async function extractVacancyFromPoster(params: {
   preferredMode?: "offline" | "online";
   defaultLocation?: string;
   language?: string;
-}): Promise<{ provider: "anthropic" | "gemini"; vacancy: ExtractedPosterVacancy }> {
+}): Promise<{ provider: "anthropic" | "gemini" | "local_auto"; vacancy: ExtractedPosterVacancy }> {
   const parsed = validateAndParsePosterDataUrl(params.imageDataUrl);
   if (!parsed.valid || !parsed.mimeType || !parsed.base64Data) {
     const err = new Error(parsed.error || "Invalid poster image.") as Error & { statusCode?: number };
@@ -244,12 +279,15 @@ export async function extractVacancyFromPoster(params: {
   const anthropicKey = resolveAnthropicApiKey();
   const geminiKey = resolveGeminiApiKey();
 
+  // Free automatic local OCR when no paid API key is configured
   if (!anthropicKey && !geminiKey) {
-    const err = new Error(
-      "AI poster scan needs ANTHROPIC_API_KEY or GEMINI_API_KEY in Settings > Secrets (or your hosting environment variables). Your poster image is still attached if you want to fill the fields manually."
-    ) as Error & { statusCode?: number };
-    err.statusCode = 503;
-    throw err;
+    const rawOcr = await runFreeLocalOcr(Buffer.from(parsed.base64Data, "base64"));
+    const vacancy = parseVacancyPosterText(rawOcr, {
+      preferredMode: params.preferredMode,
+      defaultLocation: params.defaultLocation,
+      todayIso,
+    });
+    return { provider: "local_auto", vacancy };
   }
 
   let lastError: unknown = null;
@@ -429,7 +467,11 @@ export function validateAndParseResumeUpload(
     return { valid: false, error: "Uploaded PDF resume appears empty." };
   }
   if (buf.length > MAX_RESUME_SCAN_BYTES) {
-    return { valid: false, error: "Resume PDF is too large (max 5 MB)." };
+    const sizeMb = (buf.length / (1024 * 1024)).toFixed(1);
+    return {
+      valid: false,
+      error: `Resume PDF is too large (${sizeMb} MB, max 15 MB). Please compress your PDF and try again.`,
+    };
   }
 
   const isPdf = buf.subarray(0, 4).toString("ascii") === "%PDF";
@@ -515,7 +557,8 @@ export async function extractStudentRegistrationFromResume(params: {
   fileDataUrl: string;
   fileName?: string;
   language?: string;
-}): Promise<{ provider: "anthropic" | "gemini"; profile: ExtractedStudentResume }> {
+  extractedText?: string;
+}): Promise<{ provider: "local_auto"; needs_client_ocr: boolean; profile: ExtractedStudentResume }> {
   const parsed = validateAndParseResumeUpload(params.fileDataUrl, params.fileName);
   if (!parsed.valid || !parsed.base64Data) {
     const err = new Error(parsed.error || "Only PDF resumes (.pdf) are accepted.") as Error & {
@@ -525,128 +568,29 @@ export async function extractStudentRegistrationFromResume(params: {
     throw err;
   }
 
-  const promptText =
-    `You are an AI onboarding assistant for PocketShift (an Indian student part-time shift platform).\n` +
-    `Read this student's PDF resume (expecting the standard PocketShift student resume format: top header with Full Name, contact bar with Phone / Email / Location, About Me, Projects, Education, Skills chips, and Languages) and decide ALL required registration fields automatically.\n` +
-    `Return ONLY a valid JSON object (no markdown fences) with these exact keys:\n` +
-    `{\n` +
-    `  "name": "student's full name from the header",\n` +
-    `  "phone": "10-digit Indian mobile number from the contact bar (digits only, strip +91; empty string if not on resume)",\n` +
-    `  "email": "student email address from the contact bar (empty string if not on resume)",\n` +
-    `  "institution_type": "exact college, university, school, or institution name — check BOTH the About Me summary AND the Education section (capitalize properly, e.g. Royal College of Engineering and Technology)",\n` +
-    `  "location": "town / city / district from the contact bar or address (e.g., Malappuram, Thrissur, Kochi)",\n` +
-    `  "skills": "clean comma-separated list of skills from the Skills section and Projects (e.g., HTML, Java, Python, CSS, C++, C, JavaScript)",\n` +
-    `  "bank_upi_id": "UPI ID only if explicitly written on the resume, else empty string",\n` +
-    `  "detected_summary": "1 short friendly sentence confirming the profile details extracted from the PDF resume"\n` +
-    `}\n` +
-    `Rules: Never invent fake phone numbers or fake emails. If the institution name appears inside About Me while Education only lists a degree/role (e.g., 'Engineering student'), ALWAYS extract the actual college/institution name from About Me.`;
+  // 100% Free, Automatic Local Extraction (NO PocketShift AI / NO paid API keys needed)
+  let rawText = String(params.extractedText || "").trim();
+  const pdfBuf = Buffer.from(parsed.base64Data, "base64");
 
-  const anthropicKey = resolveAnthropicApiKey();
-  const geminiKey = resolveGeminiApiKey();
-
-  if (!anthropicKey && !geminiKey) {
-    const err = new Error(
-      "AI resume scan needs ANTHROPIC_API_KEY or GEMINI_API_KEY in Settings > Secrets (or your hosting environment variables)."
-    ) as Error & { statusCode?: number };
-    err.statusCode = 503;
-    throw err;
-  }
-
-  let lastError: unknown = null;
-
-  if (anthropicKey) {
-    try {
-      const model =
-        String(process.env.ANTHROPIC_MODEL || "").trim() || POCKETSHIFT_ANTHROPIC_DEFAULT_MODEL;
-      const client = new Anthropic({ apiKey: anthropicKey });
-      const contentBlocks: Array<Record<string, unknown>> = [
-        {
-          type: "document",
-          source: {
-            type: "base64",
-            media_type: "application/pdf",
-            data: parsed.base64Data,
-          },
-        },
-        { type: "text", text: promptText },
-      ];
-
-      const resp = await client.messages.create({
-        model,
-        max_tokens: 900,
-        messages: [
-          {
-            role: "user",
-            content: contentBlocks as unknown as Anthropic.MessageParam["content"],
-          },
-        ],
-      });
-      const rawText = resp.content
-        .filter((b): b is Anthropic.TextBlock => b.type === "text")
-        .map((b) => b.text)
-        .join("");
-      const parsedJson = JSON.parse(stripJsonCodeFences(rawText)) as Record<string, unknown>;
-      return {
-        provider: "anthropic",
-        profile: normalizeExtractedStudentResume(parsedJson),
-      };
-    } catch (err) {
-      lastError = err;
+  if (rawText.length < 20) {
+    const pdfStreamText = extractTextFromPdfBuffer(pdfBuf);
+    if (pdfStreamText.length >= 25) {
+      rawText = pdfStreamText;
     }
   }
 
-  if (geminiKey) {
-    try {
-      const ai = new GoogleGenAI({
-        apiKey: geminiKey,
-        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-      });
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: "application/pdf",
-                data: parsed.base64Data,
-              },
-            },
-            { text: promptText },
-          ],
-        },
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING },
-              phone: { type: Type.STRING },
-              email: { type: Type.STRING },
-              institution_type: { type: Type.STRING },
-              location: { type: Type.STRING },
-              skills: { type: Type.STRING },
-              bank_upi_id: { type: Type.STRING },
-              detected_summary: { type: Type.STRING },
-            },
-            required: ["name", "phone", "institution_type", "location", "skills"],
-          },
-        },
-      });
-      const parsedJson = JSON.parse(stripJsonCodeFences(response.text ?? "{}")) as Record<string, unknown>;
-      return {
-        provider: "gemini",
-        profile: normalizeExtractedStudentResume(parsedJson),
-      };
-    } catch (err) {
-      lastError = err;
+  if (rawText.length < 20) {
+    const embeddedJpeg = extractEmbeddedJpegFromPdfBuffer(pdfBuf);
+    if (embeddedJpeg) {
+      rawText = await runFreeLocalOcr(embeddedJpeg);
     }
   }
 
-  const msg =
-    lastError instanceof Error ? lastError.message : "Could not extract resume details with AI.";
-  const failErr = new Error(msg) as Error & { statusCode?: number };
-  failErr.statusCode = 502;
-  throw failErr;
+  const profile = parseStudentResumeText(rawText, params.fileName);
+  return {
+    provider: "local_auto",
+    needs_client_ocr: false,
+    profile,
+  };
 }
 

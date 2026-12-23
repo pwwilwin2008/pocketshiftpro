@@ -1,10 +1,10 @@
 /* PocketShift Root Service Worker — Safe Network-First Cache (Never serves HTML for JS/CSS assets) */
-const CACHE_NAME = "pocketshift-pwa-v7";
+const CACHE_NAME = "pocketshift-pwa-v9";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
   "/shared/theme.css",
-  "/shared/pwa_install.js?v=6",
+  "/shared/pwa_install.js?v=8",
   "/shared/ui.js",
   "/shared/i18n.js",
   "/shared/ai_fx.js",

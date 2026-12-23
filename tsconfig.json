@@ -11,5 +11,5 @@
     "verbatimModuleSyntax": true,
     "resolveJsonModule": true
   },
-  "include": ["server.ts", "admin_server.ts", "src/**/*.ts"]
+  "include": ["archive/server.ts", "archive/admin_server.ts", "archive/src/**/*.ts"]
 }

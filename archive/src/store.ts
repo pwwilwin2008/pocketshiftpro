@@ -97,6 +97,9 @@ export interface UserRecord {
   kyc_photo_proof_file?: string | null;
   kyc_photo_proof_mime?: string | null;
   kyc_photo_proof_uploaded_at?: string | null;
+  resume_file?: string | null;
+  resume_filename?: string | null;
+  resume_uploaded_at?: string | null;
   kyc_verified: boolean;
   kyc_status: KycOverallStatus;
   kyc_verification_mode: string;
@@ -607,6 +610,9 @@ function hydrateStoreFromSnapshot(rawJson: string): boolean {
       kyc_photo_proof_file: u.kyc_photo_proof_file ?? null,
       kyc_photo_proof_mime: u.kyc_photo_proof_mime ?? null,
       kyc_photo_proof_uploaded_at: u.kyc_photo_proof_uploaded_at ?? null,
+      resume_file: u.resume_file ?? null,
+      resume_filename: u.resume_filename ?? null,
+      resume_uploaded_at: u.resume_uploaded_at ?? null,
       kyc_reviewed_by: u.kyc_reviewed_by ?? null,
       kyc_review_note: u.kyc_review_note ?? null,
       account_suspended: Boolean(u.account_suspended),
@@ -1004,6 +1010,9 @@ export function serializeUser(user: UserRecord) {
     kyc_selected_doc_type: user.kyc_selected_doc_type || null,
     has_kyc_photo_proof: Boolean(user.kyc_photo_proof_file),
     kyc_photo_proof_uploaded_at: user.kyc_photo_proof_uploaded_at || null,
+    has_resume: Boolean(user.resume_file),
+    resume_filename: user.resume_filename || null,
+    resume_uploaded_at: user.resume_uploaded_at || null,
     kyc_verified: kycVerified,
     kyc_status: user.kyc_status,
     kyc_verification_mode: user.kyc_verification_mode,

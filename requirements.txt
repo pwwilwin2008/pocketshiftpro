@@ -10,3 +10,4 @@ google-genai==1.7.0
 httpx==0.28.1
 qrcode[pil]==8.0
 python-multipart==0.0.20
+pypdf==5.3.1

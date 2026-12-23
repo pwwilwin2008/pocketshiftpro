@@ -93,24 +93,6 @@
         </div>
 
         <div id="registerFormBox">
-          <!-- Skip Registration via PDF Resume Upload (AI Extracts Profile, Then Ask Password / Referral / UPI) -->
-          <div id="resumeSkipDropZone" style="background:linear-gradient(135deg, rgba(16,185,129,0.08), rgba(79,70,229,0.06)); border:1.5px dashed rgba(16,185,129,0.52); border-radius:14px; padding:14px 16px; margin-bottom:16px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
-              <div style="min-width:210px; flex:1;">
-                <div style="font-size:0.92rem; font-weight:800; color:var(--text-primary);">Skip Registration — Upload Resume (PDF Only)</div>
-                <div style="font-size:0.79rem; color:var(--text-secondary); margin-top:2px;">
-                  Upload your resume PDF in the standard format. PocketShift AI fills your profile automatically — then just set your <strong>Password</strong>, optional <strong>Referral Code</strong>, and <strong>UPI ID</strong>. Need one? Create it with <strong>Make Resume PDF</strong> first.
-                </div>
-              </div>
-              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                <a id="makeResumeExternalLink" href="https://digvirtual.com/upsert-resume.html" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Make Resume PDF ↗</a>
-                <label for="studentResumeFileInput" class="btn btn-emerald btn-sm" style="cursor:pointer;">Upload Resume PDF</label>
-                <input id="studentResumeFileInput" type="file" accept="application/pdf,.pdf" style="display:none;" />
-              </div>
-            </div>
-            <div id="studentResumeScanStatus" class="notice notice-brand hidden" style="margin-top:10px; font-size:0.81rem; line-height:1.45;"></div>
-          </div>
-
           <div class="grid-2">
             <div class="form-group">
               <label for="regName">Full Name *</label>
@@ -194,8 +176,12 @@
             <input id="regTermsCheck" type="checkbox" />
             <label for="regTermsCheck" style="cursor:pointer;">
               I have read and agree to the PocketShift
-              <button id="openStudentTermsBtn" type="button" class="tc-link-btn">Terms &amp; Conditions</button>,
-              including the ₹100/month student membership terms, mandatory government ID + photo proof KYC verification, and workplace conduct policy.
+              <button id="openStudentTermsBtn" type="button" class="tc-link-btn">Terms &amp; Conditions</button>
+              (<a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms</a> ·
+              <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a> ·
+              <a href="/legal/refund.html" target="_blank" rel="noopener noreferrer">Refund Policy</a> ·
+              <a href="/legal/contact.html" target="_blank" rel="noopener noreferrer">Contact</a>),
+              including that the ₹100/month fee is non-refundable and shifts are posted by independent merchants and not guaranteed.
             </label>
           </div>
 
@@ -268,7 +254,7 @@
           <span>My Applications</span>
         </button>
         <button type="button" class="sidebar-btn" data-view="viewKyc">
-          <span>KYC Verification</span>
+          <span>KYC &amp; Mandatory Resume</span>
           <span id="sidebarKycState" class="mono" style="font-size:0.72rem;"></span>
         </button>
 
@@ -336,6 +322,8 @@
             <span id="gatingBannerText"></span>
             <button id="gatingBannerAction" type="button" class="btn btn-indigo btn-sm">Resolve Now</button>
           </div>
+          <!-- Manual Payment Pending Approval Notice -->
+          <div id="studentPendingApprovalBanner" class="notice notice-brand hidden" style="margin-top:12px; font-size:0.86rem;"></div>
         </div>
 
         <!-- VIEW 1: OFFLINE VACANCIES -->
@@ -560,7 +548,7 @@
                 </div>
 
                 <!-- Withdraw / Use Referral Balance -->
-                <div style="border-top:1px solid var(--border-subtle); padding-top:12px;">
+                <div id="studentWalletWithdrawWrap" style="border-top:1px solid var(--border-subtle); padding-top:12px;">
                   <div style="font-size:0.82rem; font-weight:700; color:var(--text-primary); margin-bottom:8px;">
                     Withdraw or Use Referral Balance
                   </div>
@@ -587,6 +575,9 @@
                     </button>
                   </div>
                   <div id="withdrawRefLinksBox" class="notice notice-emerald hidden" style="margin-top:10px;"></div>
+                </div>
+                <div id="studentManualWalletNotice" class="notice notice-amber hidden" style="margin-top:10px; font-size:0.8rem;">
+                  Wallet top-ups and wallet cash withdrawals are paused while UPI payments are verified manually. Shift wages are paid directly to your personal Bank UPI ID.
                 </div>
               </div>
 
@@ -865,6 +856,44 @@
               </div>
             </div>
           </div>
+
+          <!-- Mandatory Student Resume PDF Section (Shown after Registration & Payment alongside KYC) -->
+          <div id="mandatoryResumePanel" class="panel" style="margin-bottom:18px;">
+            <div class="item-header" style="margin-bottom:14px;">
+              <div>
+                <span class="eyebrow eyebrow-brand">Mandatory for Shift Applications</span>
+                <h3 style="font-size:1.25rem; margin-top:4px;">Mandatory Resume Upload (PDF Only)</h3>
+              </div>
+              <span id="studentResumeStatusPill" class="status-label rejected">Not Uploaded</span>
+            </div>
+
+            <div id="studentResumeNoticeBox" class="notice notice-amber" style="margin-bottom:16px; font-size:0.86rem; line-height:1.5;">
+              Uploading your PDF resume is <strong>mandatory</strong> before applying for shifts. Whenever you apply, your resume is automatically sent to the merchant so they can review your profile before approving you.
+            </div>
+
+            <div id="studentResumeDropZone" style="background:linear-gradient(135deg, rgba(16,185,129,0.08), rgba(79,70,229,0.06)); border:1.5px dashed rgba(16,185,129,0.52); border-radius:14px; padding:16px 18px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+                <div style="min-width:220px; flex:1;">
+                  <div style="font-size:0.95rem; font-weight:800; color:var(--text-primary);">Upload Your Student Resume (PDF Format Only · Max 15 MB)</div>
+                  <div style="font-size:0.81rem; color:var(--text-secondary); margin-top:4px;">
+                    Need a resume in the standard format? Use <strong>Make Resume PDF</strong> below to create and download your PDF, then upload it here.
+                  </div>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                  <a id="makeResumeExternalLink" href="https://digvirtual.com/upsert-resume.html" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Make Resume PDF ↗</a>
+                  <label for="studentMandatoryResumeInput" class="btn btn-emerald btn-sm" style="cursor:pointer;">Upload Resume PDF</label>
+                  <input id="studentMandatoryResumeInput" type="file" accept="application/pdf,.pdf" style="display:none;" />
+                </div>
+              </div>
+              <div id="studentResumeUploadStatus" class="notice notice-brand hidden" style="margin-top:12px; font-size:0.82rem; line-height:1.45;"></div>
+              <div id="studentResumeUploadedBar" class="hidden" style="margin-top:12px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; background:var(--bg-surface); border:1px solid var(--border-subtle); border-radius:10px; padding:10px 12px;">
+                <div style="font-size:0.82rem; color:var(--text-primary);">
+                  <strong>Current Resume:</strong> <span id="studentResumeFilenameLabel" class="mono">resume.pdf</span>
+                </div>
+                <button id="viewMyResumeBtn" type="button" class="btn btn-outline btn-sm">View Uploaded PDF</button>
+              </div>
+            </div>
+          </div>
         </section>
       </main>
     </div>
@@ -938,10 +967,15 @@
               <span>Keep ₹100/month UPI Auto-Pay Mandate active for seamless monthly renewal</span>
             </label>
             <button id="verifyUtrPaymentBtn" type="button" class="btn btn-emerald btn-lg" style="width:100%;">
-              Verify 12-Digit UTR &amp; Complete Settlement
+              Submit 12-Digit UTR for Admin Approval
             </button>
+            <div id="studentCheckoutPendingBox" class="notice notice-amber hidden" style="margin-top:10px; font-size:0.83rem; line-height:1.5;"></div>
             <p style="font-size:0.75rem; color:var(--text-muted); margin-top:8px;">
-              Every UTR is validated for 12-digit NPCI format and single-use anti-replay protection. Duplicate or invalid UTRs are rejected.
+              Manual UPI UTRs are verified by an admin before activating your plan (duplicate UTRs are rejected). The ₹100 fee is non-refundable and shifts are not guaranteed.
+              <a href="/legal/refund.html" target="_blank" rel="noopener noreferrer">Refund Policy</a> ·
+              <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms</a> ·
+              <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Privacy</a> ·
+              <a href="/legal/contact.html" target="_blank" rel="noopener noreferrer">Contact</a>
             </p>
           </div>
         </div>
@@ -1118,6 +1152,54 @@
         <button id="cancelEditStudentProfileBtn" type="button" class="btn btn-ghost">Cancel</button>
         <button id="saveStudentProfileBtn" type="button" class="btn btn-primary">Save Profile Changes</button>
       </div>
+
+      <!-- Delete My Account (Privacy & Data Erasure) -->
+      <div style="border-top:1px solid rgba(239,68,68,0.3); margin-top:18px; padding-top:14px;">
+        <div style="font-size:0.86rem; font-weight:700; color:var(--danger); margin-bottom:6px;">Delete My Account &amp; Personal Data</div>
+        <p style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:10px;">
+          Permanently erases your name, phone, email, UPI ID, KYC details, and uploaded ID photo. This cannot be undone.
+        </p>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <input id="deleteStudentAccountPwd" type="password" placeholder="Enter your password to confirm deletion" style="flex:1; min-width:200px;" autocomplete="current-password" />
+          <button id="deleteStudentAccountBtn" type="button" class="btn btn-danger btn-sm">Delete My Account</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDENT SAFETY REPORT / WAGE NOT RECEIVED / BLOCK MODAL -->
+  <div id="studentSafetyModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="studentSafetyModalTitle">
+    <div class="modal-card" style="max-width:540px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow eyebrow-amber">Student Safety &amp; Fair Wage Protection</span>
+          <h3 id="studentSafetyModalTitle" style="font-size:1.18rem; margin-top:4px;">Report Merchant or Unpaid Wage</h3>
+        </div>
+        <button id="closeStudentSafetyModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close safety report modal">✕</button>
+      </div>
+      <p id="studentSafetyTargetMeta" style="font-size:0.85rem; color:var(--text-secondary); margin-bottom:12px;"></p>
+      <div class="form-group">
+        <label for="studentSafetyCategory">Issue Category *</label>
+        <select id="studentSafetyCategory" class="input">
+          <option value="wage_not_received">Wage Not Received (Unpaid Shift Wage)</option>
+          <option value="harassment">Harassment or Misconduct</option>
+          <option value="fraud">Fraud / Misleading Job Post</option>
+          <option value="safety">Unsafe Workplace Condition</option>
+          <option value="other">Other Concern</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="studentSafetyDesc">Details (Seen only by PocketShift Admin) *</label>
+        <textarea id="studentSafetyDesc" rows="3" placeholder="Explain what happened, shift date, promised wage, or safety concern..."></textarea>
+      </div>
+      <label style="display:flex; align-items:center; gap:8px; margin-bottom:14px; font-size:0.83rem; font-weight:600; cursor:pointer;">
+        <input id="studentSafetyAlsoBlock" type="checkbox" style="width:16px; height:16px;" />
+        <span>Also block this merchant so their shifts are hidden from my feed</span>
+      </label>
+      <div style="display:flex; gap:10px; justify-content:flex-end;">
+        <button id="cancelStudentSafetyBtn" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="submitStudentSafetyBtn" type="button" class="btn btn-danger">Submit Report</button>
+      </div>
     </div>
   </div>
 
@@ -1166,96 +1248,20 @@
     </div>
   </div>
 
-  <!-- RESUME UPLOAD QUICK FINISH MODAL (Ask Password, Referral Code & UPI ID) -->
-  <div id="resumeFinishModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="resumeFinishModalTitle">
-    <div class="modal-card" style="max-width:560px;">
+  <!-- STUDENT UPLOADED RESUME PDF PREVIEW MODAL -->
+  <div id="studentResumePreviewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="studentResumePreviewTitle">
+    <div class="modal-card" style="max-width:780px; width:96%;">
       <div class="modal-header">
         <div>
-          <span class="eyebrow">Resume Scanned · Final Step</span>
-          <h3 id="resumeFinishModalTitle" style="font-size:1.22rem; margin-top:4px;">Set Password, Referral Code &amp; UPI ID</h3>
+          <span class="eyebrow">Your Mandatory Resume</span>
+          <h3 id="studentResumePreviewTitle" style="font-size:1.15rem; margin-top:4px;">Uploaded Student Resume (PDF)</h3>
         </div>
-        <button id="closeResumeFinishModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close resume registration popup">✕</button>
-      </div>
-
-      <!-- AI-Extracted Resume Summary -->
-      <div style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.3); border-radius:12px; padding:12px 14px; margin-bottom:14px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
-          <strong style="font-size:0.84rem; color:var(--text-primary);">✓ Auto-filled from your Resume PDF</strong>
-          <button id="resumeFinishEditFullBtn" type="button" class="btn btn-ghost btn-sm" style="padding:3px 9px; font-size:0.75rem;">Edit full details</button>
-        </div>
-        <div id="resumeFinishSummaryBox" style="font-size:0.81rem; color:var(--text-secondary); line-height:1.55;"></div>
-      </div>
-
-      <!-- Fallback inputs if any required field wasn't found in the PDF -->
-      <div id="resumeFinishMissingBox" class="hidden" style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.35); border-radius:12px; padding:12px 14px; margin-bottom:14px;">
-        <div style="font-size:0.82rem; font-weight:700; color:var(--text-primary); margin-bottom:8px;">
-          Please fill the field(s) not found in your PDF:
-        </div>
-        <div id="resumeFinishMissingFields" class="grid-2"></div>
-      </div>
-
-      <!-- 1. Password & Confirm Password -->
-      <div class="grid-2">
-        <div class="form-group">
-          <label for="resumeFinishPassword">Create Password *</label>
-          <div class="password-wrap">
-            <input id="resumeFinishPassword" type="password" placeholder="Min 8 chars, letters &amp; numbers" autocomplete="new-password" />
-            <button type="button" class="password-toggle-btn" data-target="resumeFinishPassword">Show</button>
-          </div>
-        </div>
-        <div class="form-group">
-          <label for="resumeFinishConfirmPassword">Confirm Password *</label>
-          <div class="password-wrap">
-            <input id="resumeFinishConfirmPassword" type="password" placeholder="Re-enter password" autocomplete="new-password" />
-            <button type="button" class="password-toggle-btn" data-target="resumeFinishConfirmPassword">Show</button>
-          </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <a id="studentResumeDownloadLink" href="#" download="student_resume.pdf" class="btn btn-outline btn-sm">Download PDF</a>
+          <button id="closeStudentResumePreviewBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close resume preview">✕</button>
         </div>
       </div>
-
-      <!-- 2. Referral Code (Optional) & 3. Personal Bank UPI ID -->
-      <div class="grid-2">
-        <div class="form-group">
-          <label for="resumeFinishReferralCode">Referral Code (Optional)</label>
-          <input id="resumeFinishReferralCode" type="text" placeholder="e.g., PSREF21122 (if available)" class="mono" style="text-transform:uppercase;" />
-        </div>
-        <div class="form-group">
-          <label for="resumeFinishUpiId">Personal Bank UPI ID (Optional)</label>
-          <input id="resumeFinishUpiId" type="text" placeholder="e.g., yourname@okaxis, name@ybl" />
-        </div>
-      </div>
-
-      <!-- Optional Auto-Pay linked to UPI ID -->
-      <div class="autopay-card" style="margin-bottom:12px; padding:10px 12px;">
-        <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; font-size:0.81rem; font-weight:700; color:var(--text-primary);">
-          <input id="resumeFinishAutopayCheck" type="checkbox" checked style="width:16px; height:16px; margin-top:2px; accent-color:var(--brand-primary);" />
-          <span>Use this UPI ID for ₹100/mo Auto-Pay (applied if UPI ID is entered)</span>
-        </label>
-        <div id="resumeFinishAutopayAppWrap" style="margin-top:8px;">
-          <label for="resumeFinishAutopayApp" style="font-size:0.76rem; font-weight:600; color:var(--text-secondary); display:block; margin-bottom:4px;">Preferred UPI App</label>
-          <select id="resumeFinishAutopayApp" class="input">
-            <option value="GPay">Google Pay (GPay)</option>
-            <option value="PhonePe">PhonePe</option>
-            <option value="Paytm">Paytm UPI</option>
-            <option value="BHIM">BHIM / Bank UPI</option>
-          </select>
-        </div>
-      </div>
-
-      <!-- Terms & Conditions -->
-      <div class="tc-box" style="margin-bottom:12px;">
-        <input id="resumeFinishTermsCheck" type="checkbox" />
-        <label for="resumeFinishTermsCheck" style="cursor:pointer;">
-          I agree to the PocketShift
-          <button id="openResumeFinishTermsBtn" type="button" class="tc-link-btn">Terms &amp; Conditions</button>,
-          including the ₹100/month student pass, KYC verification, and workplace conduct policy.
-        </label>
-      </div>
-
-      <div id="resumeFinishError" class="notice notice-amber hidden" style="margin-bottom:12px; font-size:0.81rem;"></div>
-
-      <button id="resumeFinishSubmitBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
-        Create Student Account &amp; Proceed to ₹100/mo Payment
-      </button>
+      <iframe id="studentResumePreviewFrame" title="Student Resume PDF Preview" style="width:100%; height:70vh; border:1px solid var(--border-subtle); border-radius:10px; background:#f8fafc;"></iframe>
     </div>
   </div>
 
@@ -1288,6 +1294,6 @@
   <script src="/shared/ui.js"></script>
   <script src="/shared/i18n.js"></script>
   <script src="/shared/ai_fx.js"></script>
-  <script src="js/student.js?v=12"></script>
+  <script src="js/student.js?v=14"></script>
 </body>
 </html>

@@ -24,7 +24,15 @@ from backend.domain import (
     calculate_progress_analytics,
     escape_csv_cell,
 )
-from backend.helpers import format_date_time, get_current_user, read_json_body, to_iso_z
+from backend.helpers import (
+    ai_rate_limiter,
+    enforce_ai_daily_quota,
+    enforce_rate_limit,
+    format_date_time,
+    get_current_user,
+    read_json_body,
+    to_iso_z,
+)
 from backend.models import Shift, User, WorkProgressReport
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
@@ -460,9 +468,12 @@ async def review_report(
 @router.post("/{report_id}/ai-summary")
 def ai_summary_report(
     report_id: int,
+    request: Request,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    enforce_rate_limit(ai_rate_limiter, request, "AI report summary")
+    enforce_ai_daily_quota(db, user.id, "report_ai_summary")
     report = db.get(WorkProgressReport, report_id)
     if not report or (report.merchant_id != user.id and report.student_id != user.id):
         raise HTTPException(status_code=404, detail="Work progress report not found.")

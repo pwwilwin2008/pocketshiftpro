@@ -55,9 +55,44 @@ function add(role,text){
   return d;
 }
 
+function getAuthToken(){
+  try{
+    return localStorage.getItem("ps_student_token")||localStorage.getItem("ps_merchant_token")||"";
+  }catch{return "";}
+}
+
+function renderSignInNotice(){
+  const d=document.createElement("div");
+  d.className="m a";
+  d.appendChild(document.createTextNode("Sign in required to chat with PocketShift AI: "));
+  const stu=document.createElement("a");
+  stu.href="/student/";
+  stu.textContent="Student Portal";
+  stu.style.color="var(--me)";
+  stu.style.fontWeight="600";
+  const sep=document.createTextNode(" or ");
+  const mer=document.createElement("a");
+  mer.href="/shopkeeper/";
+  mer.textContent="Merchant Console";
+  mer.style.color="var(--me)";
+  mer.style.fontWeight="600";
+  d.append(stu,sep,mer,document.createTextNode("."));
+  log.appendChild(d);
+  log.scrollTop=log.scrollHeight;
+}
+
+if(!getAuthToken()){
+  renderSignInNotice();
+}
+
 async function send(text){
   text=(text||"").trim();
   if(!text||busy)return;
+  const token=getAuthToken();
+  if(!token){
+    renderSignInNotice();
+    return;
+  }
   busy=true; btn.disabled=true; inp.value="";
   add("user",text);
   hist.push({role:"user",content:text});
@@ -65,11 +100,11 @@ async function send(text){
   try{
     const res=await fetch("/api/chat",{
       method:"POST",
-      headers:{"Content-Type":"application/json"},
+      headers:{"Content-Type":"application/json","Authorization":"Bearer "+token},
       body:JSON.stringify({messages:hist})
     });
     const data=await res.json().catch(()=>({}));
-    if(!res.ok)throw new Error(data.error||"Request failed");
+    if(!res.ok)throw new Error(data.detail||data.error||"Request failed");
     out.textContent=data.text||"";
     hist.push({role:"assistant",content:data.text||""});
   }catch(e){

@@ -468,6 +468,8 @@ def is_iso_date_in_range(
 
 def escape_csv_cell(value: Any) -> str:
     text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        text = "'" + text
     if re.search(r'[",\r\n]', text):
         return '"' + text.replace('"', '""') + '"'
     return text

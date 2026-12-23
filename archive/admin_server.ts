@@ -19,7 +19,7 @@ loadStoreFromDisk();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const BASE_DIR = __dirname;
+const BASE_DIR = path.resolve(__dirname, "..");
 
 const adminApp = express();
 adminApp.disable("x-powered-by");
@@ -78,7 +78,7 @@ adminApp.get("/favicon.ico", (_req: Request, res: Response) => {
   }
 });
 
-const assetsDir = path.join(BASE_DIR, "src", "assets");
+const assetsDir = path.join(BASE_DIR, "assets");
 const sharedDir = path.join(BASE_DIR, "shared");
 const adminDir = path.join(BASE_DIR, "admin_app");
 

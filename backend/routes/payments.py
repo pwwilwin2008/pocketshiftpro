@@ -1,7 +1,4 @@
-"""Payments, Razorpay/UPI gateway, UTR deduplication (409), Auto-Pay, Referral Wallet, and UPI routes (/api/payments/*).
-
-1:1 port of src/routes/payments.ts backed by SQLAlchemy models.
-"""
+"""Payments, Razorpay/UPI gateway, UTR deduplication (409), Manual Admin Review, Auto-Pay, Referral Wallet, and UPI routes (/api/payments/*)."""
 
 from __future__ import annotations
 
@@ -25,6 +22,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.config import is_manual_payment_mode
 from backend.database import get_db
 from backend.domain import (
     MERCHANT_ANNUAL_FEE_INR,
@@ -51,6 +49,7 @@ from backend.helpers import (
     read_json_body,
     record_transaction,
     serialize_user,
+    to_iso_z,
 )
 from backend.models import PaymentOrder, ReferralReward, UsedUtr, User, WalletTransaction
 
@@ -67,6 +66,23 @@ def _upi_app_links(upi_intent_url: str) -> dict[str, str]:
         "phonepe": re.sub(r"^upi://", "phonepe://", upi_intent_url),
         "paytm": re.sub(r"^upi://", "paytmmp://", upi_intent_url),
         "bhim": upi_intent_url,
+    }
+
+
+def _serialize_order(o: PaymentOrder) -> dict[str, Any]:
+    return {
+        "order_id": o.order_id,
+        "user_id": o.user_id,
+        "purpose": o.purpose,
+        "amount": round(float(o.amount or 0.0), 2),
+        "mode": o.mode,
+        "status": o.status,
+        "utr_number": o.utr_number,
+        "razorpay_payment_id": o.razorpay_payment_id,
+        "review_note": o.review_note,
+        "reviewed_at": to_iso_z(o.reviewed_at),
+        "paid_at": to_iso_z(o.paid_at),
+        "created_at": format_date_time(o.created_at),
     }
 
 
@@ -152,6 +168,34 @@ def _settle_order_for_user(
     db.commit()
     db.refresh(user)
     return msg
+
+
+@router.get("/orders")
+def list_my_orders(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    orders = db.scalars(
+        select(PaymentOrder)
+        .where(PaymentOrder.user_id == user.id)
+        .order_by(desc(PaymentOrder.created_at))
+        .limit(30)
+    ).all()
+    return {
+        "manual_payment_mode": is_manual_payment_mode(),
+        "orders": [_serialize_order(o) for o in orders],
+    }
+
+
+@router.get("/orders/{order_id}")
+def get_my_order(
+    order_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    order = db.get(PaymentOrder, order_id)
+    if not order or order.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Payment order not found for your account.")
+    return {"order": _serialize_order(order)}
 
 
 @router.get("/wallet/receive-qr")
@@ -244,9 +288,12 @@ def referrals_me(
         "referral_code": code,
         "share_path": f"/student/?ref={urllib.parse.quote(code, safe='')}",
         "pocket_shift_credits": credits,
+        "manual_payment_mode": is_manual_payment_mode(),
         "referral_wallet_breakdown": breakdown,
         "next_renewal_split": next_renewal_split,
-        "withdrawable_above_100": breakdown["withdrawable_available_inr"],
+        "withdrawable_above_100": (
+            0.0 if is_manual_payment_mode() else breakdown["withdrawable_available_inr"]
+        ),
         "reserved_for_renewal_inr": breakdown["reserved_for_renewal_inr"],
         "referral_total_count": int(user.referral_total_count or 0),
         "referral_cycle_count": int(user.referral_cycle_count or 0),
@@ -312,6 +359,11 @@ async def wallet_withdraw_referral(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Any:
+    if is_manual_payment_mode():
+        raise HTTPException(
+            status_code=403,
+            detail="Wallet cash withdrawal is disabled while payments are in manual UPI review mode. Referral credits remain usable for ₹100 monthly renewals.",
+        )
     if user.role != "student":
         raise HTTPException(
             status_code=403, detail="Only students can withdraw Referral Wallet balance."
@@ -449,6 +501,13 @@ async def gateway_create_order(
     else:
         purpose = "wallet_topup"
 
+    # Disable wallet top-ups while payments are in manual review mode
+    if purpose == "wallet_topup" and is_manual_payment_mode():
+        raise HTTPException(
+            status_code=403,
+            detail="Wallet top-up is disabled while payments are in manual UPI review mode. Only ₹100 membership plans can be paid right now.",
+        )
+
     if purpose == "student_monthly_100":
         amount = float(STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR)
     elif purpose == "merchant_annual_100":
@@ -569,6 +628,7 @@ async def gateway_create_order(
 
     return {
         "mode": "upi_direct_checkout",
+        "manual_review_required": True,
         "order_id": order_id,
         "amount": amount,
         "currency": "INR",
@@ -593,8 +653,8 @@ async def gateway_verify(
     payment_id = str(body.get("payment_id")).strip() if body.get("payment_id") else None
     signature = str(body.get("signature")).strip() if body.get("signature") else None
     raw_utr = str(body.get("utr_number") or "").strip()
-    upi_app = str(body.get("upi_app") or "UPI").strip()
-    sender_upi_id = str(body.get("sender_upi_id") or "").strip()
+    upi_app = str(body.get("upi_app") or "UPI").strip()[:40]
+    sender_upi_id = str(body.get("sender_upi_id") or "").strip()[:120]
     enable_autopay = bool(body.get("enable_autopay"))
 
     if not order_id:
@@ -605,6 +665,11 @@ async def gateway_verify(
         raise HTTPException(status_code=404, detail="Payment order not found for your account.")
     if order.status == "paid":
         raise HTTPException(status_code=409, detail="This payment order has already been settled.")
+    if order.status == "pending_review":
+        raise HTTPException(
+            status_code=409,
+            detail="Your UTR is already submitted and waiting for admin approval. Please check back shortly.",
+        )
 
     if order.mode == "live_razorpay":
         rzp_secret = (os.environ.get("RAZORPAY_KEY_SECRET") or "").strip()
@@ -623,7 +688,14 @@ async def gateway_verify(
         )
         return {"status": "success", "message": msg, "user": serialize_user(user)}
 
-    # Security Rule #12: 12-digit UTR format validation + atomic duplicate UTR rejection (HTTP 409)
+    # Manual UPI path: validate 12-digit UTR + reject duplicates atomically,
+    # then hold order in "pending_review" until an Admin verifies the bank credit and approves.
+    if order.purpose == "wallet_topup" and is_manual_payment_mode():
+        raise HTTPException(
+            status_code=403,
+            detail="Wallet top-up is disabled while payments are in manual UPI review mode.",
+        )
+
     clean_utr = normalize_utr_number(raw_utr)
     if not is_valid_utr_number(clean_utr):
         raise HTTPException(
@@ -635,7 +707,7 @@ async def gateway_verify(
     if existing_utr is not None:
         raise HTTPException(
             status_code=409,
-            detail="Duplicate UTR rejected: This 12-digit UPI Reference Number has already been redeemed.",
+            detail="Duplicate UTR rejected: This 12-digit UPI Reference Number has already been submitted.",
         )
 
     try:
@@ -645,12 +717,34 @@ async def gateway_verify(
         db.rollback()
         raise HTTPException(
             status_code=409,
-            detail="Duplicate UTR rejected: This 12-digit UPI Reference Number has already been redeemed.",
+            detail="Duplicate UTR rejected: This 12-digit UPI Reference Number has already been submitted.",
         )
 
     order.utr_number = clean_utr
-    msg = _settle_order_for_user(db, user, order, clean_utr, upi_app, sender_upi_id, enable_autopay)
-    return {"status": "success", "message": msg, "user": serialize_user(user)}
+    order.status = "pending_review"
+    order.review_note = json.dumps(
+        {
+            "upi_app": upi_app,
+            "sender_upi_id": sender_upi_id,
+            "enable_autopay": enable_autopay,
+        }
+    )
+    if sender_upi_id and "@" in sender_upi_id and not user.bank_upi_id:
+        user.bank_upi_id = sender_upi_id
+
+    db.commit()
+    db.refresh(user)
+    return {
+        "status": "pending_review",
+        "order_id": order.order_id,
+        "utr_number": clean_utr,
+        "message": (
+            f"UTR {clean_utr} received! Your ₹{order.amount:.0f} payment is waiting for admin approval. "
+            "Your plan will activate as soon as the admin verifies the bank credit. "
+            "You can continue browsing shifts in the meantime."
+        ),
+        "user": serialize_user(user),
+    }
 
 
 @router.post("/razorpay/webhook")
@@ -670,7 +764,6 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)) -> d
     except Exception:
         parsed_body = {}
 
-    # Match either exact raw body (standard Razorpay) or canonical compact JSON (Node reference fallback)
     sig_ok = hmac.compare_digest(expected_raw, signature)
     if not sig_ok:
         compact = json.dumps(parsed_body, separators=(",", ":")).encode("utf-8")
@@ -720,9 +813,16 @@ def get_wallet(
         .order_by(desc(WalletTransaction.id))
         .limit(35)
     ).all()
+    pending_orders = db.scalars(
+        select(PaymentOrder)
+        .where(PaymentOrder.user_id == user.id, PaymentOrder.status == "pending_review")
+        .order_by(desc(PaymentOrder.created_at))
+    ).all()
 
     return {
+        "manual_payment_mode": is_manual_payment_mode(),
         "user": serialize_user(user),
+        "pending_orders": [_serialize_order(o) for o in pending_orders],
         "transactions": [
             {
                 "id": t.id,
@@ -842,20 +942,18 @@ async def wallet_send_upi(
     upi_intent_url = build_upi_payment_uri(pa=dest, pn=payee_name, am=amount, tn=note)
     qr_data_url = make_qr_data_url(upi_intent_url, "#0F172A")
 
-    record_transaction(db, user.id, "debit", f"Direct Bank UPI Link ({note})", amount, dest)
-    db.commit()
-    db.refresh(user)
-
+    # Do NOT record a wallet debit before the payment is actually confirmed in the UPI app.
     return {
         "mode": "direct_bank_upi_link",
         "rbi_compliant": True,
+        "debit_recorded": False,
         "fee_inr": 0,
         "upi_intent_url": upi_intent_url,
         "qr_data_url": qr_data_url,
         "app_links": _upi_app_links(upi_intent_url),
         "message": (
             f"Free Direct UPI link ready for ₹{amount:.0f} to {dest} "
-            "(goes straight to bank account instantly · ₹0 fee). Pocket Shift Credits remain subscription-only."
+            "(goes straight to bank account instantly · ₹0 fee). No debit is recorded until payment is confirmed."
         ),
         "user": serialize_user(user),
     }

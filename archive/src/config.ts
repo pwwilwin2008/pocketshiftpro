@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -6,17 +8,57 @@ const __dirname = path.dirname(__filename);
 
 export const PROJECT_ROOT = path.resolve(__dirname, "..");
 
+let cachedEnvDir: string | null = null;
+let cachedResolvedDataDir: string | null = null;
+
+function ensureWritableDir(dir: string): boolean {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK);
+    const probe = path.join(dir, ".write_probe");
+    fs.writeFileSync(probe, "", { mode: 0o600 });
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolves the persistent data directory for live hosting.
- * Uses process.env.DATA_DIR (e.g., /var/data on Render or /app/data in Docker)
- * when configured, otherwise defaults to <project_root>/data.
+ * Uses process.env.DATA_DIR (e.g., /app/data in Docker) when writable;
+ * otherwise falls back to <project_root>/data or the OS temp dir so
+ * non-root runtimes (like preview containers) do not fail with EACCES.
  */
 export function getDataDir(): string {
   const envDir = (process.env.DATA_DIR || "").trim();
-  if (envDir) {
-    return path.resolve(envDir);
+  if (cachedEnvDir === envDir && cachedResolvedDataDir) {
+    return cachedResolvedDataDir;
   }
-  return path.resolve(PROJECT_ROOT, "data");
+
+  const candidates = [
+    envDir ? path.resolve(envDir) : "",
+    path.resolve(PROJECT_ROOT, "data"),
+    path.join(os.tmpdir(), "pocketshift-data"),
+  ].filter(Boolean);
+
+  let chosen = candidates[candidates.length - 1];
+  for (const candidate of candidates) {
+    if (ensureWritableDir(candidate)) {
+      chosen = candidate;
+      break;
+    }
+  }
+
+  if (envDir && chosen !== path.resolve(envDir)) {
+    console.warn(
+      `[PocketShift] DATA_DIR "${path.resolve(envDir)}" is not writable; using "${chosen}" instead.`
+    );
+  }
+
+  cachedEnvDir = envDir;
+  cachedResolvedDataDir = chosen;
+  return chosen;
 }
 
 export function isProduction(): boolean {

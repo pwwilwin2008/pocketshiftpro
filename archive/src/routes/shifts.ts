@@ -304,6 +304,11 @@ shiftsRouter.get("/my-posted", requireAuth, (req: AuthenticatedRequest, res: Res
           institution_type: student.institution_type || "Student",
           skills: student.skills || "General Work",
           kyc_verified: student.kyc_verified && student.kyc_status === "verified",
+          has_resume: Boolean(student.resume_file),
+          resume_filename:
+            student.resume_filename || (student.resume_file ? "student_resume.pdf" : null),
+          resume_uploaded_at: student.resume_uploaded_at || null,
+          resume_url: student.resume_file ? `/api/auth/student-resume/${student.id}` : null,
           note: a.note,
           screening_note: a.screening_note || "",
           status: a.status,
@@ -396,6 +401,13 @@ shiftsRouter.post("/:shift_id/apply", requireAuth, (req: AuthenticatedRequest, r
         user.kyc_status === "pending"
           ? "KYC Verification Pending: Applying to vacancies is blocked until your KYC verification is approved."
           : "Mandatory KYC Required: Verify your Aadhaar, PAN, or Driving Licence before applying.",
+    });
+    return;
+  }
+  if (!user.resume_file) {
+    res.status(403).json({
+      detail:
+        "Mandatory Resume Required: Upload your PDF resume in the KYC & Resume section before applying so merchants can review your resume.",
     });
     return;
   }

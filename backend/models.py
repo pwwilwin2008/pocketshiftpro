@@ -1,4 +1,4 @@
-"""Normalized SQLAlchemy 2.0 ORM tables for PocketShift (PostgreSQL on Render / SQLite locally)."""
+"""Normalized SQLAlchemy 2.0 ORM tables for PocketShift (PostgreSQL via DATABASE_URL / SQLite locally)."""
 
 from __future__ import annotations
 
@@ -73,6 +73,7 @@ class User(Base):
     referral_cycle_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     referral_total_earned: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
 
+    # Privacy-first KYC: legacy raw ID columns are kept nullable solely for DB compatibility and are NEVER populated.
     aadhaar_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
     pan_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
     driving_license: Mapped[str | None] = mapped_column(String(48), nullable=True)
@@ -93,6 +94,11 @@ class User(Base):
     kyc_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     kyc_documents_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # Mandatory student resume PDF (uploaded after registration & payment; shared with merchants on application)
+    resume_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    resume_filename: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    resume_uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     account_suspended: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     permanently_banned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     violation_strike_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -100,6 +106,7 @@ class User(Base):
     suspension_public_notice: Mapped[str | None] = mapped_column(Text, nullable=True)
     rating_average: Mapped[float] = mapped_column(Float, default=5.0, nullable=False)
     rating_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -123,7 +130,11 @@ class Shift(Base):
     is_urgent_sos: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="open", nullable=False, index=True)
     assigned_student_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
-    arrival_otp: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    arrival_otp: Mapped[str | None] = mapped_column(String(12), nullable=True)  # Deprecated plaintext column (always NULL)
+    arrival_otp_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    arrival_otp_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    arrival_otp_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    arrival_otp_locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     arrival_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     otp_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -193,9 +204,14 @@ class PaymentOrder(Base):
     mode: Mapped[str] = mapped_column(String(32), nullable=False)  # live_razorpay | upi_direct_checkout
     merchant_upi_id: Mapped[str] = mapped_column(String(120), nullable=False)
     upi_intent_url: Mapped[str] = mapped_column(Text, nullable=False)
-    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)  # pending | paid | failed
+    status: Mapped[str] = mapped_column(
+        String(24), default="pending", nullable=False, index=True
+    )  # pending | pending_review | paid | rejected | failed
     utr_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
     razorpay_payment_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    reviewed_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -273,6 +289,8 @@ class AdminSettings(Base):
     owner_email: Mapped[str] = mapped_column(String(160), nullable=False)
     owner_phone: Mapped[str | None] = mapped_column(String(24), nullable=True)
     passcode_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owner_totp_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    owner_totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     free_registration_test_mode: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     free_test_auto_kyc: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -293,6 +311,81 @@ class AdminTeamMember(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     added_by: Mapped[str] = mapped_column(String(160), nullable=False)
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AdminLoginLockout(Base):
+    """Persistent DB-backed admin login lockout after 5 failed attempts."""
+
+    __tablename__ = "admin_login_lockouts"
+
+    identifier: Mapped[str] = mapped_column(String(180), primary_key=True)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_ip: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
+
+class AdminAuditLog(Base):
+    """Persistent audit trail for owner/admin actions (impersonation, approvals, suspensions, team changes)."""
+
+    __tablename__ = "admin_audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actor_email: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    actor_role: Mapped[str] = mapped_column(String(24), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    target_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    details_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class AiDailyUsage(Base):
+    """Daily AI usage counter per user and globally to prevent API quota/bill exhaustion."""
+
+    __tablename__ = "ai_daily_usage"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    usage_date: Mapped[str] = mapped_column(String(12), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    endpoint: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("usage_date", "user_id", "endpoint", name="uq_ai_daily_usage"),)
+
+
+class SafetyReport(Base):
+    """User safety & wage-not-received reports for students and merchants."""
+
+    __tablename__ = "safety_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    reporter_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    target_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    shift_id: Mapped[int | None] = mapped_column(ForeignKey("shifts.id"), nullable=True, index=True)
+    category: Mapped[str] = mapped_column(String(48), nullable=False, index=True)  # wage_not_received | harassment | fraud | safety | other
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False, index=True)  # open | resolved | dismissed
+    admin_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class UserBlock(Base):
+    """Peer-to-peer block list between students and merchants."""
+
+    __tablename__ = "user_blocks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    blocker_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    blocked_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("blocker_user_id", "blocked_user_id", name="uq_user_block"),)
 
 
 class AdminSnapshotArchive(Base):

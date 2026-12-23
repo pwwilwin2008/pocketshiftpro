@@ -112,8 +112,6 @@ def resolve_gemini_api_key() -> str:
         "google_api_key",
         "GOOGLE_GENAI_API_KEY",
         "GENAI_API_KEY",
-        "VITE_GEMINI_API_KEY",
-        "API_KEY",
     ):
         raw = os.environ.get(var) or ""
         clean = raw.strip().strip('"').strip("'").strip()
@@ -125,12 +123,12 @@ def resolve_gemini_api_key() -> str:
 def format_gemini_error(err: Any) -> str:
     raw = str(err or "")
     if re.search(r"API_KEY_INVALID|PERMISSION_DENIED|401|403|API key not valid", raw, re.I):
-        return "Your Gemini API key was rejected. Please check or update GEMINI_API_KEY in Settings > Secrets (or your hosting environment variables)."
+        return "AI service credentials were rejected. Check your server GEMINI_API_KEY environment variable."
     if re.search(r"RESOURCE_EXHAUSTED|429|quota", raw, re.I):
-        return "Gemini API rate limit or quota reached. Please wait a moment and try again, or check your API key quota in Settings > Secrets."
+        return "AI service quota reached. Please wait a moment and try again."
     if re.search(r"NOT_FOUND|404", raw, re.I):
-        return "The configured Gemini model could not be reached. Please try again in a moment."
-    return raw or "PocketShift AI failed to generate a response. Please try again."
+        return "The configured AI model could not be reached. Please try again in a moment."
+    return "PocketShift AI failed to generate a response. Please try again."
 
 
 def _get_gemini_client() -> Any | None:
@@ -504,7 +502,9 @@ def analyze_shop_complaint_with_ai(
 
 
 def translate_batch_with_ai(texts: list[str], target_lang: str) -> dict[str, Any]:
-    unique = list(dict.fromkeys(_normalize_lookup(t) for t in (texts or []) if _normalize_lookup(t)))[:240]
+    unique = list(
+        dict.fromkeys(_normalize_lookup(t)[:500] for t in (texts or [])[:120] if _normalize_lookup(t))
+    )[:120]
     lang_name = SUPPORTED_26_LANGUAGES.get(target_lang, "English")
     if target_lang == "en" or target_lang not in SUPPORTED_26_LANGUAGES or not unique:
         return {
@@ -599,9 +599,12 @@ def translate_batch_with_ai(texts: list[str], target_lang: str) -> dict[str, Any
 
 
 POCKETSHIFT_ANTHROPIC_DEFAULT_MODEL = "claude-sonnet-5-5"
-POCKETSHIFT_ANTHROPIC_SYSTEM_PROMPT = (
-    "You are PocketShift AI, a friendly, helpful assistant. Keep answers clear and concise."
+POCKETSHIFT_AI_SYSTEM_PROMPT = (
+    "You are PocketShift AI, a friendly, clear, and concise assistant for India's student part-time shift "
+    "marketplace. Help students find verified shifts, understand Arrival OTP & Direct Bank UPI payouts, "
+    "complete mandatory KYC/PDF resume onboarding, and help merchants post shifts and review work progress."
 )
+POCKETSHIFT_ANTHROPIC_SYSTEM_PROMPT = POCKETSHIFT_AI_SYSTEM_PROMPT
 
 
 def resolve_anthropic_api_key(env: dict[str, str] | None = None) -> str:
@@ -613,21 +616,91 @@ def resolve_anthropic_api_key(env: dict[str, str] | None = None) -> str:
     return ""
 
 
-def sanitize_anthropic_chat_messages(raw: Any) -> list[dict[str, str]]:
+def sanitize_chat_messages(raw: Any) -> list[dict[str, str]]:
     if not isinstance(raw, list):
         return []
     cleaned: list[dict[str, str]] = []
-    for item in raw[-30:]:
+    total_chars = 0
+    for item in raw[-25:]:
         if not isinstance(item, dict):
             continue
         role = item.get("role")
         if role not in ("user", "assistant"):
             continue
-        content = str(item.get("content") or "").strip()[:8000]
+        content = str(item.get("content") or "").strip()[:4000]
         if not content:
             continue
+        if total_chars + len(content) > 24000:
+            break
+        total_chars += len(content)
         cleaned.append({"role": role, "content": content})
     return cleaned
+
+
+sanitize_anthropic_chat_messages = sanitize_chat_messages
+
+
+def run_pocketshift_gemini_chat(messages_input: Any) -> dict[str, str]:
+    api_key = resolve_gemini_api_key()
+    if not api_key:
+        raise LookupError(
+            "GEMINI_API_KEY is not configured. Check your key in Settings > Secrets or your environment variables to use PocketShift AI."
+        )
+    messages = sanitize_chat_messages(messages_input)
+    if not messages:
+        raise ValueError("Please enter a message.")
+
+    client = _get_gemini_client()
+    if client is None:
+        raise LookupError("GEMINI_API_KEY is not configured.")
+
+    from google.genai import types
+
+    try:
+        # Prefer Interactions API when supported by the installed google-genai SDK
+        if hasattr(client, "interactions"):
+            if len(messages) == 1 and messages[0]["role"] == "user":
+                interaction_input: Any = messages[0]["content"]
+            else:
+                interaction_input = [
+                    {
+                        "type": "model_output" if m["role"] == "assistant" else "user_input",
+                        "content": [{"type": "text", "text": m["content"]}],
+                    }
+                    for m in messages
+                ]
+            interaction = client.interactions.create(
+                model=MODEL_FAST,
+                input=interaction_input,
+                system_instruction=POCKETSHIFT_AI_SYSTEM_PROMPT,
+                store=False,
+            )
+            text = str(getattr(interaction, "output_text", None) or "").strip()
+            if text:
+                return {"text": text, "provider": "gemini", "model": MODEL_FAST}
+
+        contents = [
+            types.Content(
+                role="model" if m["role"] == "assistant" else "user",
+                parts=[types.Part.from_text(text=m["content"])],
+            )
+            for m in messages
+        ]
+        resp = client.models.generate_content(
+            model=MODEL_FAST,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=POCKETSHIFT_AI_SYSTEM_PROMPT,
+                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
+            ),
+        )
+        return {
+            "text": str(getattr(resp, "text", None) or "").strip(),
+            "provider": "gemini",
+            "model": MODEL_FAST,
+        }
+    except Exception as exc:
+        raise RuntimeError(format_gemini_error(exc)) from exc
 
 
 def run_pocketshift_anthropic_chat(messages_input: Any) -> dict[str, str]:
@@ -905,7 +978,7 @@ def extract_vacancy_from_poster(
     raise RuntimeError(str(last_err) if last_err else "Could not read poster details with AI.")
 
 
-MAX_RESUME_SCAN_BYTES = 5 * 1024 * 1024
+MAX_RESUME_SCAN_BYTES = 15 * 1024 * 1024
 
 
 def validate_and_parse_resume_upload(data_url: Any, file_name: str = "") -> dict[str, Any]:
@@ -930,7 +1003,11 @@ def validate_and_parse_resume_upload(data_url: Any, file_name: str = "") -> dict
     if len(raw_bytes) < 16:
         return {"valid": False, "error": "Uploaded PDF resume appears empty."}
     if len(raw_bytes) > MAX_RESUME_SCAN_BYTES:
-        return {"valid": False, "error": "Resume PDF is too large (max 5 MB)."}
+        size_mb = round(len(raw_bytes) / (1024 * 1024), 1)
+        return {
+            "valid": False,
+            "error": f"Resume PDF is too large ({size_mb} MB, max 15 MB). Please compress your PDF and try again.",
+        }
 
     if raw_bytes[:4] != b"%PDF":
         return {"valid": False, "error": "Only valid PDF resumes (.pdf) are accepted."}
@@ -1016,114 +1093,35 @@ def extract_student_registration_from_resume(
     file_data_url: str,
     file_name: str = "",
     language: str = "en",
+    extracted_text: str = "",
 ) -> dict[str, Any]:
+    from backend.resume_parser import (
+        extract_text_from_pdf_bytes,
+        has_embedded_image_in_pdf,
+        parse_student_resume_text,
+    )
+
     parsed = validate_and_parse_resume_upload(file_data_url, file_name=file_name)
     if not parsed.get("valid"):
         raise ValueError(parsed.get("error") or "Only PDF resumes (.pdf) are accepted.")
 
-    prompt_text = (
-        "You are an AI onboarding assistant for PocketShift (an Indian student part-time shift platform).\n"
-        "Read this student's PDF resume (expecting the standard PocketShift student resume format: top header with Full Name, "
-        "contact bar with Phone / Email / Location, About Me, Projects, Education, Skills chips, and Languages) "
-        "and decide ALL required registration fields automatically.\n"
-        "Return ONLY a valid JSON object (no markdown fences) with these exact keys:\n"
-        '{"name":"student full name from header","phone":"10-digit Indian mobile number from contact bar or empty",'
-        '"email":"email from contact bar or empty",'
-        '"institution_type":"exact college/institution name checking BOTH About Me and Education (properly capitalized)",'
-        '"location":"town / city / district from contact bar","skills":"clean comma-separated skills from Skills and Projects",'
-        '"bank_upi_id":"UPI ID only if explicitly written, else empty","detected_summary":"1 short confirmation sentence"}\n'
-        "Rules: Never invent fake phone numbers or fake emails. If the institution name appears inside About Me while Education only lists a degree/role, ALWAYS extract the actual college/institution name from About Me."
-    )
+    raw_text = str(extracted_text or "").strip()
+    raw_bytes: bytes = parsed["raw_bytes"]
 
-    anthropic_key = resolve_anthropic_api_key()
-    gemini_key = resolve_gemini_api_key()
-    if not anthropic_key and not gemini_key:
-        raise LookupError(
-            "AI resume scan needs ANTHROPIC_API_KEY or GEMINI_API_KEY in Settings > Secrets "
-            "(or your hosting environment variables)."
-        )
+    if len(raw_text) < 20:
+        stream_text = extract_text_from_pdf_bytes(raw_bytes)
+        if len(stream_text) >= 25:
+            raw_text = stream_text
 
-    last_err: Exception | None = None
+    needs_client_ocr = len(raw_text) < 20 and has_embedded_image_in_pdf(raw_bytes)
+    profile = parse_student_resume_text(raw_text, file_name=file_name)
+    return {
+        "provider": "local_auto",
+        "needs_client_ocr": needs_client_ocr,
+        "profile": profile,
+    }
 
-    if anthropic_key:
-        try:
-            model = (os.environ.get("ANTHROPIC_MODEL") or "").strip() or POCKETSHIFT_ANTHROPIC_DEFAULT_MODEL
-            content_blocks = [
-                {
-                    "type": "document",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "application/pdf",
-                        "data": parsed["base64_data"],
-                    },
-                },
-                {"type": "text", "text": prompt_text},
-            ]
-            payload = json.dumps(
-                {
-                    "model": model,
-                    "max_tokens": 900,
-                    "messages": [{"role": "user", "content": content_blocks}],
-                }
-            ).encode("utf-8")
-            req = urllib.request.Request(
-                "https://api.anthropic.com/v1/messages",
-                data=payload,
-                method="POST",
-                headers={
-                    "Content-Type": "application/json",
-                    "x-api-key": anthropic_key,
-                    "anthropic-version": "2023-06-01",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            blocks = data.get("content") if isinstance(data, dict) else []
-            raw_text = "".join(
-                str(b.get("text") or "")
-                for b in (blocks or [])
-                if isinstance(b, dict) and b.get("type") == "text"
-            )
-            parsed_json = json.loads(_strip_json_fences(raw_text))
-            return {
-                "provider": "anthropic",
-                "profile": normalize_extracted_student_resume(
-                    parsed_json if isinstance(parsed_json, dict) else {}
-                ),
-            }
-        except Exception as exc:
-            last_err = exc
 
-    if gemini_key:
-        try:
-            client = _get_gemini_client()
-            if client is not None:
-                from google.genai import types
-
-                resp = client.models.generate_content(
-                    model=MODEL_FAST,
-                    contents=[
-                        types.Part.from_bytes(
-                            data=parsed["raw_bytes"], mime_type="application/pdf"
-                        ),
-                        prompt_text,
-                    ],
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-                    ),
-                )
-                parsed_json = json.loads(_strip_json_fences(getattr(resp, "text", None) or "{}"))
-                return {
-                    "provider": "gemini",
-                    "profile": normalize_extracted_student_resume(
-                        parsed_json if isinstance(parsed_json, dict) else {}
-                    ),
-                }
-        except Exception as exc:
-            last_err = exc
-
-    raise RuntimeError(str(last_err) if last_err else "Could not extract resume details with AI.")
 
 
 

@@ -157,7 +157,11 @@
             <label for="shopTermsCheck" style="cursor:pointer;">
               I have read and agree to the PocketShift
               <button id="openMerchantTermsBtn" type="button" class="tc-link-btn">Terms &amp; Conditions</button>,
-              including Year 1 Free / ₹100 per year renewal from Year 2, mandatory business KYC with photo proof, and fair student payout terms.
+              including Year 1 Free / ₹100 per year non-refundable renewal from Year 2, mandatory business KYC with photo proof, and fair student payout terms.
+              (<a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms</a> ·
+              <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a> ·
+              <a href="/legal/refund.html" target="_blank" rel="noopener noreferrer">Refund Policy</a> ·
+              <a href="/legal/contact.html" target="_blank" rel="noopener noreferrer">Contact</a>)
             </label>
           </div>
 
@@ -830,8 +834,16 @@
             <span>Keep ₹100/year Merchant UPI Auto-Pay Mandate active for annual renewal</span>
           </label>
           <button id="verifyMerchantUtrBtn" type="button" class="btn btn-emerald btn-lg" style="width:100%;">
-            Verify 12-Digit UTR &amp; Complete Settlement
+            Submit 12-Digit UTR for Admin Approval
           </button>
+          <div id="merchantCheckoutPendingBox" class="notice notice-amber hidden" style="margin-top:10px; font-size:0.83rem;"></div>
+          <p style="font-size:0.75rem; color:var(--text-muted); margin-top:8px;">
+            Manual UPI UTRs require admin verification before plan activation. Fees are non-refundable.
+            <a href="/legal/refund.html" target="_blank" rel="noopener noreferrer">Refund Policy</a> ·
+            <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms</a> ·
+            <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Privacy</a> ·
+            <a href="/legal/contact.html" target="_blank" rel="noopener noreferrer">Contact</a>
+          </p>
         </div>
       </div>
     </div>
@@ -966,6 +978,70 @@
         <button id="cancelEditMerchantProfileBtn" type="button" class="btn btn-ghost">Cancel</button>
         <button id="saveMerchantProfileBtn" type="button" class="btn btn-primary">Save Profile Changes</button>
       </div>
+
+      <!-- Delete Merchant Account -->
+      <div style="border-top:1px solid rgba(239,68,68,0.3); margin-top:18px; padding-top:14px;">
+        <div style="font-size:0.86rem; font-weight:700; color:var(--danger); margin-bottom:6px;">Delete My Account &amp; Personal Data</div>
+        <p style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:10px;">
+          Permanently removes your personal details, phone, email, KYC data, and ID proof photo.
+        </p>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <input id="deleteMerchantAccountPwd" type="password" placeholder="Enter your password to confirm deletion" style="flex:1; min-width:200px;" autocomplete="current-password" />
+          <button id="deleteMerchantAccountBtn" type="button" class="btn btn-danger btn-sm">Delete My Account</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDENT RESUME PDF VIEWER MODAL FOR MERCHANTS -->
+  <div id="merchantResumeModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="merchantResumeModalTitle">
+    <div class="modal-card" style="max-width:780px; width:96%;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow eyebrow-emerald">Applicant Resume · Mandatory Check</span>
+          <h3 id="merchantResumeModalTitle" style="font-size:1.15rem; margin-top:4px;">Student Resume (PDF)</h3>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <a id="merchantResumeDownloadLink" href="#" download="student_resume.pdf" class="btn btn-outline btn-sm">Download PDF</a>
+          <button id="closeMerchantResumeModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close student resume">✕</button>
+        </div>
+      </div>
+      <iframe id="merchantResumeFrame" title="Student Resume PDF" style="width:100%; height:70vh; border:1px solid var(--border-subtle); border-radius:10px; background:#f8fafc;"></iframe>
+    </div>
+  </div>
+
+  <!-- MERCHANT SAFETY REPORT / BLOCK STUDENT MODAL -->
+  <div id="merchantSafetyModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="merchantSafetyModalTitle">
+    <div class="modal-card" style="max-width:520px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow eyebrow-amber">Merchant Safety &amp; Trust</span>
+          <h3 id="merchantSafetyModalTitle" style="font-size:1.18rem; margin-top:4px;">Report or Block Student</h3>
+        </div>
+        <button id="closeMerchantSafetyModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close safety modal">✕</button>
+      </div>
+      <p id="merchantSafetyTargetMeta" style="font-size:0.85rem; color:var(--text-secondary); margin-bottom:12px;"></p>
+      <div class="form-group">
+        <label for="merchantSafetyCategory">Issue Category *</label>
+        <select id="merchantSafetyCategory" class="input">
+          <option value="fraud">No-Show / Misrepresentation</option>
+          <option value="harassment">Harassment or Misconduct</option>
+          <option value="safety">Workplace Safety Issue</option>
+          <option value="other">Other Concern</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="merchantSafetyDesc">Details (Reviewed by Admin) *</label>
+        <textarea id="merchantSafetyDesc" rows="3" placeholder="Explain the issue clearly..."></textarea>
+      </div>
+      <label style="display:flex; align-items:center; gap:8px; margin-bottom:14px; font-size:0.83rem; font-weight:600; cursor:pointer;">
+        <input id="merchantSafetyAlsoBlock" type="checkbox" style="width:16px; height:16px;" />
+        <span>Also block this student from applying to my future shifts</span>
+      </label>
+      <div style="display:flex; gap:10px; justify-content:flex-end;">
+        <button id="cancelMerchantSafetyBtn" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="submitMerchantSafetyBtn" type="button" class="btn btn-danger">Submit Report</button>
+      </div>
     </div>
   </div>
 
@@ -1014,6 +1090,6 @@
   <script src="/shared/ui.js"></script>
   <script src="/shared/i18n.js"></script>
   <script src="/shared/ai_fx.js"></script>
-  <script src="js/shopkeeper.js?v=11"></script>
+  <script src="js/shopkeeper.js?v=12"></script>
 </body>
 </html>

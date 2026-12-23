@@ -16,7 +16,7 @@ import {
   getFirestore,
   setDoc,
 } from "firebase/firestore";
-import firebaseConfig from "../firebase-applet-config.json" with { type: "json" };
+import firebaseConfig from "../../firebase-applet-config.json" with { type: "json" };
 import {
   buildGoogleChatConsoleUrl,
   GOOGLE_CHAT_USER_SCOPES,

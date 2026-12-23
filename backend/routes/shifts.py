@@ -1,8 +1,4 @@
-"""Shifts, applications, Merchant-only Arrival OTP, direct UPI payout, and AI Shop Rating routes (/api/shifts/*).
-
-1:1 port of src/routes/shifts.ts backed by SQLAlchemy models.
-Enforces Security Rule #10: start_otp is ONLY returned to the owning merchant, NEVER on /open or /my-student-shifts.
-"""
+"""Shifts, applications, Hashed Expiring Arrival OTP, direct UPI payout, and AI Shop Rating routes (/api/shifts/*)."""
 
 from __future__ import annotations
 
@@ -10,7 +6,7 @@ import json
 import math
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -18,27 +14,48 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
 from backend.ai_service import analyze_shop_complaint_with_ai, sanitize_stored_poster_image
+from backend.config import (
+    ARRIVAL_OTP_LOCKOUT_MINUTES,
+    ARRIVAL_OTP_MAX_ATTEMPTS,
+    ARRIVAL_OTP_TTL_MINUTES,
+)
 from backend.database import get_db
 from backend.domain import build_upi_payment_uri, is_valid_utr_number, normalize_utr_number
 from backend.helpers import (
+    enforce_rate_limit,
     format_date_time,
+    get_blocked_user_ids,
     get_current_user,
+    get_optional_current_user,
     is_account_subscription_active,
     is_merchant_vacancy_suspended,
     make_qr_data_url,
     mask_phone_6x,
+    otp_rate_limiter,
     read_json_body,
     record_transaction,
     to_iso_z,
 )
 from backend.models import Shift, ShiftApplication, ShopReview, User
-from backend.security import encrypt_sensitive_value
+from backend.security import (
+    encrypt_sensitive_value,
+    hash_arrival_otp,
+    verify_arrival_otp_hash,
+)
 
 router = APIRouter(prefix="/api/shifts", tags=["shifts"])
 
 
 def _today_iso_date() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def _expire_past_shifts(db: Session) -> None:
@@ -60,7 +77,7 @@ def _expire_past_shifts(db: Session) -> None:
 def _serialize_shift(
     db: Session,
     s: Shift,
-    include_arrival_otp: bool = False,
+    include_arrival_otp_meta: bool = False,
     include_merchant_phone: bool = False,
 ) -> dict[str, Any]:
     shopkeeper = db.get(User, s.merchant_id)
@@ -103,8 +120,12 @@ def _serialize_shift(
         "otp_verified_at": to_iso_z(s.otp_verified_at),
         "completed_at": to_iso_z(s.completed_at),
     }
-    if include_arrival_otp:
-        base["start_otp"] = s.arrival_otp
+    if include_arrival_otp_meta:
+        # OTP is stored hashed only; merchant receives plaintext once on accept or regenerate.
+        base["has_arrival_otp"] = bool(s.arrival_otp_hash)
+        base["arrival_otp_expires_at"] = to_iso_z(s.arrival_otp_expires_at)
+        base["arrival_otp_attempts"] = int(s.arrival_otp_attempts or 0)
+        base["arrival_otp_locked_until"] = to_iso_z(s.arrival_otp_locked_until)
     return base
 
 
@@ -115,7 +136,11 @@ def live_feed(db: Session = Depends(get_db)) -> dict[str, Any]:
     open_shifts: list[Shift] = []
     for s in rows:
         merchant = db.get(User, s.merchant_id)
-        if not merchant or not is_merchant_vacancy_suspended(merchant):
+        if not merchant or (
+            not merchant.account_suspended
+            and not merchant.permanently_banned
+            and not is_merchant_vacancy_suspended(merchant)
+        ):
             open_shifts.append(s)
     latest = open_shifts[0] if open_shifts else None
     return {
@@ -136,7 +161,7 @@ async def create_shift(
     if user.permanently_banned or user.account_suspended:
         raise HTTPException(
             status_code=403,
-            detail="Permanent Account Suspension: Your merchant account has been permanently blocked and suspended from PocketShift due to repeated verified student safety/policy violations.",
+            detail="Permanent Account Suspension: Your merchant account has been blocked and suspended from PocketShift.",
         )
     if is_merchant_vacancy_suspended(user):
         until_iso = to_iso_z(user.vacancy_suspended_until) or ""
@@ -146,7 +171,7 @@ async def create_shift(
             detail=(
                 f"1-Year Vacancy Posting Suspension: Your merchant account is suspended from posting "
                 f"any vacancy in this app or website for 1 year (until {until_date}) due to a verified "
-                "student complaint analyzed by PocketShift AI. A repeat violation will permanently ban your account."
+                "student complaint. A repeat violation will permanently ban your account."
             ),
         )
     if not is_account_subscription_active(user):
@@ -169,9 +194,9 @@ async def create_shift(
     if mode not in ("offline", "online"):
         raise HTTPException(status_code=400, detail="Job mode must be offline or online.")
 
-    title = str(body.get("title") or "").strip()
-    category = str(body.get("category") or "").strip()
-    description = str(body.get("description") or "").strip()
+    title = str(body.get("title") or "").strip()[:160]
+    category = str(body.get("category") or "").strip()[:80]
+    description = str(body.get("description") or "").strip()[:2000]
     try:
         pay_amount = float(body.get("pay_amount"))
     except (TypeError, ValueError):
@@ -194,12 +219,12 @@ async def create_shift(
                 status_code=400, detail="Offline shift date cannot be in the past."
             )
         shift_date_val = raw_date
-        loc_val = str(body.get("location") or user.location or "Kochi").strip()
-        time_val = str(body.get("shift_time") or "9:00 AM - 5:00 PM").strip()
+        loc_val = str(body.get("location") or user.location or "Kochi").strip()[:140]
+        time_val = str(body.get("shift_time") or "9:00 AM - 5:00 PM").strip()[:120]
     else:
         shift_date_val = None
-        loc_val = str(body.get("location") or "Remote / Online").strip()
-        time_val = str(body.get("shift_time") or "Flexible Multi-Day").strip()
+        loc_val = str(body.get("location") or "Remote / Online").strip()[:140]
+        time_val = str(body.get("shift_time") or "Flexible Multi-Day").strip()[:120]
 
     poster_image = sanitize_stored_poster_image(body.get("poster_image"))
     shift = Shift(
@@ -217,6 +242,7 @@ async def create_shift(
         status="open",
         assigned_student_id=None,
         arrival_otp=None,
+        arrival_otp_hash=None,
         arrival_verified=False,
     )
     db.add(shift)
@@ -228,7 +254,9 @@ async def create_shift(
             f"{'Online' if mode == 'online' else 'Offline'} vacancy published! "
             "Multiple students can apply until you approve a candidate."
         ),
-        "shift": _serialize_shift(db, shift, include_arrival_otp=True, include_merchant_phone=True),
+        "shift": _serialize_shift(
+            db, shift, include_arrival_otp_meta=True, include_merchant_phone=True
+        ),
     }
 
 
@@ -237,11 +265,15 @@ def open_shifts(
     job_mode: str = Query(default=""),
     q_location: str = Query(default=""),
     q_needed: str = Query(default=""),
+    viewer: User | None = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """Free browsing for guests and logged-in students (with or without a paid plan).
+    Filters out suspended merchants and any users blocked by/blocking the viewer."""
     _expire_past_shifts(db)
     loc_term = q_location.strip().lower()
     need_term = q_needed.strip().lower()
+    blocked_ids = get_blocked_user_ids(db, viewer.id) if viewer else set()
 
     stmt = select(Shift).where(Shift.status == "open")
     if job_mode in ("offline", "online"):
@@ -250,9 +282,19 @@ def open_shifts(
 
     visible = []
     for s in rows:
+        if s.merchant_id in blocked_ids:
+            continue
         merchant = db.get(User, s.merchant_id)
-        if not merchant or not is_merchant_vacancy_suspended(merchant):
-            visible.append(s)
+        if not merchant:
+            continue
+        if (
+            merchant.account_suspended
+            or merchant.permanently_banned
+            or merchant.deleted_at is not None
+            or is_merchant_vacancy_suspended(merchant)
+        ):
+            continue
+        visible.append(s)
 
     visible.sort(key=lambda s: (0 if s.is_urgent_sos else 1, -s.id))
 
@@ -260,9 +302,8 @@ def open_shifts(
     other_shifts: list[dict[str, Any]] = []
 
     for s in visible:
-        # Security Rule #10: Public /open listing NEVER exposes arrival OTP or merchant phone
         serialized = _serialize_shift(
-            db, s, include_arrival_otp=False, include_merchant_phone=False
+            db, s, include_arrival_otp_meta=False, include_merchant_phone=False
         )
         loc_match = not loc_term or loc_term in (s.location or "").lower()
         need_match = (
@@ -290,6 +331,7 @@ def my_posted(
     if user.role != "shopkeeper":
         raise HTTPException(status_code=403, detail="Only shops can view their posted vacancies.")
     _expire_past_shifts(db)
+    blocked_ids = get_blocked_user_ids(db, user.id)
 
     shifts = db.scalars(
         select(Shift).where(Shift.merchant_id == user.id).order_by(desc(Shift.id))
@@ -297,13 +339,14 @@ def my_posted(
 
     result: list[dict[str, Any]] = []
     for s in shifts:
-        # Owning merchant sees arrival OTP so they can share it verbally when the student arrives
-        item = _serialize_shift(db, s, include_arrival_otp=True, include_merchant_phone=True)
+        item = _serialize_shift(db, s, include_arrival_otp_meta=True, include_merchant_phone=True)
         apps = db.scalars(select(ShiftApplication).where(ShiftApplication.shift_id == s.id)).all()
         applicants: list[dict[str, Any]] = []
         for a in apps:
+            if a.student_id in blocked_ids:
+                continue
             student = db.get(User, a.student_id)
-            if not student:
+            if not student or student.deleted_at is not None:
                 continue
             applicants.append(
                 {
@@ -315,6 +358,10 @@ def my_posted(
                     "institution_type": student.institution_type or "Student",
                     "skills": student.skills or "General Work",
                     "kyc_verified": bool(student.kyc_verified and student.kyc_status == "verified"),
+                    "has_resume": bool(student.resume_file),
+                    "resume_filename": student.resume_filename or ("student_resume.pdf" if student.resume_file else None),
+                    "resume_uploaded_at": to_iso_z(student.resume_uploaded_at),
+                    "resume_url": f"/api/auth/student-resume/{student.id}" if student.resume_file else None,
                     "note": a.note,
                     "screening_note": a.screening_note or "",
                     "status": a.status,
@@ -345,11 +392,10 @@ def my_student_shifts(
         shift = db.get(Shift, a.shift_id)
         if not shift:
             continue
-        # Security Rule #10: NEVER expose start_otp to student! Only expose merchant phone once accepted.
         s_data = _serialize_shift(
             db,
             shift,
-            include_arrival_otp=False,
+            include_arrival_otp_meta=False,
             include_merchant_phone=(a.status == "accepted"),
         )
         s_data["application_status"] = a.status
@@ -374,17 +420,14 @@ def my_reviews(
     ).all()
 
     eligible_shops_map: dict[str, dict[str, Any]] = {}
-    seen_shopkeeper_ids: set[int] = set()
-
     for app in my_apps:
         shift = db.get(Shift, app.shift_id)
         if not shift:
             continue
         merchant = db.get(User, shift.merchant_id)
-        if not merchant:
+        if not merchant or merchant.deleted_at is not None:
             continue
         key = f"shift_{shift.id}"
-        seen_shopkeeper_ids.add(merchant.id)
         eligible_shops_map[key] = {
             "shift_id": shift.id,
             "shift_title": shift.title,
@@ -403,22 +446,6 @@ def my_reviews(
             ),
             "shop_rating_count": max(0, int(merchant.rating_count or 0)),
         }
-
-    merchants = db.scalars(select(User).where(User.role == "shopkeeper")).all()
-    for m in merchants:
-        if m.id not in seen_shopkeeper_ids:
-            eligible_shops_map[f"shop_{m.id}"] = {
-                "shift_id": None,
-                "shift_title": "Direct Shop Visit / Shift",
-                "shopkeeper_id": m.id,
-                "shopkeeper_name": m.business_name or m.name,
-                "location": m.location or "Kerala",
-                "relationship": "Visited Shop",
-                "shop_rating_average": (
-                    round(float(m.rating_average), 1) if m.rating_average is not None else 5.0
-                ),
-                "shop_rating_count": max(0, int(m.rating_count or 0)),
-            }
 
     reviews = db.scalars(
         select(ShopReview)
@@ -505,6 +532,36 @@ async def rate_shop(
     if not merchant or merchant.role != "shopkeeper":
         raise HTTPException(status_code=404, detail="Please select a valid shop/merchant to rate.")
 
+    # Require a verified shift application/assignment with this merchant to prevent review bombing
+    has_shift_rel = False
+    student_apps = db.scalars(
+        select(ShiftApplication).where(ShiftApplication.student_id == user.id)
+    ).all()
+    for a in student_apps:
+        s_obj = db.get(Shift, a.shift_id)
+        if s_obj and s_obj.merchant_id == merchant.id:
+            if shift is None or s_obj.id == shift.id:
+                has_shift_rel = True
+                break
+    if not has_shift_rel:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only rate a merchant after applying to or working one of their shifts. Use Safety Reports to report suspicious listings.",
+        )
+
+    # Prevent duplicate review spam for the same shift or merchant
+    dup_stmt = select(ShopReview).where(
+        ShopReview.student_id == user.id,
+        ShopReview.shopkeeper_id == merchant.id,
+    )
+    if shift is not None:
+        dup_stmt = dup_stmt.where(ShopReview.shift_id == shift.id)
+    if db.scalar(dup_stmt):
+        raise HTTPException(
+            status_code=409,
+            detail="You have already submitted a rating for this shift/merchant.",
+        )
+
     try:
         raw_stars = float(body.get("stars"))
     except (TypeError, ValueError):
@@ -519,7 +576,7 @@ async def rate_shop(
         body.get("problem_from_merchant_side") is not False if stars == 0 else False
     )
     is_big_problem = bool(body.get("is_big_problem")) if stars == 0 else False
-    private_reason = str(body.get("private_reason") or body.get("reason") or "").strip()
+    private_reason = str(body.get("private_reason") or body.get("reason") or "").strip()[:1500]
 
     if stars == 0 and problem_from_merchant and not private_reason:
         raise HTTPException(
@@ -530,17 +587,6 @@ async def rate_shop(
                 "action if the merchant is misusing this opportunity."
             ),
         )
-
-    has_shift_rel = bool(shift and shift.merchant_id == merchant.id)
-    if not has_shift_rel:
-        student_apps = db.scalars(
-            select(ShiftApplication).where(ShiftApplication.student_id == user.id)
-        ).all()
-        for a in student_apps:
-            s_obj = db.get(Shift, a.shift_id)
-            if s_obj and s_obj.merchant_id == merchant.id:
-                has_shift_rel = True
-                break
 
     prior_strikes = max(0, int(merchant.violation_strike_count or 0))
     evaluation = analyze_shop_complaint_with_ai(
@@ -655,7 +701,7 @@ async def save_screening_note(
             status_code=403, detail="Access denied: This applicant belongs to another shop."
         )
     body = await read_json_body(request)
-    app.screening_note = str(body.get("screening_note") or "").strip()
+    app.screening_note = str(body.get("screening_note") or "").strip()[:500]
     db.commit()
     return {"message": "Screening remark saved!"}
 
@@ -681,12 +727,23 @@ def accept_application(
         raise HTTPException(
             status_code=400, detail="Another candidate was already approved for this vacancy."
         )
+    if app.student_id in get_blocked_user_ids(db, user.id):
+        raise HTTPException(
+            status_code=403, detail="Cannot approve this applicant because one party has blocked the other."
+        )
 
+    now_dt = datetime.now(timezone.utc)
     otp_code = f"{secrets.randbelow(9000) + 1000}"
+    expires_at = now_dt + timedelta(minutes=ARRIVAL_OTP_TTL_MINUTES)
+
     app.status = "accepted"
     shift.status = "assigned"
     shift.assigned_student_id = app.student_id
-    shift.arrival_otp = otp_code
+    shift.arrival_otp = None  # Never store plaintext OTP
+    shift.arrival_otp_hash = hash_arrival_otp(otp_code)
+    shift.arrival_otp_expires_at = expires_at
+    shift.arrival_otp_attempts = 0
+    shift.arrival_otp_locked_until = None
 
     others = db.scalars(
         select(ShiftApplication).where(
@@ -699,10 +756,47 @@ def accept_application(
     db.commit()
     return {
         "message": (
-            "Candidate approved! Keep the 4-digit Arrival OTP private and share it with the "
-            "student when they arrive on site."
+            f"Candidate approved! Share this 4-digit Arrival OTP ({otp_code}) when the student arrives on site. "
+            f"Valid for {ARRIVAL_OTP_TTL_MINUTES} minutes. You can regenerate a fresh OTP anytime."
         ),
         "start_otp": otp_code,
+        "otp_expires_at": to_iso_z(expires_at),
+    }
+
+
+@router.post("/{shift_id}/regenerate-arrival-otp")
+def regenerate_arrival_otp(
+    shift_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    shift = db.get(Shift, shift_id)
+    if not shift or shift.merchant_id != user.id:
+        raise HTTPException(
+            status_code=403, detail="Access denied: Only the owning shop can regenerate Arrival OTP."
+        )
+    if shift.status != "assigned" or shift.assigned_student_id is None:
+        raise HTTPException(
+            status_code=400, detail="Arrival OTP can only be regenerated for an assigned shift awaiting arrival."
+        )
+
+    now_dt = datetime.now(timezone.utc)
+    otp_code = f"{secrets.randbelow(9000) + 1000}"
+    expires_at = now_dt + timedelta(minutes=ARRIVAL_OTP_TTL_MINUTES)
+
+    shift.arrival_otp = None
+    shift.arrival_otp_hash = hash_arrival_otp(otp_code)
+    shift.arrival_otp_expires_at = expires_at
+    shift.arrival_otp_attempts = 0
+    shift.arrival_otp_locked_until = None
+    db.commit()
+
+    return {
+        "message": (
+            f"New 4-digit Arrival OTP generated ({otp_code}). Valid for {ARRIVAL_OTP_TTL_MINUTES} minutes."
+        ),
+        "start_otp": otp_code,
+        "otp_expires_at": to_iso_z(expires_at),
     }
 
 
@@ -721,7 +815,7 @@ async def apply_shift(
     if not is_account_subscription_active(user):
         raise HTTPException(
             status_code=402,
-            detail="Active ₹100/month Student Membership (30 days) required. Activate or renew your monthly plan to apply for shifts.",
+            detail="Activate ₹100 plan to apply. Your ₹100/month student pass is required to apply for shifts.",
         )
     if not user.kyc_verified or user.kyc_status != "verified":
         raise HTTPException(
@@ -732,11 +826,21 @@ async def apply_shift(
                 else "Mandatory KYC Required: Verify your Aadhaar, PAN, or Driving Licence before applying."
             ),
         )
+    if not getattr(user, "resume_file", None):
+        raise HTTPException(
+            status_code=403,
+            detail="Mandatory Resume Required: Upload your PDF resume in the KYC & Resume section before applying so merchants can review your resume.",
+        )
 
     shift = db.get(Shift, shift_id)
     if not shift or shift.status != "open":
         raise HTTPException(
             status_code=404, detail="This vacancy has already been filled or closed."
+        )
+
+    if shift.merchant_id in get_blocked_user_ids(db, user.id):
+        raise HTTPException(
+            status_code=403, detail="You cannot apply to this merchant because a safety block is active."
         )
 
     existing = db.scalar(
@@ -748,7 +852,7 @@ async def apply_shift(
         raise HTTPException(status_code=400, detail="You have already applied for this vacancy.")
 
     body = await read_json_body(request)
-    note = str(body.get("note") or "Available and ready.").strip() or "Available and ready."
+    note = str(body.get("note") or "Available and ready.").strip()[:500] or "Available and ready."
     app = ShiftApplication(
         shift_id=shift_id,
         student_id=user.id,
@@ -782,6 +886,8 @@ async def verify_arrival_otp(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
+    enforce_rate_limit(otp_rate_limiter, request, "arrival OTP verification")
+
     shift = db.get(Shift, shift_id)
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found.")
@@ -790,18 +896,60 @@ async def verify_arrival_otp(
             status_code=403,
             detail="Data isolation block: Only the assigned student can verify OTP.",
         )
+    if shift.status != "assigned":
+        raise HTTPException(
+            status_code=400,
+            detail="Arrival OTP is only needed for an assigned shift before work starts.",
+        )
+
+    now_dt = datetime.now(timezone.utc)
+    locked_until = _as_utc(shift.arrival_otp_locked_until)
+    if locked_until and locked_until > now_dt:
+        remaining_min = max(1, int((locked_until - now_dt).total_seconds() // 60) + 1)
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Arrival OTP locked after {ARRIVAL_OTP_MAX_ATTEMPTS} wrong attempts. "
+                f"Ask the shop owner to regenerate a fresh OTP or wait {remaining_min} minute(s)."
+            ),
+        )
+
+    expires_at = _as_utc(shift.arrival_otp_expires_at)
+    if not shift.arrival_otp_hash or (expires_at and expires_at <= now_dt):
+        raise HTTPException(
+            status_code=400,
+            detail="Arrival OTP has expired. Ask the shop owner to tap 'Regenerate Arrival OTP' for a fresh 4-digit code.",
+        )
 
     body = await read_json_body(request)
     otp = str(body.get("otp") or "").strip()
-    if not shift.arrival_otp or shift.arrival_otp != otp:
+    if not verify_arrival_otp_hash(otp, shift.arrival_otp_hash):
+        attempts = int(shift.arrival_otp_attempts or 0) + 1
+        shift.arrival_otp_attempts = attempts
+        if attempts >= ARRIVAL_OTP_MAX_ATTEMPTS:
+            shift.arrival_otp_locked_until = now_dt + timedelta(minutes=ARRIVAL_OTP_LOCKOUT_MINUTES)
+            db.commit()
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Too many wrong OTP attempts ({ARRIVAL_OTP_MAX_ATTEMPTS}). "
+                    f"Locked for {ARRIVAL_OTP_LOCKOUT_MINUTES} minutes. Ask the merchant to generate a fresh OTP."
+                ),
+            )
+        db.commit()
+        left = ARRIVAL_OTP_MAX_ATTEMPTS - attempts
         raise HTTPException(
             status_code=400,
-            detail="Invalid 4-digit OTP. Ask the shop owner for the exact Arrival OTP.",
+            detail=f"Invalid 4-digit OTP ({left} attempt(s) remaining). Ask the shop owner for the exact Arrival OTP.",
         )
 
     shift.status = "in_progress"
     shift.arrival_verified = True
-    shift.otp_verified_at = datetime.now(timezone.utc)
+    shift.arrival_otp = None
+    shift.arrival_otp_hash = None
+    shift.arrival_otp_attempts = 0
+    shift.arrival_otp_locked_until = None
+    shift.otp_verified_at = now_dt
     db.commit()
     return {"message": "Arrival OTP verified! Shift attendance logged and work is now active."}
 
@@ -871,6 +1019,16 @@ async def complete_shift(
         raise HTTPException(
             status_code=403, detail="Access denied: Only the owning shop can complete this shift."
         )
+    if shift.status == "completed":
+        raise HTTPException(
+            status_code=409,
+            detail="This shift has already been marked completed and cannot be settled twice.",
+        )
+    if shift.status not in ("assigned", "in_progress") or shift.assigned_student_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Only an assigned or in-progress shift with a student can be marked completed.",
+        )
 
     body = await read_json_body(request)
     raw_utr = str(body.get("utr_number") or "").strip()
@@ -885,40 +1043,36 @@ async def complete_shift(
     shift.completed_at = datetime.now(timezone.utc)
     student_bank_upi: str | None = None
 
-    if shift.assigned_student_id is not None:
-        assigned_student = db.get(User, shift.assigned_student_id)
-        if assigned_student:
-            student_bank_upi = (
-                assigned_student.bank_upi_id
-                or assigned_student.autopay_upi_id
-                or assigned_student.upi_id
-            )
-            assigned_student.total_bank_wages_earned = round(
-                float(assigned_student.total_bank_wages_earned or 0.0) + float(shift.pay_amount), 2
-            )
-            assigned_student.wallet_balance = round(
-                float(assigned_student.wallet_balance or 0.0) + float(shift.pay_amount), 2
-            )
-            record_transaction(
-                db,
-                assigned_student.id,
-                "credit",
-                f"Direct Bank UPI Wage: {shift.title} (Instant Bank Account · ₹0 Fee)",
-                float(shift.pay_amount),
-                student_bank_upi,
-                f"SHIFT{shift.id}",
-                clean_utr,
-            )
-            record_transaction(
-                db,
-                user.id,
-                "debit",
-                f"Direct Bank UPI Shift Wage Paid: {shift.title} ({assigned_student.name})",
-                float(shift.pay_amount),
-                student_bank_upi,
-                f"SHIFT{shift.id}",
-                clean_utr,
-            )
+    assigned_student = db.get(User, shift.assigned_student_id)
+    if assigned_student:
+        student_bank_upi = (
+            assigned_student.bank_upi_id
+            or assigned_student.autopay_upi_id
+            or assigned_student.upi_id
+        )
+        assigned_student.total_bank_wages_earned = round(
+            float(assigned_student.total_bank_wages_earned or 0.0) + float(shift.pay_amount), 2
+        )
+        record_transaction(
+            db,
+            assigned_student.id,
+            "credit",
+            f"Direct Bank UPI Wage: {shift.title} (Instant Bank Account · ₹0 Fee)",
+            float(shift.pay_amount),
+            student_bank_upi,
+            f"SHIFT{shift.id}",
+            clean_utr,
+        )
+        record_transaction(
+            db,
+            user.id,
+            "debit",
+            f"Direct Bank UPI Shift Wage Paid: {shift.title} ({assigned_student.name})",
+            float(shift.pay_amount),
+            student_bank_upi,
+            f"SHIFT{shift.id}",
+            clean_utr,
+        )
 
     db.commit()
     return {

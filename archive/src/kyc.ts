@@ -105,6 +105,127 @@ export function validateAndSaveKycPhotoProof(
   return { ok: true, fileName: safeName, mime: checked.mime };
 }
 
+export const STUDENT_RESUMES_DIR = path.join(getDataDir(), "student_resumes");
+export const MAX_STUDENT_RESUME_BYTES = 15 * 1024 * 1024;
+
+export function resolveSafeStudentResumePath(fileName: string | null | undefined): string | null {
+  if (!fileName) return null;
+  const clean = path.basename(String(fileName).trim());
+  if (!/^resume_u\d+_\d+_[a-f0-9]{6}\.pdf$/.test(clean)) return null;
+  const resolved = path.resolve(STUDENT_RESUMES_DIR, clean);
+  if (!resolved.startsWith(`${STUDENT_RESUMES_DIR}${path.sep}`)) return null;
+  return resolved;
+}
+
+export function validateStudentResumePdfDataUrl(
+  dataUrl: string,
+  originalFilename?: string | null
+): {
+  valid: boolean;
+  mime?: string;
+  buffer?: Buffer;
+  displayName?: string;
+  error?: string;
+} {
+  const raw = String(dataUrl || "").trim();
+  const match =
+    /^data:(?:application\/pdf|application\/octet-stream|application\/x-pdf);base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(
+      raw
+    );
+  if (!match) {
+    return {
+      valid: false,
+      error: "Only PDF resumes (.pdf) are accepted. Please upload a valid PDF file.",
+    };
+  }
+  const b64 = match[1].replace(/\s+/g, "");
+  let buf: Buffer;
+  try {
+    buf = Buffer.from(b64, "base64");
+  } catch {
+    return { valid: false, error: "Corrupt PDF resume data. Please upload your PDF again." };
+  }
+  if (buf.length < 64) {
+    return { valid: false, error: "Uploaded PDF resume is empty or unreadable." };
+  }
+  if (buf.length > MAX_STUDENT_RESUME_BYTES) {
+    const sizeMb = (buf.length / (1024 * 1024)).toFixed(1);
+    return {
+      valid: false,
+      error: `Resume PDF is too large (${sizeMb} MB, max 15 MB). Please compress your PDF and try again.`,
+    };
+  }
+  if (buf.subarray(0, 5).toString("ascii") !== "%PDF-") {
+    return {
+      valid: false,
+      error: "Invalid file format: file header is not a genuine PDF (%PDF). Only PDF resumes are allowed.",
+    };
+  }
+  let safeOrig = String(originalFilename || "student_resume.pdf")
+    .replace(/[^A-Za-z0-9._ -]+/g, "_")
+    .trim();
+  if (!safeOrig.toLowerCase().endsWith(".pdf")) {
+    safeOrig = `${safeOrig || "student_resume"}.pdf`;
+  }
+  safeOrig = safeOrig.slice(0, 120);
+  return { valid: true, buffer: buf, mime: "application/pdf", displayName: safeOrig };
+}
+
+export function validateAndSaveStudentResumePdf(
+  userId: number,
+  dataUrl: string,
+  originalFilename?: string | null
+): {
+  ok: boolean;
+  fileName?: string;
+  mime?: string;
+  displayName?: string;
+  error?: string;
+} {
+  const checked = validateStudentResumePdfDataUrl(dataUrl, originalFilename);
+  if (!checked.valid || !checked.buffer || !checked.mime) {
+    return { ok: false, error: checked.error };
+  }
+  if (!fs.existsSync(STUDENT_RESUMES_DIR)) {
+    fs.mkdirSync(STUDENT_RESUMES_DIR, { recursive: true, mode: 0o700 });
+  }
+  const safeName = `resume_u${userId}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.pdf`;
+  const targetPath = resolveSafeStudentResumePath(safeName);
+  if (!targetPath) {
+    return { ok: false, error: "Unable to allocate secure storage path for PDF resume." };
+  }
+  fs.writeFileSync(targetPath, checked.buffer, { mode: 0o600 });
+  return {
+    ok: true,
+    fileName: safeName,
+    mime: checked.mime,
+    displayName: checked.displayName || "student_resume.pdf",
+  };
+}
+
+export function readStudentResumePdf(
+  fileName: string | null | undefined
+): { buffer: Buffer; mime: string } | null {
+  const targetPath = resolveSafeStudentResumePath(fileName);
+  if (!targetPath || !fs.existsSync(targetPath)) return null;
+  try {
+    return { buffer: fs.readFileSync(targetPath), mime: "application/pdf" };
+  } catch {
+    return null;
+  }
+}
+
+export function deleteStudentResumePdf(fileName: string | null | undefined): boolean {
+  const targetPath = resolveSafeStudentResumePath(fileName);
+  if (!targetPath || !fs.existsSync(targetPath)) return false;
+  try {
+    fs.unlinkSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Real Verhoeff checksum tables for Indian UIDAI Aadhaar validation
 const VERHOEFF_D = [
   [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],

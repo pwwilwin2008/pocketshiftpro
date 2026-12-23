@@ -1,30 +1,40 @@
-# PocketShift — Production Main Backend & Multi-Portal Web Server (Port 3000)
-FROM node:22-alpine
+# PocketShift Pro — Host-Neutral Production Dockerfile (Python FastAPI + Gunicorn/Uvicorn)
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV APP_ENV=production
+ENV PORT=8000
+ENV DATA_DIR=/app/data
 
 WORKDIR /app
 
-# Install production & build dependencies
-COPY package.json ./
-RUN npm install --no-audit --no-fund
+# Install Python dependencies
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
 
-# Copy application source & static portals
-COPY . .
+# Copy active Python backend and static portals
+COPY backend ./backend
+COPY web_landing ./web_landing
+COPY student_app ./student_app
+COPY shopkeeper_app ./shopkeeper_app
+COPY admin_app ./admin_app
+COPY chat_app ./chat_app
+COPY shared ./shared
+COPY assets ./assets
+COPY favicon.ico ./favicon.ico
 
-# Rebuild browser Firebase bundle and verify TypeScript cleanly
-RUN npm run build:bundle && npm run build
+# Create non-root user and persistent data mount point (for KYC proofs when not using Cloudflare R2)
+RUN useradd --create-home --shell /bin/bash appuser && \
+    mkdir -p /app/data/kyc_proofs /app/data/student_resumes /app/data/master_spreadsheets && \
+    chown -R appuser:appuser /app
 
-# Ensure persistent data directory exists and is owned by non-root user
-RUN mkdir -p /app/data && chown -R node:node /app
+USER appuser
 
-USER node
+EXPOSE 8000
 
-ENV NODE_ENV=production
-ENV PORT=3000
-ENV DATA_DIR=/app/data
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8000') + '/api/health', timeout=4)" || exit 1
 
-EXPOSE 3000
-
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:${PORT}/api/health >/dev/null || exit 1
-
-CMD ["node", "server.ts"]
+CMD ["sh", "-c", "gunicorn -k uvicorn.workers.UvicornWorker backend.main:app --bind 0.0.0.0:${PORT:-8000} --workers ${WEB_CONCURRENCY:-2} --timeout 120"]

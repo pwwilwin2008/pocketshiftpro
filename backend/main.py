@@ -1,12 +1,8 @@
-"""PocketShift Production FastAPI Backend (Render + PostgreSQL / Local SQLite).
-
-100% route and business-logic parity with the Node.js reference backend (server.ts + src/*).
-"""
+"""PocketShift Production FastAPI Backend (Host-Neutral Docker + Neon PostgreSQL)."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import re
 import time
@@ -24,7 +20,6 @@ from fastapi.responses import (
     PlainTextResponse,
     RedirectResponse,
     Response,
-    StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
@@ -39,19 +34,23 @@ from backend.ai_service import (  # noqa: E402
     match_shifts_with_ai,
     resolve_anthropic_api_key,
     resolve_gemini_api_key,
-    run_pocketshift_anthropic_chat,
+    run_pocketshift_gemini_chat,
     translate_batch_with_ai,
 )
 from backend.config import (  # noqa: E402
     PROJECT_ROOT as BASE_DIR,
     SUPPORTED_26_LANGUAGES,
+    get_allowed_origins_list,
     get_data_dir,
+    is_manual_payment_mode,
     is_origin_allowed,
     is_production,
+    validate_production_config,
 )
 from backend.database import get_db, init_db  # noqa: E402
 from backend.helpers import (  # noqa: E402
     ai_rate_limiter,
+    enforce_ai_daily_quota,
     enforce_rate_limit,
     get_current_user,
     read_json_body,
@@ -64,17 +63,22 @@ from backend.routes.cloud import router as cloud_router  # noqa: E402
 from backend.routes.payments import router as payments_router  # noqa: E402
 from backend.routes.reports import router as reports_router  # noqa: E402
 from backend.routes.rtc import router as rtc_router  # noqa: E402
+from backend.routes.safety import router as safety_router  # noqa: E402
 from backend.routes.shifts import router as shifts_router  # noqa: E402
 
 SERVER_START_TIME = time.monotonic()
 
-ASSETS_DIR = BASE_DIR / "src" / "assets"
+# Fail fast in production if required secrets/database config are missing or weak.
+validate_production_config()
+
+ASSETS_DIR = BASE_DIR / "assets" if (BASE_DIR / "assets").exists() else (BASE_DIR / "src" / "assets")
 SHARED_DIR = BASE_DIR / "shared"
 STUDENT_DIR = BASE_DIR / "student_app"
 SHOPKEEPER_DIR = BASE_DIR / "shopkeeper_app"
 CHAT_DIR = BASE_DIR / "chat_app"
 ADMIN_DIR = BASE_DIR / "admin_app"
 LANDING_DIR = BASE_DIR / "web_landing"
+LEGAL_DIR = LANDING_DIR / "legal"
 
 
 async def _hourly_renewal_loop() -> None:
@@ -88,6 +92,7 @@ async def _hourly_renewal_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    validate_production_config()
     init_db()
     try:
         run_scheduled_student_auto_renewals()
@@ -100,21 +105,32 @@ async def lifespan(_app: FastAPI):
         task.cancel()
 
 
-app = FastAPI(title="PocketShift API", version="26.0.0", lifespan=lifespan)
-
-# Strict CORS allowlist matching src/config.ts
-app.add_middleware(
-    CORSMiddleware,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^https://[a-zA-Z0-9.-]+\.(onrender\.com|run\.app|web\.app|firebaseapp\.com)$|^capacitor://localhost$",
-    allow_origins=[
-        o.strip()
-        for o in (os.environ.get("ALLOWED_ORIGINS") or "").split(",")
-        if o.strip()
-    ],
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
+app = FastAPI(
+    title="PocketShift API",
+    version="26.1.0",
+    lifespan=lifespan,
+    docs_url=None if is_production() else "/docs",
+    redoc_url=None if is_production() else "/redoc",
 )
+
+# Strict CORS: in production ONLY explicit ALLOWED_ORIGINS are accepted.
+if is_production():
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=get_allowed_origins_list(),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
+    )
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^capacitor://localhost$",
+        allow_origins=get_allowed_origins_list(),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
+    )
 
 
 @app.middleware("http")
@@ -141,10 +157,11 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
-# Mount all 7 domain routers
+# Mount all domain routers
 app.include_router(auth_router)
 app.include_router(payments_router)
 app.include_router(shifts_router)
+app.include_router(safety_router)
 app.include_router(rtc_router)
 app.include_router(reports_router)
 app.include_router(admin_router)
@@ -167,7 +184,7 @@ def _resolve_safe_origin(request: Request) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Core Health, Languages, Translation, Mobile Config & AI Endpoints
+# Core Health, Languages, Translation, Mobile Config & Authenticated AI Endpoints
 # ---------------------------------------------------------------------------
 
 
@@ -175,17 +192,15 @@ def _resolve_safe_origin(request: Request) -> str:
 def api_health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "26.0.0",
+        "version": "26.1.0",
         "env": "production" if is_production() else "development",
         "uptime_seconds": int(round(time.monotonic() - SERVER_START_TIME)),
         "data_dir_ready": get_data_dir().exists(),
         "ai_enabled": bool(resolve_anthropic_api_key() or resolve_gemini_api_key()),
         "translation_ready": True,
         "firebase_configured": (BASE_DIR / "firebase-applet-config.json").exists(),
-        "razorpay_live": bool(
-            (os.environ.get("RAZORPAY_KEY_ID") or "").strip()
-            and (os.environ.get("RAZORPAY_KEY_SECRET") or "").strip()
-        ),
+        "razorpay_live": not is_manual_payment_mode(),
+        "manual_payment_mode": is_manual_payment_mode(),
     }
 
 
@@ -195,60 +210,98 @@ def api_languages() -> dict[str, Any]:
 
 
 @app.post("/api/translate")
-async def api_translate(request: Request) -> dict[str, Any]:
+async def api_translate(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    enforce_rate_limit(ai_rate_limiter, request, "AI translation")
+    enforce_ai_daily_quota(db, user.id, "translate")
     body = await read_json_body(request)
-    target_lang = str(body.get("target_lang") or "en")
-    texts = body.get("texts") if isinstance(body.get("texts"), list) else []
-    return translate_batch_with_ai([str(t) for t in texts], target_lang)
+    target_lang = str(body.get("target_lang") or "en").strip()[:10]
+    raw_texts = body.get("texts") if isinstance(body.get("texts"), list) else []
+    if len(raw_texts) > 120:
+        raise HTTPException(
+            status_code=413, detail="Translation request exceeds maximum batch size (120 items)."
+        )
+    cleaned_texts = [str(t)[:500] for t in raw_texts]
+    if sum(len(t) for t in cleaned_texts) > 25000:
+        raise HTTPException(
+            status_code=413, detail="Translation payload exceeds maximum text size (25,000 chars)."
+        )
+    return translate_batch_with_ai(cleaned_texts, target_lang)
 
 
 @app.post("/api/chat")
-async def api_chat(request: Request) -> JSONResponse:
+async def api_chat(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> JSONResponse:
     enforce_rate_limit(ai_rate_limiter, request, "PocketShift AI chat")
+    enforce_ai_daily_quota(db, user.id, "chat")
     body = await read_json_body(request)
+    raw_messages = body.get("messages")
+    if not isinstance(raw_messages, list) or len(raw_messages) == 0:
+        return JSONResponse(status_code=400, content={"error": "Please enter a message."})
+    if len(raw_messages) > 25:
+        return JSONResponse(
+            status_code=413, content={"error": "Conversation history exceeds maximum size (25 messages)."}
+        )
     try:
-        result = run_pocketshift_anthropic_chat(body.get("messages"))
+        result = run_pocketshift_gemini_chat(raw_messages)
         return JSONResponse(content=result)
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
     except LookupError as exc:
         return JSONResponse(status_code=503, content={"error": str(exc)})
+    except RuntimeError as exc:
+        return JSONResponse(status_code=502, content={"error": str(exc)})
     except Exception:
-        return JSONResponse(status_code=500, content={"error": "Request failed"})
+        return JSONResponse(status_code=500, content={"error": "PocketShift AI request failed."})
 
 
 @app.post("/api/ai/extract-vacancy-poster")
 async def api_ai_extract_vacancy_poster(
     request: Request,
     user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     enforce_rate_limit(ai_rate_limiter, request, "PocketShift AI poster scan")
     if user.role != "shopkeeper":
         raise HTTPException(
             status_code=403, detail="Only merchants can scan job posters with AI."
         )
+    enforce_ai_daily_quota(db, user.id, "extract_vacancy_poster")
     body = await read_json_body(request)
     image_data_url = str(body.get("image_data_url") or "").strip()
     if not image_data_url:
         raise HTTPException(status_code=400, detail="Please upload a job poster or photo first.")
+    if len(image_data_url) > 6_000_000:
+        raise HTTPException(status_code=413, detail="Poster image payload exceeds 4 MB limit.")
     try:
         return extract_vacancy_from_poster(
             image_data_url=image_data_url,
             preferred_mode="online" if body.get("preferred_mode") == "online" else "offline",
-            default_location=str(body.get("default_location") or user.location or ""),
-            language=str(body.get("language") or "en"),
+            default_location=str(body.get("default_location") or user.location or "")[:120],
+            language=str(body.get("language") or "en")[:10],
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except LookupError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc) or "AI poster scan failed.")
+    except Exception:
+        raise HTTPException(status_code=502, detail="AI poster scan failed. Please try again.")
 
 
 @app.post("/api/ai/extract-student-resume")
-async def api_ai_extract_student_resume(request: Request) -> dict[str, Any]:
+async def api_ai_extract_student_resume(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     enforce_rate_limit(ai_rate_limiter, request, "PocketShift AI resume scan")
+    enforce_ai_daily_quota(db, user.id, "extract_student_resume")
     body = await read_json_body(request)
     file_data_url = str(body.get("file_data_url") or "").strip()
     if not file_data_url:
@@ -256,31 +309,38 @@ async def api_ai_extract_student_resume(request: Request) -> dict[str, Any]:
             status_code=400,
             detail="Please upload your resume in PDF format (.pdf).",
         )
+    if len(file_data_url) > 21_500_000:
+        raise HTTPException(status_code=413, detail="Resume PDF payload exceeds 15 MB limit.")
+    extracted_text = str(body.get("extracted_text") or "")[:25000]
     try:
         return extract_student_registration_from_resume(
             file_data_url=file_data_url,
-            file_name=str(body.get("file_name") or ""),
-            language=str(body.get("language") or "en"),
+            file_name=str(body.get("file_name") or "")[:160],
+            language=str(body.get("language") or "en")[:10],
+            extracted_text=extracted_text,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except LookupError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc) or "AI resume scan failed.")
+    except Exception:
+        raise HTTPException(status_code=502, detail="Automatic resume scan failed.")
 
 
 @app.post("/api/ai/draft-vacancy")
 async def api_ai_draft_vacancy(
     request: Request,
     user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    enforce_rate_limit(ai_rate_limiter, request, "PocketShift AI vacancy writer")
     if user.role != "shopkeeper":
         raise HTTPException(
             status_code=403, detail="Only merchants can use the AI vacancy writer."
         )
+    enforce_ai_daily_quota(db, user.id, "draft_vacancy")
     body = await read_json_body(request)
-    title = str(body.get("title") or "").strip()
+    title = str(body.get("title") or "").strip()[:140]
     if not title:
         raise HTTPException(
             status_code=400,
@@ -296,12 +356,12 @@ async def api_ai_draft_vacancy(
         return draft_vacancy_with_ai(
             job_mode="online" if body.get("job_mode") == "online" else "offline",
             title=title,
-            location=str(body.get("location") or ""),
+            location=str(body.get("location") or "")[:120],
             pay_amount=pay_val,
-            language=str(body.get("language") or user.preferred_lang or "en"),
+            language=str(body.get("language") or user.preferred_lang or "en")[:10],
         )
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc) or "AI draft generation failed.")
+    except Exception:
+        raise HTTPException(status_code=503, detail="AI draft generation failed.")
 
 
 @app.post("/api/ai/match-shifts")
@@ -310,8 +370,10 @@ async def api_ai_match_shifts(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    enforce_rate_limit(ai_rate_limiter, request, "PocketShift AI shift matcher")
     if user.role != "student":
         raise HTTPException(status_code=403, detail="Only students can run AI shift matching.")
+    enforce_ai_daily_quota(db, user.id, "match_shifts")
     body = await read_json_body(request)
     open_rows = db.scalars(select(Shift).where(Shift.status == "open")).all()
     open_shifts = [
@@ -323,7 +385,7 @@ async def api_ai_match_shifts(
             "pay_amount": s.pay_amount,
             "description": s.description,
         }
-        for s in open_rows
+        for s in open_rows[:50]
     ]
     try:
         return match_shifts_with_ai(
@@ -332,10 +394,10 @@ async def api_ai_match_shifts(
             location=user.location,
             institution=user.institution_type or "Student",
             open_shifts=open_shifts,
-            language=str(body.get("language") or user.preferred_lang or "en"),
+            language=str(body.get("language") or user.preferred_lang or "en")[:10],
         )
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc) or "AI shift matching failed.")
+    except Exception:
+        raise HTTPException(status_code=503, detail="AI shift matching failed.")
 
 
 @app.get("/api/mobile-config")
@@ -351,6 +413,7 @@ def api_mobile_config() -> dict[str, Any]:
         "annual_cycle_days": 365,
         "autopay_supported": True,
         "merchant_upi_enabled": True,
+        "manual_payment_mode": is_manual_payment_mode(),
     }
 
 
@@ -370,7 +433,16 @@ def robots_txt(request: Request) -> PlainTextResponse:
 @app.get("/sitemap.xml")
 def sitemap_xml(request: Request) -> Response:
     origin = _resolve_safe_origin(request)
-    public_routes = ["/", "/student/", "/shopkeeper/", "/chat/"]
+    public_routes = [
+        "/",
+        "/student/",
+        "/shopkeeper/",
+        "/chat/",
+        "/legal/terms.html",
+        "/legal/privacy.html",
+        "/legal/refund.html",
+        "/legal/contact.html",
+    ]
     xml = "\n".join(
         [
             '<?xml version="1.0" encoding="UTF-8"?>',
@@ -581,11 +653,13 @@ def api_not_found(full_path: str) -> JSONResponse:
     return JSONResponse(status_code=404, content={"detail": "API endpoint not found."})
 
 
-# Static Portal Mounts (exact parity with server.ts)
+# Static Portal Mounts
 if ASSETS_DIR.exists():
     app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="assets")
 if SHARED_DIR.exists():
     app.mount("/shared", StaticFiles(directory=str(SHARED_DIR)), name="shared")
+if LEGAL_DIR.exists():
+    app.mount("/legal", StaticFiles(directory=str(LEGAL_DIR), html=True), name="legal")
 if STUDENT_DIR.exists():
     app.mount("/student", StaticFiles(directory=str(STUDENT_DIR), html=True), name="student")
 if SHOPKEEPER_DIR.exists():

@@ -1,7 +1,4 @@
-"""Firebase-authenticated Cloud SQL data routes (/api/cloud/*).
-
-1:1 port of src/routes/cloud.ts + src/db/users.ts backed by SQLAlchemy models.
-"""
+"""Firebase-authenticated Cloud SQL data routes (/api/cloud/*)."""
 
 from __future__ import annotations
 
@@ -16,7 +13,13 @@ from sqlalchemy import desc, or_, select
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
-from backend.helpers import build_upi_id, read_json_body, to_iso_z
+from backend.helpers import (
+    build_upi_id,
+    is_account_subscription_active,
+    is_merchant_vacancy_suspended,
+    read_json_body,
+    to_iso_z,
+)
 from backend.kyc import create_empty_kyc_documents
 from backend.models import Shift, User, WalletTransaction
 from backend.security import verify_firebase_id_token_via_rest
@@ -55,6 +58,10 @@ def _get_or_create_firebase_user(
 
     user = db.scalar(select(User).where(User.firebase_uid == uid))
     if user:
+        if user.deleted_at is not None or user.permanently_banned or user.account_suspended:
+            raise HTTPException(
+                status_code=403, detail="This account has been suspended or deleted."
+            )
         if clean_email:
             user.email = clean_email
         if clean_name:
@@ -139,6 +146,25 @@ def cloud_shifts(request: Request, db: Session = Depends(get_db)) -> dict[str, A
 @router.post("/shifts")
 async def cloud_create_shift(request: Request, db: Session = Depends(get_db)) -> JSONResponse:
     fb_user = _require_firebase_user(request)
+    merchant = _get_or_create_firebase_user(db, fb_user["uid"], fb_user["email"], fb_user["name"])
+
+    if merchant.role != "shopkeeper":
+        raise HTTPException(
+            status_code=403, detail="Only verified merchants can post shifts."
+        )
+    if is_merchant_vacancy_suspended(merchant):
+        raise HTTPException(
+            status_code=403, detail="Your merchant account is suspended from posting vacancies."
+        )
+    if not is_account_subscription_active(merchant):
+        raise HTTPException(
+            status_code=402, detail="Active merchant plan required to publish vacancies."
+        )
+    if not merchant.kyc_verified or merchant.kyc_status != "verified":
+        raise HTTPException(
+            status_code=403, detail="Mandatory merchant KYC verification required before posting shifts."
+        )
+
     body = await read_json_body(request)
 
     title = str(body.get("title") or "").strip()
@@ -149,12 +175,11 @@ async def cloud_create_shift(request: Request, db: Session = Depends(get_db)) ->
 
     if not title or len(title) > 160:
         return JSONResponse(status_code=400, content={"error": "A valid shift title is required."})
-    if not math.isfinite(pay_amount_inr) or pay_amount_inr < 0:
+    if not math.isfinite(pay_amount_inr) or pay_amount_inr <= 0:
         return JSONResponse(
             status_code=400, content={"error": "A valid shift pay amount is required."}
         )
 
-    merchant = _get_or_create_firebase_user(db, fb_user["uid"], fb_user["email"], fb_user["name"])
     shift = Shift(
         merchant_id=merchant.id,
         title=title[:160],
@@ -163,7 +188,7 @@ async def cloud_create_shift(request: Request, db: Session = Depends(get_db)) ->
         description=str(body.get("description") or "").strip()[:1000],
         location=str(body.get("location") or "").strip()[:140] or "Remote",
         timing=str(body.get("shiftTime") or "").strip()[:100] or "Flexible",
-        pay_amount=float(max(0, round(pay_amount_inr))),
+        pay_amount=float(max(1, round(pay_amount_inr))),
         status="open",
     )
     db.add(shift)

@@ -73,9 +73,13 @@
         <div class="form-group">
           <label for="adminPasscodeInput" id="adminPasscodeLabel">Private Admin Password *</label>
           <div class="password-wrap">
-            <input id="adminPasscodeInput" type="password" placeholder="Min 10 chars with letters &amp; numbers" autocomplete="current-password" />
+            <input id="adminPasscodeInput" type="password" placeholder="Min 12 chars with letters &amp; numbers" autocomplete="current-password" />
             <button type="button" class="password-toggle-btn" data-target="adminPasscodeInput">Show</button>
           </div>
+        </div>
+        <div class="form-group" id="adminTotpGroup">
+          <label for="adminTotpInput">Owner 2FA Authenticator Code (6-Digit TOTP)</label>
+          <input id="adminTotpInput" type="text" inputmode="numeric" maxlength="6" class="mono" placeholder="6-digit code from Google Authenticator / Authy (if enabled)" autocomplete="one-time-code" />
         </div>
 
         <button id="adminPasscodeSubmitBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
@@ -95,11 +99,19 @@
         <button type="button" class="sidebar-btn active" data-view="viewSpreadsheet">
           <span>Master Data Spreadsheets</span>
         </button>
+        <button type="button" class="sidebar-btn" data-view="viewPendingPayments">
+          <span>Pending UTR Payments</span>
+          <span id="sidebarPendingPayments" class="mono" style="font-size:0.75rem; color:var(--amber);">0</span>
+        </button>
         <button type="button" class="sidebar-btn" data-view="viewKycQueue">
           <span>KYC Approval Queue</span>
           <span id="sidebarPendingKyc" class="mono" style="font-size:0.75rem; color:var(--amber);">0</span>
         </button>
-        <button type="button" class="sidebar-btn" data-view="viewFreeStudent">
+        <button type="button" class="sidebar-btn" data-view="viewSafetyReports">
+          <span>Safety &amp; Wage Reports</span>
+          <span id="sidebarOpenSafety" class="mono" style="font-size:0.75rem; color:var(--danger);">0</span>
+        </button>
+        <button type="button" class="sidebar-btn owner-only-el" data-view="viewFreeStudent">
           <span>Free Registration &amp; Test</span>
           <span id="sidebarTestModeBadge" class="mono" style="font-size:0.7rem; color:var(--emerald);"></span>
         </button>
@@ -108,7 +120,7 @@
           <span id="sidebarTotalUsers" class="mono" style="font-size:0.75rem;">0</span>
         </button>
         <button type="button" class="sidebar-btn" data-view="viewTeamAccess">
-          <span>Admin Team Access</span>
+          <span>Admin Team &amp; Security</span>
           <span id="sidebarTeamCount" class="mono" style="font-size:0.75rem;">1</span>
         </button>
 
@@ -265,16 +277,50 @@
           <div id="stackedSpreadsheetsContainer"></div>
         </section>
 
+        <!-- VIEW 1B: MANUAL UTR PAYMENT APPROVAL QUEUE -->
+        <section id="viewPendingPayments" class="admin-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header">
+              <div>
+                <span class="eyebrow eyebrow-amber">Manual UPI Verification Queue</span>
+                <h2 style="font-size:1.22rem; margin-top:4px;">Pending UTR Payments (Approve or Reject)</h2>
+                <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:4px;">
+                  Every manual UPI UTR submitted by a student or merchant stays in <strong>pending_review</strong> until verified against your bank statement. Approving immediately activates their plan.
+                </p>
+              </div>
+              <button id="refreshPendingPaymentsBtn" type="button" class="btn btn-outline btn-sm">Refresh Queue</button>
+            </div>
+          </div>
+          <div id="pendingPaymentsList" style="display:flex; flex-direction:column; gap:14px;"></div>
+        </section>
+
         <!-- VIEW 2: KYC APPROVAL QUEUE -->
         <section id="viewKycQueue" class="admin-view hidden">
           <div class="panel" style="margin-bottom:18px;">
             <span class="eyebrow eyebrow-emerald">Identity Verification Control</span>
             <h2 style="font-size:1.22rem; margin-top:4px;">KYC Verification Approvals (Students &amp; Merchants)</h2>
             <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:4px;">
-              Review original government ID numbers and uploaded photo proofs submitted through the interactive KYC flowchart. Approving immediately activates the user's Verified Shield Badge and unlocks shifts and UPI transfers.
+              Review masked ID numbers (last 4 digits) and uploaded photo proofs submitted through the KYC flowchart. Approving immediately activates the user's Verified Shield Badge.
             </p>
           </div>
           <div id="kycQueueList" style="display:flex; flex-direction:column; gap:14px;"></div>
+        </section>
+
+        <!-- VIEW 2B: SAFETY & WAGE NOT RECEIVED REPORTS -->
+        <section id="viewSafetyReports" class="admin-view hidden">
+          <div class="panel" style="margin-bottom:18px;">
+            <div class="item-header">
+              <div>
+                <span class="eyebrow eyebrow-amber">Trust &amp; Workplace Safety</span>
+                <h2 style="font-size:1.22rem; margin-top:4px;">Safety &amp; "Wage Not Received" Reports</h2>
+                <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:4px;">
+                  Review complaints filed by students and merchants, suspend offending accounts, and record resolution notes.
+                </p>
+              </div>
+              <button id="refreshSafetyReportsBtn" type="button" class="btn btn-outline btn-sm">Refresh Reports</button>
+            </div>
+          </div>
+          <div id="safetyReportsList" style="display:flex; flex-direction:column; gap:14px;"></div>
         </section>
 
         <!-- VIEW 3: ADMIN-ONLY FREE REGISTRATION (NO CODE BOX ON STUDENT APP) -->
@@ -431,8 +477,8 @@
 
         <!-- VIEW 4: CONTROL STUDENTS & MERCHANTS -->
         <section id="viewUsersControl" class="admin-view hidden">
-          <!-- Admin Direct Passwordless Portal Entry (By Student Name or Shop Name) -->
-          <div class="panel" style="margin-bottom:18px; border-color:rgba(37, 99, 235, 0.35);">
+          <!-- Admin Direct Passwordless Portal Entry (Owner Only · Audited) -->
+          <div id="ownerQuickImpersonateCard" class="panel owner-only-el" style="margin-bottom:18px; border-color:rgba(37, 99, 235, 0.35);">
             <div class="item-header" style="margin-bottom:10px;">
               <div>
                 <span class="eyebrow eyebrow-emerald">Admin Support Access · No User Password Required</span>
@@ -527,7 +573,7 @@
             </button>
           </div>
 
-          <div class="panel">
+          <div class="panel" style="margin-bottom:18px;">
             <h3 style="font-size:1.06rem; margin-bottom:10px;">Authorized Admin Panel Users</h3>
             <div class="sheet-table-wrap">
               <table class="sheet-table">
@@ -544,6 +590,58 @@
                   </tr>
                 </thead>
                 <tbody id="teamMembersTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- OWNER-ONLY TOTP 2FA SETUP -->
+          <div id="ownerTotpCard" class="panel owner-only-el" style="margin-bottom:18px; max-width:860px;">
+            <div class="item-header" style="margin-bottom:10px;">
+              <div>
+                <span class="eyebrow eyebrow-emerald">Owner Second Factor (RFC 6238 TOTP)</span>
+                <h3 style="font-size:1.1rem; margin-top:2px;">Authenticator App 2FA Setup</h3>
+              </div>
+              <span id="ownerTotpStatusBadge" class="status-label">Checking...</span>
+            </div>
+            <p style="font-size:0.83rem; color:var(--text-secondary); margin-bottom:12px;">
+              Protect the Primary Owner account with a real 6-digit authenticator code (Google Authenticator, Authy, or 1Password).
+            </p>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
+              <button id="setupOwnerTotpBtn" type="button" class="btn btn-indigo btn-sm">Generate 2FA Secret</button>
+            </div>
+            <div id="ownerTotpSetupBox" class="notice notice-brand hidden" style="margin-bottom:12px;">
+              <div style="font-size:0.82rem; margin-bottom:6px;">
+                Add this secret key to your authenticator app: <strong id="ownerTotpSecretText" class="mono"></strong>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <input id="ownerTotpConfirmCode" type="text" inputmode="numeric" maxlength="6" class="mono" placeholder="Enter 6-digit code" style="width:180px;" />
+                <button id="enableOwnerTotpBtn" type="button" class="btn btn-emerald btn-sm">Verify &amp; Enable 2FA</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- OWNER-ONLY AUDIT LOGS -->
+          <div id="ownerAuditLogCard" class="panel owner-only-el">
+            <div class="item-header" style="margin-bottom:10px;">
+              <div>
+                <span class="eyebrow">Security Audit Trail</span>
+                <h3 style="font-size:1.06rem; margin-top:2px;">Recent Admin Audit Logs (Impersonation, Payments, Suspensions)</h3>
+              </div>
+              <button id="refreshAuditLogsBtn" type="button" class="btn btn-outline btn-sm">Refresh Logs</button>
+            </div>
+            <div class="sheet-table-wrap" style="max-height:280px; overflow-y:auto;">
+              <table class="sheet-table">
+                <thead>
+                  <tr>
+                    <th>Time (UTC)</th>
+                    <th>Admin</th>
+                    <th>Action</th>
+                    <th>Target</th>
+                    <th>IP Address</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody id="adminAuditLogsBody"></tbody>
               </table>
             </div>
           </div>
@@ -572,6 +670,6 @@
   <script src="/shared/ui.js"></script>
   <script src="/shared/ai_fx.js"></script>
   <script src="/shared/firebase-bundle.js"></script>
-  <script src="js/admin.js?v=2"></script>
+  <script src="js/admin.js?v=3"></script>
 </body>
 </html>

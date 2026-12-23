@@ -1,19 +1,26 @@
-"""Shared SQL helpers, user serializer, auto-renewal engine, QR helper, and FastAPI auth/rate-limit dependencies."""
+"""Shared SQL helpers, user serializer, auto-renewal engine, AI daily quota, admin audit log, block lists, and FastAPI auth/rate-limit dependencies."""
 
 from __future__ import annotations
 
 import base64
 import io
+import json
+import os
 import re
 import secrets
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from backend.config import resolve_configured_owner_email
+from backend.config import (
+    get_ai_global_daily_limit,
+    get_ai_user_daily_limit,
+    is_manual_payment_mode,
+    resolve_configured_owner_email,
+)
 from backend.database import SessionLocal, get_db
 from backend.domain import (
     STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR,
@@ -24,26 +31,36 @@ from backend.domain import (
     generate_student_referral_code,
     pick_next_global_referral_reset_threshold,
 )
-from backend.kyc import (
-    load_user_kyc_documents,
-    mask_aadhaar,
-    mask_driving_license,
-    mask_pan,
+from backend.kyc import load_user_kyc_documents
+from backend.models import (
+    AdminAuditLog,
+    AdminSettings,
+    AdminTeamMember,
+    AiDailyUsage,
+    User,
+    UserBlock,
+    WalletTransaction,
 )
-from backend.models import AdminSettings, AdminTeamMember, User, WalletTransaction
 from backend.security import SlidingWindowRateLimiter, decode_jwt_token, sanitize_json_payload
 
-# Security Rule #11: Brute-force login attempts (>20/min) -> HTTP 429 Too Many Requests
 auth_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=20)
 admin_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=15)
 payment_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=20)
-ai_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=35)
+otp_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=10)
+ai_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=30)
 
 
 def client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if fwd:
-        return fwd
+    """Resolve client IP safely; only trust X-Forwarded-For when TRUST_PROXY=true."""
+    if os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes"):
+        raw_xff = request.headers.get("x-forwarded-for", "")
+        if raw_xff:
+            parts = [p.strip() for p in raw_xff.split(",") if p.strip()]
+            if parts:
+                # Take the first hop added by the trusted reverse proxy chain
+                candidate = parts[0]
+                if re.fullmatch(r"[0-9a-fA-F:.]{3,45}", candidate):
+                    return candidate
     return request.client.host if request.client else "local"
 
 
@@ -55,6 +72,102 @@ def enforce_rate_limit(limiter: SlidingWindowRateLimiter, request: Request, labe
             detail=f"Too many requests on {label}. Please wait {retry}s before trying again.",
             headers={"Retry-After": str(retry)},
         )
+
+
+def enforce_ai_daily_quota(db: Session, user_id: int, endpoint: str) -> None:
+    """Enforce persistent per-user daily limit and global daily cap on AI endpoints."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    user_cap = get_ai_user_daily_limit()
+    global_cap = get_ai_global_daily_limit()
+
+    global_used = int(
+        db.scalar(
+            select(func.coalesce(func.sum(AiDailyUsage.request_count), 0)).where(
+                AiDailyUsage.usage_date == today
+            )
+        )
+        or 0
+    )
+    if global_used >= global_cap:
+        raise HTTPException(
+            status_code=429,
+            detail="Daily AI service capacity reached across the platform. Please try again tomorrow.",
+        )
+
+    user_used = int(
+        db.scalar(
+            select(func.coalesce(func.sum(AiDailyUsage.request_count), 0)).where(
+                AiDailyUsage.usage_date == today,
+                AiDailyUsage.user_id == user_id,
+            )
+        )
+        or 0
+    )
+    if user_used >= user_cap:
+        raise HTTPException(
+            status_code=429,
+            detail=f"You have reached your daily AI limit ({user_cap} requests/day). Please try again tomorrow.",
+        )
+
+    row = db.scalar(
+        select(AiDailyUsage).where(
+            AiDailyUsage.usage_date == today,
+            AiDailyUsage.user_id == user_id,
+            AiDailyUsage.endpoint == endpoint,
+        )
+    )
+    if not row:
+        row = AiDailyUsage(
+            usage_date=today,
+            user_id=user_id,
+            endpoint=endpoint,
+            request_count=1,
+            updated_at=datetime.now(timezone.utc),
+        )
+        db.add(row)
+    else:
+        row.request_count = int(row.request_count or 0) + 1
+        row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+def log_admin_audit(
+    db: Session,
+    actor_email: str,
+    actor_role: str,
+    action: str,
+    request: Request | None = None,
+    target_user_id: int | None = None,
+    target_label: str | None = None,
+    details: dict[str, Any] | None = None,
+) -> AdminAuditLog:
+    entry = AdminAuditLog(
+        actor_email=str(actor_email or "").strip().lower(),
+        actor_role=str(actor_role or "unknown").strip(),
+        action=str(action or "unknown").strip(),
+        target_user_id=target_user_id,
+        target_label=(str(target_label)[:200] if target_label else None),
+        ip_address=(client_ip(request) if request is not None else None),
+        details_json=json.dumps(details or {}, ensure_ascii=False),
+    )
+    db.add(entry)
+    return entry
+
+
+def get_blocked_user_ids(db: Session, user_id: int) -> set[int]:
+    """Return all user IDs that this user has blocked or who have blocked this user."""
+    rows = db.scalars(
+        select(UserBlock).where(
+            or_(UserBlock.blocker_user_id == user_id, UserBlock.blocked_user_id == user_id)
+        )
+    ).all()
+    blocked: set[int] = set()
+    for row in rows:
+        if row.blocker_user_id == user_id:
+            blocked.add(int(row.blocked_user_id))
+        else:
+            blocked.add(int(row.blocker_user_id))
+    return blocked
 
 
 async def read_json_body(request: Request) -> dict[str, Any]:
@@ -113,7 +226,7 @@ def get_or_init_admin_settings(db: Session) -> AdminSettings:
     if not settings:
         settings = AdminSettings(
             id=1,
-            owner_email=resolve_configured_owner_email(),
+            owner_email=resolve_configured_owner_email() or "unconfigured@invalid.local",
             free_registration_test_mode=False,
             free_test_auto_kyc=False,
             total_platform_referrals=0,
@@ -137,7 +250,7 @@ def is_account_subscription_active(user: User) -> bool:
 
 
 def is_merchant_vacancy_suspended(user: User, now: datetime | None = None) -> bool:
-    if user.permanently_banned or user.account_suspended:
+    if user.permanently_banned or user.account_suspended or user.deleted_at is not None:
         return True
     if not user.vacancy_suspended_until:
         return False
@@ -192,6 +305,7 @@ def serialize_user(user: User) -> dict[str, Any]:
     ref_code = user.referral_code or (
         generate_student_referral_code(user.id, user.phone) if user.role == "student" else None
     )
+    kyc_docs = load_user_kyc_documents(user)
 
     return {
         "id": user.id,
@@ -233,6 +347,7 @@ def serialize_user(user: User) -> dict[str, Any]:
             2,
         ),
         "pocket_shift_credits": credits,
+        "manual_payment_mode": is_manual_payment_mode(),
         "referral_wallet_breakdown": (
             calculate_student_referral_wallet_breakdown(credits) if user.role == "student" else None
         ),
@@ -253,9 +368,10 @@ def serialize_user(user: User) -> dict[str, Any]:
         "pocket_goal": round(float(user.pocket_goal or 3000.0), 2),
         "upi_outgoing_volume": outgoing_vol,
         "business_name": user.business_name,
-        "aadhaar_number": mask_aadhaar(user.aadhaar_number),
-        "pan_number": mask_pan(user.pan_number),
-        "driving_license": mask_driving_license(user.driving_license),
+        "aadhaar_number": kyc_docs["aadhaar"]["masked_number"],
+        "pan_number": kyc_docs["pan"]["masked_number"],
+        "driving_license": kyc_docs["driving_license"]["masked_number"],
+        "kyc_masked_number": user.kyc_masked_number,
         "kyc_selected_doc_type": user.kyc_selected_doc_type,
         "has_kyc_photo_proof": bool(user.kyc_photo_proof_file),
         "kyc_photo_proof_uploaded_at": to_iso_z(user.kyc_photo_proof_uploaded_at),
@@ -267,7 +383,10 @@ def serialize_user(user: User) -> dict[str, Any]:
         "kyc_submitted_at": to_iso_z(user.kyc_submitted_at),
         "kyc_verified_at": to_iso_z(user.kyc_verified_at),
         "kyc_review_note": user.kyc_review_note,
-        "kyc_documents": load_user_kyc_documents(user),
+        "kyc_documents": kyc_docs,
+        "has_resume": bool(getattr(user, "resume_file", None)),
+        "resume_filename": getattr(user, "resume_filename", None),
+        "resume_uploaded_at": to_iso_z(getattr(user, "resume_uploaded_at", None)),
         "account_suspended": bool(user.account_suspended),
         "permanently_banned": bool(user.permanently_banned),
         "violation_strike_count": max(0, int(user.violation_strike_count or 0)),
@@ -285,7 +404,7 @@ def process_due_student_monthly_renewal(
     force: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    if user.role != "student":
+    if user.role != "student" or user.deleted_at is not None:
         return {"renewed": False, "reason": "not_due", "split": None}
     if user.subscription_waived_by_admin:
         return {"renewed": False, "reason": "waived", "split": None}
@@ -381,6 +500,23 @@ def _extract_bearer(request: Request) -> str | None:
     return token or None
 
 
+def get_optional_current_user(request: Request, db: Session = Depends(get_db)) -> User | None:
+    token = _extract_bearer(request)
+    if not token:
+        return None
+    payload = decode_jwt_token(token)
+    if not payload or payload.get("scope") == "owner_admin_vault":
+        return None
+    try:
+        user_id = int(payload.get("sub", ""))
+    except (TypeError, ValueError):
+        return None
+    user = db.get(User, user_id)
+    if not user or user.deleted_at is not None or user.permanently_banned or user.account_suspended:
+        return None
+    return user
+
+
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     token = _extract_bearer(request)
     if not token:
@@ -393,7 +529,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     except (TypeError, ValueError):
         raise HTTPException(status_code=401, detail="Invalid or expired session")
     user = db.get(User, user_id)
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(status_code=401, detail="User not found")
     if user.permanently_banned or user.account_suspended:
         raise HTTPException(
@@ -411,7 +547,8 @@ def resolve_admin_role(db: Session, email: str) -> str | None:
     clean = str(email or "").strip().lower()
     if not clean:
         return None
-    if clean == resolve_configured_owner_email():
+    owner_email = resolve_configured_owner_email()
+    if owner_email and clean == owner_email:
         return "owner"
     member = db.scalar(
         select(AdminTeamMember).where(AdminTeamMember.email == clean, AdminTeamMember.active.is_(True))
@@ -420,7 +557,7 @@ def resolve_admin_role(db: Session, email: str) -> str | None:
 
 
 def get_current_admin(request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
-    """Security Rule #9: Missing/invalid token -> 401; valid student/merchant JWT or non-admin -> 403 Forbidden."""
+    """Missing/invalid token -> 401; valid student/merchant JWT or non-admin -> 403 Forbidden."""
     token = _extract_bearer(request)
     if not token:
         raise HTTPException(status_code=401, detail="Admin Panel authentication required.")
@@ -441,6 +578,6 @@ def get_current_admin(request: Request, db: Session = Depends(get_db)) -> dict[s
 def require_primary_owner(admin: dict[str, str] = Depends(get_current_admin)) -> dict[str, str]:
     if admin["role"] != "owner":
         raise HTTPException(
-            status_code=403, detail="Only the Primary Owner can manage Admin Team access."
+            status_code=403, detail="Only the Primary Owner can perform this action."
         )
     return admin

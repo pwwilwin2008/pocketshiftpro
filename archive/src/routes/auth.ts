@@ -8,7 +8,13 @@ import {
   generateStudentReferralCode,
   matchFreeRegistrationPass,
 } from "../domain.ts";
-import { checkOrConfirmKycProviderStatus, submitKycVerification } from "../kyc.ts";
+import {
+  checkOrConfirmKycProviderStatus,
+  deleteStudentResumePdf,
+  readStudentResumePdf,
+  submitKycVerification,
+  validateAndSaveStudentResumePdf,
+} from "../kyc.ts";
 import {
   ADMIN_OWNER_EMAIL,
   createRateLimiter,
@@ -939,5 +945,126 @@ authRouter.post(
       kyc_verified: user.kyc_verified,
       user: serializeUser(user),
     });
+  }
+);
+
+authRouter.post(
+  "/student-resume",
+  requireAuth,
+  authRateLimit,
+  (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    if (user.role !== "student") {
+      res.status(403).json({ detail: "Only student accounts can upload a student resume." });
+      return;
+    }
+    if (!user.registration_completed) {
+      res.status(403).json({ detail: "Complete your student registration first." });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const resumeDataUrl = String(body.resume_data_url || body.pdf_data_url || "").trim();
+    const originalFilename = String(
+      body.file_name || body.filename || "student_resume.pdf"
+    ).trim();
+
+    if (!resumeDataUrl) {
+      res.status(400).json({ detail: "Please select a valid PDF resume (.pdf) to upload." });
+      return;
+    }
+
+    const saved = validateAndSaveStudentResumePdf(user.id, resumeDataUrl, originalFilename);
+    if (!saved.ok || !saved.fileName) {
+      res.status(400).json({ detail: saved.error || "Invalid PDF resume file." });
+      return;
+    }
+
+    const oldFile = user.resume_file || null;
+    user.resume_file = saved.fileName;
+    user.resume_filename = String(saved.displayName || "student_resume.pdf").slice(0, 180);
+    user.resume_uploaded_at = new Date().toISOString();
+    saveStoreToDisk();
+
+    if (oldFile && oldFile !== user.resume_file) {
+      deleteStudentResumePdf(oldFile);
+    }
+
+    res.json({
+      message:
+        "Mandatory PDF resume uploaded! Merchants will automatically receive your resume whenever you apply for shifts.",
+      has_resume: true,
+      resume_filename: user.resume_filename,
+      user: serializeUser(user),
+    });
+  }
+);
+
+authRouter.get(
+  "/student-resume/:student_id",
+  requireAuth,
+  (req: AuthenticatedRequest, res: Response) => {
+    const user = req.currentUser!;
+    const studentId = Number.parseInt(String(req.params.student_id), 10);
+    const student = Number.isFinite(studentId) ? store.users.get(studentId) : undefined;
+    if (!student || student.role !== "student") {
+      res.status(404).json({ detail: "Student resume not found." });
+      return;
+    }
+
+    let allowed = false;
+    if (user.role === "student" && user.id === student.id) {
+      allowed = true;
+    } else if (user.role === "shopkeeper") {
+      for (const shift of store.shifts.values()) {
+        if (shift.shopkeeper_id !== user.id) continue;
+        if (shift.assigned_student_id === student.id) {
+          allowed = true;
+          break;
+        }
+      }
+      if (!allowed) {
+        for (const app of store.applications.values()) {
+          if (app.student_id !== student.id) continue;
+          const shift = store.shifts.get(app.shift_id);
+          if (shift && shift.shopkeeper_id === user.id) {
+            allowed = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!allowed) {
+      res.status(403).json({
+        detail: "Access denied: You can only view resumes of students who applied to your posted shifts.",
+      });
+      return;
+    }
+
+    if (!student.resume_file) {
+      res.status(404).json({ detail: "This student has not uploaded a PDF resume yet." });
+      return;
+    }
+
+    const loaded = readStudentResumePdf(student.resume_file);
+    if (!loaded) {
+      res.status(404).json({ detail: "Resume PDF file is unavailable in storage." });
+      return;
+    }
+
+    let dlName = String(student.resume_filename || `student_${student.id}_resume.pdf`).replace(
+      /[^A-Za-z0-9._ -]+/g,
+      "_"
+    );
+    if (!dlName.toLowerCase().endsWith(".pdf")) {
+      dlName += ".pdf";
+    }
+
+    res.setHeader("Content-Type", loaded.mime);
+    res.setHeader("Content-Disposition", `inline; filename="${dlName}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(loaded.buffer);
   }
 );

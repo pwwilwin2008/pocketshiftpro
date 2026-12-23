@@ -1,4 +1,4 @@
-"""Centralized configuration, SQL URL normalization, CORS allowlist, and shared constants."""
+"""Centralized configuration, production startup validation, SQL URL normalization, CORS allowlist, and shared constants."""
 
 from __future__ import annotations
 
@@ -14,6 +14,14 @@ DEFAULT_ADMIN_OWNER_EMAIL = "wilwin2008pw@gmail.com"
 ANNUAL_SUBSCRIPTION_DAYS = 365
 MONTHLY_SUBSCRIPTION_DAYS = 30
 MONTHLY_UPI_FREE_LIMIT_INR = 10_000.0
+
+ADMIN_JWT_EXPIRE_SECONDS = 60 * 60 * 2  # 2 hours
+ADMIN_LOCKOUT_MAX_ATTEMPTS = 5
+ADMIN_LOCKOUT_MINUTES = 15
+
+ARRIVAL_OTP_TTL_MINUTES = 30
+ARRIVAL_OTP_MAX_ATTEMPTS = 5
+ARRIVAL_OTP_LOCKOUT_MINUTES = 15
 
 SUPPORTED_26_LANGUAGES: dict[str, str] = {
     "en": "English",
@@ -54,18 +62,78 @@ def get_data_dir() -> Path:
 
 def is_production() -> bool:
     return (
-        os.environ.get("NODE_ENV", "").strip().lower() == "production"
-        or os.environ.get("RENDER", "").strip().lower() == "true"
+        os.environ.get("APP_ENV", "").strip().lower() == "production"
         or os.environ.get("PYTHON_ENV", "").strip().lower() == "production"
+        or os.environ.get("NODE_ENV", "").strip().lower() == "production"
     )
 
 
+def is_manual_payment_mode() -> bool:
+    """True when Razorpay keys are not configured (manual UPI review mode)."""
+    key_id = os.environ.get("RAZORPAY_KEY_ID", "").strip()
+    key_secret = os.environ.get("RAZORPAY_KEY_SECRET", "").strip()
+    return not (key_id and key_secret)
+
+
+def get_ai_user_daily_limit() -> int:
+    try:
+        return max(1, int(os.environ.get("AI_USER_DAILY_LIMIT", "40").strip() or "40"))
+    except ValueError:
+        return 40
+
+
+def get_ai_global_daily_limit() -> int:
+    try:
+        return max(1, int(os.environ.get("AI_GLOBAL_DAILY_LIMIT", "1000").strip() or "1000"))
+    except ValueError:
+        return 1000
+
+
+def _is_valid_email(value: str) -> bool:
+    return bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value.strip()))
+
+
+def validate_production_config() -> None:
+    """Refuse to start in production if mandatory security/database environment variables are missing or weak."""
+    if not is_production():
+        return
+
+    errors: list[str] = []
+
+    secret_key = os.environ.get("SECRET_KEY", "").strip()
+    if len(secret_key) < 40:
+        errors.append("SECRET_KEY must be set and at least 40 characters long in production.")
+
+    admin_passcode = os.environ.get("ADMIN_PASSCODE", "").strip()
+    if len(admin_passcode) < 12:
+        errors.append("ADMIN_PASSCODE must be set and at least 12 characters long in production.")
+
+    owner_email = os.environ.get("ADMIN_OWNER_EMAIL", "").strip().lower()
+    if not owner_email or not _is_valid_email(owner_email):
+        errors.append("ADMIN_OWNER_EMAIL must be set to a valid email address in production.")
+
+    db_url = os.environ.get("DATABASE_URL", "").strip()
+    if not db_url:
+        errors.append("DATABASE_URL must be set to a PostgreSQL connection string in production.")
+    elif db_url.lower().startswith("sqlite"):
+        errors.append("SQLite DATABASE_URL is forbidden in production. Configure PostgreSQL (Neon).")
+    elif not db_url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+        errors.append("DATABASE_URL must use a PostgreSQL scheme (postgresql://) in production.")
+
+    if errors:
+        raise RuntimeError("Refusing to start in production due to missing/invalid configuration:\n- " + "\n- ".join(errors))
+
+
 def normalize_database_url(raw_url: str | None = None) -> str:
-    """Normalize Render PostgreSQL URLs to SQLAlchemy psycopg3 format; fallback to local SQLite."""
+    """Normalize PostgreSQL URLs to SQLAlchemy psycopg3 format; allow SQLite fallback ONLY outside production."""
     candidate = (raw_url if raw_url is not None else os.environ.get("DATABASE_URL", "")).strip()
     if not candidate:
+        if is_production():
+            raise RuntimeError("DATABASE_URL is required in production (SQLite fallback is disabled).")
         db_file = get_data_dir() / "pocketshift.db"
         return f"sqlite:///{db_file.as_posix()}"
+    if candidate.lower().startswith("sqlite") and is_production():
+        raise RuntimeError("SQLite DATABASE_URL is forbidden in production.")
     if candidate.startswith("postgres://"):
         return "postgresql+psycopg://" + candidate[len("postgres://") :]
     if candidate.startswith("postgresql://") and "+psycopg" not in candidate:
@@ -74,9 +142,12 @@ def normalize_database_url(raw_url: str | None = None) -> str:
 
 
 def resolve_configured_owner_email(raw_env: str | None = None) -> str:
+    """Resolve Primary Owner admin email. In production, NEVER falls back to a hardcoded default."""
     value = (raw_env if raw_env is not None else os.environ.get("ADMIN_OWNER_EMAIL", "")).strip().lower()
-    if re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+    if _is_valid_email(value):
         return value
+    if is_production():
+        return ""
     return DEFAULT_ADMIN_OWNER_EMAIL
 
 
@@ -103,20 +174,33 @@ def mask_phone(phone: str) -> str:
     return f"{digits[:2]}****{digits[-4:]}"
 
 
+def get_allowed_origins_list(extra_csv: str | None = None) -> list[str]:
+    csv_val = extra_csv if extra_csv is not None else os.environ.get("ALLOWED_ORIGINS", "")
+    origins: list[str] = []
+    for item in csv_val.split(","):
+        cleaned = item.strip().rstrip("/")
+        if cleaned and cleaned != "*":
+            origins.append(cleaned)
+    return origins
+
+
 def is_origin_allowed(origin: str | None, extra_csv: str | None = None) -> bool:
-    """Strict CORS validator — never uses wildcard with credentials."""
+    """Strict CORS validator. In production, ONLY origins listed in ALLOWED_ORIGINS are permitted."""
     if not origin:
         return True
     cleaned = origin.strip().rstrip("/")
     if not cleaned:
         return True
 
-    if cleaned.startswith(("capacitor://", "ionic://")):
+    allowed_set = set(get_allowed_origins_list(extra_csv))
+    if cleaned in allowed_set:
         return True
 
-    csv_val = extra_csv if extra_csv is not None else os.environ.get("ALLOWED_ORIGINS", "")
-    extra_origins = {item.strip().rstrip("/") for item in csv_val.split(",") if item.strip()}
-    if cleaned in extra_origins:
+    if is_production():
+        return False
+
+    # Development / local testing convenience only
+    if cleaned.startswith(("capacitor://", "ionic://")):
         return True
 
     try:
@@ -128,18 +212,7 @@ def is_origin_allowed(origin: str | None, extra_csv: str | None = None) -> bool:
         return False
 
     host = parsed.hostname.lower()
-    if host in ("localhost", "127.0.0.1"):
-        return True
-
-    trusted_suffixes = (
-        ".onrender.com",
-        ".run.app",
-        ".googleusercontent.com",
-        ".web.app",
-        ".firebaseapp.com",
-        ".up.railway.app",
-    )
-    return any(host.endswith(suffix) for suffix in trusted_suffixes)
+    return host in ("localhost", "127.0.0.1")
 
 
 def compute_annual_window(now: datetime | None = None) -> tuple[datetime, datetime]:

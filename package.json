@@ -4,13 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch server.ts",
+    "dev": "tsx watch archive/server.ts",
     "build": "tsc --noEmit",
-    "build:bundle": "esbuild src/firebase-browser.ts --bundle --format=iife --minify --outfile=shared/firebase-bundle.js",
+    "build:bundle": "esbuild archive/src/firebase-browser.ts --bundle --format=iife --minify --outfile=shared/firebase-bundle.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/logic.test.ts firestore.rules.test.ts",
-    "start": "node server.ts",
-    "start:admin": "node admin_server.ts",
+    "test": "tsx --test archive/src/logic.test.ts firestore.rules.test.ts",
+    "start": "node archive/server.ts",
+    "start:admin": "node archive/admin_server.ts",
     "mobile:sync": "node mobile_capacitor/sync_mobile_apps.mjs && node mobile_capacitor/sync_mobile_apps.mjs admin"
   },
   "dependencies": {
@@ -37,6 +37,7 @@
     "jsqr": "^1.4.0",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",
+    "tesseract.js": "^7.0.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },

@@ -735,4 +735,79 @@ export async function analyzeShopComplaintWithAi(
   }
 }
 
+export interface GeminiChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export const POCKETSHIFT_GEMINI_CHAT_SYSTEM_PROMPT =
+  "You are PocketShift AI, a friendly, clear, and concise assistant for India's student part-time shift " +
+  "marketplace. Help students find verified shifts, understand Arrival OTP & Direct Bank UPI payouts, " +
+  "complete KYC & PDF resume onboarding, and help merchants post shifts and review work progress.";
+
+export function sanitizeGeminiChatMessages(raw: unknown): GeminiChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const cleaned: GeminiChatMessage[] = [];
+  let totalChars = 0;
+  for (const item of raw.slice(-25)) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as { role?: unknown; content?: unknown };
+    const role = rec.role === "assistant" ? "assistant" : rec.role === "user" ? "user" : null;
+    if (!role) continue;
+    const content = typeof rec.content === "string" ? rec.content.trim().slice(0, 4000) : "";
+    if (!content) continue;
+    if (totalChars + content.length > 24000) break;
+    totalChars += content.length;
+    cleaned.push({ role, content });
+  }
+  return cleaned;
+}
+
+export async function runPocketShiftGeminiChat(
+  messagesInput: unknown
+): Promise<{ text: string; provider: string; model: string }> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    const err = new Error(
+      "GEMINI_API_KEY is not configured. Check your API key in Settings > Secrets."
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const messages = sanitizeGeminiChatMessages(messagesInput);
+  if (messages.length === 0) {
+    const err = new Error("Please enter a message.") as Error & { statusCode?: number };
+    err.statusCode = 400;
+    throw err;
+  }
+
+  try {
+    const interactionInput =
+      messages.length === 1 && messages[0].role === "user"
+        ? messages[0].content
+        : messages.map((m) => ({
+            type: m.role === "assistant" ? ("model_output" as const) : ("user_input" as const),
+            content: [{ type: "text" as const, text: m.content }],
+          }));
+
+    const interaction = await ai.interactions.create({
+      model: MODEL_FAST,
+      input: interactionInput,
+      system_instruction: POCKETSHIFT_GEMINI_CHAT_SYSTEM_PROMPT,
+      store: false,
+    });
+
+    return {
+      text: (interaction.output_text ?? "").trim(),
+      provider: "gemini",
+      model: MODEL_FAST,
+    };
+  } catch (err) {
+    const friendly = formatGeminiError(err);
+    const failErr = new Error(friendly) as Error & { statusCode?: number };
+    failErr.statusCode = /quota|RESOURCE_EXHAUSTED|429/i.test(friendly) ? 429 : 502;
+    throw failErr;
+  }
+}
 

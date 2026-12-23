@@ -151,6 +151,13 @@
     document.getElementById("mobileMenuBtn").classList.add("hidden");
   }
 
+  function applyRoleVisibility() {
+    const isOwner = currentAdminRole === "owner";
+    document.querySelectorAll(".owner-only-el").forEach((el) => {
+      el.classList.toggle("hidden", !isOwner);
+    });
+  }
+
   function showDashboard(ownerEmail, role) {
     document.getElementById("adminAuthSection").classList.add("hidden");
     document.getElementById("adminDashboardSection").classList.remove("hidden");
@@ -159,6 +166,7 @@
     document.getElementById("mobileMenuBtn").classList.remove("hidden");
     if (role) currentAdminRole = role;
     if (ownerEmail) currentAdminEmail = ownerEmail;
+    applyRoleVisibility();
     const badge = document.getElementById("adminOwnerBadge");
     if (badge) {
       const roleTag = currentAdminRole === "team" ? "Admin Team" : "Primary Owner";
@@ -238,7 +246,7 @@
             ? {
                 proofUrl: u.photo_proof_url,
                 title: `${u.name} · ${String(u.kyc_selected_doc_type || "ID").toUpperCase()}`,
-                meta: `Original ID: ${u.kyc_original_number || u.kyc_masked_number || "N/A"} · Phone: ${u.phone}`,
+                meta: `Masked ID: ${u.kyc_masked_number || "N/A"} · Phone: ${u.phone}`,
               }
             : "None",
           u.kyc_status,
@@ -255,14 +263,14 @@
         key: "kyc",
         number: "Sheet 2",
         heading: "KYC Verification Submissions & Photo Proofs",
-        subtitle: "Original government ID numbers (Aadhaar, PAN, Driving Licence), photo proofs, provider refs, and admin approvals.",
+        subtitle: "Masked government ID numbers (last 4 digits only), photo proofs, provider refs, and admin approvals.",
         columns: [
           "User ID",
           "Name",
           "Role",
           "Phone",
           "Chosen ID",
-          "Original Number",
+          "Masked ID (Last 4)",
           "Photo Proof",
           "Provider Ref",
           "Status",
@@ -276,12 +284,12 @@
           k.role === "shopkeeper" ? "Merchant" : "Student",
           k.phone,
           String(k.doc_type || "").toUpperCase(),
-          k.original_number || "—",
+          k.masked_number || "—",
           k.has_photo_proof && k.photo_proof_url
             ? {
                 proofUrl: k.photo_proof_url,
                 title: `${k.user_name} · ${String(k.doc_type || "ID").toUpperCase()}`,
-                meta: `Original ID: ${k.original_number || "N/A"} · Ref: ${k.provider_ref || "N/A"}`,
+                meta: `Masked ID: ${k.masked_number || "N/A"} · Ref: ${k.provider_ref || "N/A"}`,
               }
             : "None",
           k.provider_ref || "—",
@@ -763,7 +771,7 @@
           `Hello ${k.user_name}, this is PocketShift Verification Admin regarding your ${k.doc_type} KYC submission.`
         );
         const proofTitle = `${k.user_name} · ${String(k.doc_type || "ID").replace(/_/g, " ").toUpperCase()}`;
-        const proofMeta = `Original ID: ${k.original_number || "N/A"} · Ref: ${k.provider_ref || "N/A"}`;
+        const proofMeta = `Masked ID: ${k.masked_number || "N/A"} · Ref: ${k.provider_ref || "N/A"}`;
         const photoProofBlock =
           k.has_photo_proof && k.photo_proof_url
             ? `<div style="display:flex; align-items:center; gap:12px;">
@@ -810,9 +818,9 @@
               )}</div>
             </div>
             <div>
-              <div class="kpi-label">Original ID Number (Owner Eyes Only)</div>
+              <div class="kpi-label">Masked ID (Last 4 Digits)</div>
               <div class="mono" style="font-weight:800; font-size:0.95rem; color:var(--emerald);">${window.escapeHtml(
-                k.original_number || "N/A"
+                k.masked_number || "N/A"
               )}</div>
             </div>
             <div>
@@ -913,7 +921,13 @@
           "",
           `Hello ${u.name}, this is PocketShift Support.`
         );
-        const grantFreeBtn = `<button type="button" class="btn btn-primary btn-sm grant-free-btn" data-user-id="${u.id}">Grant Free 365d Pass (₹0)</button>`;
+        const isOwner = currentAdminRole === "owner";
+        const grantFreeBtn = isOwner
+          ? `<button type="button" class="btn btn-primary btn-sm grant-free-btn" data-user-id="${u.id}">Grant Free 365d Pass (₹0)</button>`
+          : "";
+        const impersonateBtn = isOwner
+          ? `<button type="button" class="btn btn-indigo btn-sm impersonate-user-btn" data-user-id="${u.id}">Enter ${u.role === "shopkeeper" ? "Merchant" : "Student"} Portal</button>`
+          : "";
         return `
         <article class="item-card">
           <div class="item-header">
@@ -935,9 +949,7 @@
               </div>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-              <button type="button" class="btn btn-indigo btn-sm impersonate-user-btn" data-user-id="${u.id}">
-                Enter ${u.role === "shopkeeper" ? "Merchant" : "Student"} Portal
-              </button>
+              ${impersonateBtn}
               ${contactHtml}
               ${grantFreeBtn}
               <button type="button" class="btn ${u.account_suspended ? "btn-emerald" : "btn-danger"} btn-sm toggle-suspend-btn" data-user-id="${u.id}">
@@ -1062,6 +1074,17 @@
       document.getElementById("sidebarPendingKyc").textContent = String(s.pending_kyc_count || 0);
       document.getElementById("sidebarTotalUsers").textContent = String(s.total_users || 0);
 
+      const badgePendingPay = document.getElementById("sidebarPendingPayments");
+      if (badgePendingPay) badgePendingPay.textContent = String(s.pending_payments_count || 0);
+      const badgeOpenSafety = document.getElementById("sidebarOpenSafety");
+      if (badgeOpenSafety) badgeOpenSafety.textContent = String(s.open_safety_reports || 0);
+      const totpBadge = document.getElementById("ownerTotpStatusBadge");
+      if (totpBadge) {
+        const enabled = Boolean(data.owner_totp_enabled);
+        totpBadge.textContent = enabled ? "2FA ENABLED" : "Not Enabled";
+        totpBadge.className = `status-label ${enabled ? "verified" : "pending"}`;
+      }
+      applyRoleVisibility();
       updateDateRangeBadge();
       renderSavedSnapshots();
       renderMasterSpreadsheet();
@@ -1069,6 +1092,11 @@
       renderKycQueue();
       renderUsersControl();
       renderTeamAccess();
+      await Promise.all([
+        loadPendingPayments(),
+        loadSafetyReports(),
+        currentAdminRole === "owner" ? loadAuditLogs() : Promise.resolve(),
+      ]);
       updateCloudStatusBanner();
       if (autoSync) {
         await autoSyncFirestoreIfSignedIn();
@@ -1102,6 +1130,225 @@
       if (throwOnError) throw err;
       return null;
     }
+  }
+
+  // --- PENDING MANUAL UTR PAYMENTS QUEUE ---
+  async function loadPendingPayments() {
+    const listEl = document.getElementById("pendingPaymentsList");
+    if (!listEl || !adminToken) return;
+    try {
+      const data = await apiFetch("/api/admin/payments/pending", { headers: authHeaders() });
+      const items = data.orders || [];
+      const sideBadge = document.getElementById("sidebarPendingPayments");
+      if (sideBadge) sideBadge.textContent = String(items.length);
+      if (!items.length) {
+        listEl.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No pending UTR payments right now. Submitted manual UPI payments appear here for approval.</p></div>`;
+        return;
+      }
+      listEl.innerHTML = items
+        .map((p) => {
+          const submittedAt = String(p.submitted_at || p.created_at || "").replace("T", " ").slice(0, 19);
+          return `
+          <article class="item-card">
+            <div class="item-header">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <h4 style="font-size:1.05rem;">${window.escapeHtml(p.user_name || "User")}</h4>
+                  <span class="status-label brand">${p.user_role === "shopkeeper" ? "Merchant" : "Student"}</span>
+                  <span class="status-label pending">pending_review</span>
+                </div>
+                <div style="font-size:0.83rem; color:var(--text-secondary); margin-top:4px;">
+                  Phone: <strong class="mono">${window.escapeHtml(p.user_phone || "—")}</strong>
+                  · Purpose: <strong>${window.escapeHtml(p.purpose || "subscription")}</strong>
+                  · Submitted: <span class="mono">${window.escapeHtml(submittedAt)} UTC</span>
+                </div>
+              </div>
+              <div class="mono" style="font-size:1.3rem; font-weight:800; color:var(--emerald);">₹${Number(p.amount || 0).toFixed(0)}</div>
+            </div>
+            <div class="grid-3" style="background:var(--bg-canvas-alt); border:1px solid var(--border-subtle); border-radius:10px; padding:10px 14px; margin:10px 0;">
+              <div>
+                <div class="kpi-label">12-Digit UTR Number</div>
+                <div class="mono" style="font-weight:800; color:var(--brand-primary); font-size:0.96rem;">${window.escapeHtml(p.utr_number || "—")}</div>
+              </div>
+              <div>
+                <div class="kpi-label">Order ID</div>
+                <div class="mono" style="font-size:0.84rem;">${window.escapeHtml(p.order_id)}</div>
+              </div>
+              <div>
+                <div class="kpi-label">UPI App / Sender</div>
+                <div class="mono" style="font-size:0.84rem;">${window.escapeHtml(p.upi_app || "UPI")} ${p.sender_upi_id ? `· ${window.escapeHtml(p.sender_upi_id)}` : ""}</div>
+              </div>
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+              <input type="text" id="payReviewNote_${window.escapeHtml(p.order_id)}" placeholder="Optional verification note or rejection reason" style="flex:1; min-width:210px;" />
+              <button type="button" class="btn btn-emerald btn-sm approve-utr-btn" data-order-id="${window.escapeHtml(p.order_id)}">
+                Approve &amp; Activate Plan
+              </button>
+              <button type="button" class="btn btn-danger btn-sm reject-utr-btn" data-order-id="${window.escapeHtml(p.order_id)}">
+                Reject UTR
+              </button>
+            </div>
+          </article>`;
+        })
+        .join("");
+
+      listEl.querySelectorAll(".approve-utr-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const oid = btn.dataset.orderId;
+          const note = (document.getElementById(`payReviewNote_${oid}`)?.value || "").trim();
+          btn.disabled = true;
+          try {
+            const resp = await apiFetch(`/api/admin/payments/${encodeURIComponent(oid)}/approve`, {
+              method: "POST",
+              headers: authHeaders(),
+              body: JSON.stringify({ note }),
+            });
+            window.psToast(resp.message || "Payment approved and plan activated.", "success");
+            await loadOverview();
+          } catch (err) {
+            window.psToast(err.message, "error");
+            btn.disabled = false;
+          }
+        });
+      });
+
+      listEl.querySelectorAll(".reject-utr-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const oid = btn.dataset.orderId;
+          const reason = (document.getElementById(`payReviewNote_${oid}`)?.value || "").trim() || "UTR not found in bank statement.";
+          btn.disabled = true;
+          try {
+            const resp = await apiFetch(`/api/admin/payments/${encodeURIComponent(oid)}/reject`, {
+              method: "POST",
+              headers: authHeaders(),
+              body: JSON.stringify({ reason }),
+            });
+            window.psToast(resp.message || "Payment order rejected.", "warning");
+            await loadOverview();
+          } catch (err) {
+            window.psToast(err.message, "error");
+            btn.disabled = false;
+          }
+        });
+      });
+    } catch {}
+  }
+
+  // --- SAFETY & WAGE NOT RECEIVED REPORTS ---
+  async function loadSafetyReports() {
+    const listEl = document.getElementById("safetyReportsList");
+    if (!listEl || !adminToken) return;
+    try {
+      const data = await apiFetch("/api/admin/safety-reports", { headers: authHeaders() });
+      const reports = data.reports || [];
+      const openCount = reports.filter((r) => r.status === "open").length;
+      const sideBadge = document.getElementById("sidebarOpenSafety");
+      if (sideBadge) sideBadge.textContent = String(openCount);
+      if (!reports.length) {
+        listEl.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No safety or unpaid wage reports submitted yet.</p></div>`;
+        return;
+      }
+      listEl.innerHTML = reports
+        .map((r) => {
+          const isWage = r.category === "wage_not_received";
+          return `
+          <article class="item-card">
+            <div class="item-header">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="status-label ${isWage ? "blocked" : "pending"}">${window.escapeHtml(r.category.replace(/_/g, " ").toUpperCase())}</span>
+                  <span class="status-label ${r.status === "open" ? "pending" : "verified"}">${window.escapeHtml(r.status)}</span>
+                  ${r.shift_id ? `<span class="mono" style="font-size:0.78rem; color:var(--text-secondary);">Shift #${r.shift_id}</span>` : ""}
+                </div>
+                <div style="font-size:0.84rem; margin-top:6px;">
+                  <strong>Reporter:</strong> ${window.escapeHtml(r.reporter_name || "User")} (${window.escapeHtml(r.reporter_phone || "—")})
+                  → <strong>Reported User:</strong> ${window.escapeHtml(r.target_name || "User")} (${window.escapeHtml(r.target_role || "")}, ${window.escapeHtml(r.target_phone || "—")})
+                </div>
+              </div>
+              <span class="mono" style="font-size:0.76rem; color:var(--text-muted);">${window.escapeHtml(String(r.created_at || "").replace("T", " ").slice(0, 19))}</span>
+            </div>
+            <p style="font-size:0.86rem; background:var(--bg-canvas-alt); padding:10px 12px; border-radius:8px; margin:10px 0;">${window.escapeHtml(r.description || "")}</p>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input type="text" id="safetyNote_${r.id}" placeholder="Admin resolution note..." style="flex:1; min-width:200px;" value="${window.escapeHtml(r.admin_note || "")}" />
+              <button type="button" class="btn btn-danger btn-sm safety-suspend-btn" data-user-id="${r.target_user_id}" data-report-id="${r.id}">
+                Suspend Reported User
+              </button>
+              <button type="button" class="btn btn-emerald btn-sm safety-resolve-btn" data-report-id="${r.id}">
+                Mark Resolved
+              </button>
+            </div>
+          </article>`;
+        })
+        .join("");
+
+      listEl.querySelectorAll(".safety-suspend-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const uid = btn.dataset.userId;
+          const rid = btn.dataset.reportId;
+          const reason = (document.getElementById(`safetyNote_${rid}`)?.value || "").trim() || "Suspended following safety/wage report.";
+          btn.disabled = true;
+          try {
+            const resp = await apiFetch(`/api/admin/users/${uid}/suspend`, {
+              method: "POST",
+              headers: authHeaders(),
+              body: JSON.stringify({ suspended: true, reason }),
+            });
+            window.psToast(resp.message || "User suspended.", "warning");
+            await loadOverview();
+          } catch (err) {
+            window.psToast(err.message, "error");
+            btn.disabled = false;
+          }
+        });
+      });
+
+      listEl.querySelectorAll(".safety-resolve-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const rid = btn.dataset.reportId;
+          const note = (document.getElementById(`safetyNote_${rid}`)?.value || "").trim() || "Reviewed by admin.";
+          btn.disabled = true;
+          try {
+            const resp = await apiFetch(`/api/admin/safety-reports/${rid}/resolve`, {
+              method: "POST",
+              headers: authHeaders(),
+              body: JSON.stringify({ status: "resolved", admin_note: note }),
+            });
+            window.psToast(resp.message || "Report resolved.", "success");
+            await loadOverview();
+          } catch (err) {
+            window.psToast(err.message, "error");
+            btn.disabled = false;
+          }
+        });
+      });
+    } catch {}
+  }
+
+  // --- OWNER-ONLY AUDIT LOGS ---
+  async function loadAuditLogs() {
+    const tbody = document.getElementById("adminAuditLogsBody");
+    if (!tbody || !adminToken || currentAdminRole !== "owner") return;
+    try {
+      const data = await apiFetch("/api/admin/audit-logs?limit=100", { headers: authHeaders() });
+      const logs = data.logs || [];
+      if (!logs.length) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:14px; color:var(--text-muted);">No audit log entries yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = logs
+        .map(
+          (l) => `
+          <tr>
+            <td class="mono">${window.escapeHtml(String(l.created_at || "").replace("T", " ").slice(0, 19))}</td>
+            <td class="mono">${window.escapeHtml(l.admin_email)} (${window.escapeHtml(l.admin_role)})</td>
+            <td><strong>${window.escapeHtml(l.action)}</strong></td>
+            <td class="mono">${window.escapeHtml(l.target_label || (l.target_user_id ? `User #${l.target_user_id}` : "—"))}</td>
+            <td class="mono">${window.escapeHtml(l.ip_address || "—")}</td>
+            <td>${window.escapeHtml(l.details || "—")}</td>
+          </tr>`
+        )
+        .join("");
+    } catch {}
   }
 
   async function updateCloudStatusBanner() {
@@ -1180,11 +1427,12 @@
     window.psWirePasswordToggles();
     await loadAuthStatus();
 
-    // Strict 3-Credential Admin Gate: Admin Email + Admin Phone Number + Admin Password
+    // Strict Admin Gate: Admin Email + Admin Phone + Admin Password (+ Owner 2FA TOTP when enabled)
     async function submitAdminLogin() {
       const owner_email = (document.getElementById("adminEmailInput")?.value || "").trim();
       const owner_phone = (document.getElementById("adminPhoneInput")?.value || "").trim();
       const passcode = document.getElementById("adminPasscodeInput")?.value || "";
+      const totp_code = (document.getElementById("adminTotpInput")?.value || "").trim();
       if (!owner_email || !owner_phone || !passcode) {
         window.psToast(
           "Enter your authorized Admin Email, 10-digit Admin Phone Number, and Private Password.",
@@ -1199,11 +1447,14 @@
         const resp = await apiFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ owner_email, owner_phone, passcode }),
+          body: JSON.stringify({ owner_email, owner_phone, passcode, totp_code }),
         });
         adminToken = resp.admin_token;
         sessionStorage.setItem(ADMIN_TOKEN_KEY, adminToken);
         document.getElementById("adminPasscodeInput").value = "";
+        if (document.getElementById("adminTotpInput")) {
+          document.getElementById("adminTotpInput").value = "";
+        }
         canClaimFirstRunPasscode = false;
         showDashboard(resp.owner_email, resp.admin_role);
         window.psToast(resp.message || "Private Admin Panel unlocked.", "success");
@@ -1218,6 +1469,52 @@
       if (e.key === "Enter") {
         e.preventDefault();
         submitAdminLogin();
+      }
+    });
+    document.getElementById("adminTotpInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitAdminLogin();
+      }
+    });
+
+    document.getElementById("refreshPendingPaymentsBtn")?.addEventListener("click", loadPendingPayments);
+    document.getElementById("refreshSafetyReportsBtn")?.addEventListener("click", loadSafetyReports);
+    document.getElementById("refreshAuditLogsBtn")?.addEventListener("click", loadAuditLogs);
+
+    document.getElementById("setupOwnerTotpBtn")?.addEventListener("click", async () => {
+      try {
+        const resp = await apiFetch("/api/admin/2fa/setup", {
+          method: "POST",
+          headers: authHeaders(),
+        });
+        const box = document.getElementById("ownerTotpSetupBox");
+        const secEl = document.getElementById("ownerTotpSecretText");
+        if (secEl) secEl.textContent = resp.secret || "";
+        if (box) box.classList.remove("hidden");
+        window.psToast("2FA secret generated. Add it to your authenticator app and enter the 6-digit code to activate.", "info");
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    document.getElementById("enableOwnerTotpBtn")?.addEventListener("click", async () => {
+      const totp_code = (document.getElementById("ownerTotpConfirmCode")?.value || "").trim();
+      if (!totp_code) {
+        window.psToast("Enter the 6-digit code from your authenticator app.", "warning");
+        return;
+      }
+      try {
+        const resp = await apiFetch("/api/admin/2fa/enable", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ totp_code }),
+        });
+        window.psToast(resp.message || "Owner 2FA enabled.", "success");
+        document.getElementById("ownerTotpSetupBox")?.classList.add("hidden");
+        await loadOverview();
+      } catch (err) {
+        window.psToast(err.message, "error");
       }
     });
 

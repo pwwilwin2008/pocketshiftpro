@@ -1,7 +1,4 @@
-"""Authentication, registration, profile editing, admin handoff, and KYC routes (/api/auth/*).
-
-1:1 port of src/routes/auth.ts backed by SQLAlchemy models.
-"""
+"""Authentication, registration, profile editing, account deletion, admin handoff, and KYC routes (/api/auth/*)."""
 
 from __future__ import annotations
 
@@ -9,16 +6,15 @@ import json
 import os
 import re
 import secrets
-import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from backend.config import is_production
 from backend.database import get_db
 from backend.domain import (
     calculate_student_referral_reward,
@@ -41,15 +37,21 @@ from backend.helpers import (
 from backend.kyc import (
     check_or_confirm_kyc_provider_status,
     create_empty_kyc_documents,
+    delete_kyc_photo_proof,
+    delete_student_resume_pdf,
     load_user_kyc_documents,
+    read_student_resume_pdf,
     submit_kyc_verification,
+    validate_and_save_student_resume_pdf,
 )
-from backend.models import FreeRegistrationPass, ReferralReward, User
+from backend.models import FreeRegistrationPass, ReferralReward, Shift, ShiftApplication, User
 from backend.security import (
     consume_admin_handoff_code,
     create_jwt_token,
     hash_password,
     validate_password_strength,
+    verify_firebase_id_token_via_rest,
+    verify_google_id_token_via_rest,
     verify_password,
 )
 
@@ -79,7 +81,6 @@ def _find_student_by_referral_code(db: Session, code: str) -> User | None:
     )
     if user:
         return user
-    # Fallback for legacy accounts whose referral_code column was not yet backfilled
     students = db.scalars(select(User).where(User.role == "student")).all()
     for s in students:
         generated = generate_student_referral_code(s.id, s.phone).upper()
@@ -111,7 +112,7 @@ def google_config() -> dict[str, Any]:
     cid = (os.environ.get("GOOGLE_CLIENT_ID") or "").strip()
     return {
         "google_client_id": cid,
-        "mode": "google_id_token_verified" if cid else "google_email_lookup",
+        "mode": "google_id_token_verified" if cid else "disabled",
         "existing_accounts_only": True,
         "auto_create_disabled": True,
     }
@@ -128,41 +129,48 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
             status_code=400, detail="Account role must be either student or merchant (shopkeeper)."
         )
 
-    email = str(body.get("email") or "").strip().lower()
-    google_sub = str(body.get("google_sub")).strip() if body.get("google_sub") else None
-    id_token = str(body.get("id_token")).strip() if body.get("id_token") else None
+    id_token = str(body.get("id_token") or "").strip()
     preferred_lang = str(body.get("preferred_lang") or "en").strip() or "en"
 
+    # Always require and cryptographically verify a real Google or Firebase ID token.
+    # Raw email-only login without a verified ID token is strictly rejected.
+    if not id_token:
+        raise HTTPException(
+            status_code=401,
+            detail="A verified Google Sign-In token is required. Use mobile + password login if Google Sign-In is not configured.",
+        )
+
     cid = (os.environ.get("GOOGLE_CLIENT_ID") or "").strip()
-    if cid and id_token:
-        try:
-            url = f"https://oauth2.googleapis.com/tokeninfo?id_token={urllib.parse.quote(id_token, safe='')}"
-            with urllib.request.urlopen(url, timeout=10) as resp:
-                if resp.status != 200:
-                    raise HTTPException(status_code=401, detail="Google ID token verification failed.")
-                info = json.loads(resp.read().decode("utf-8", errors="replace"))
-            if info.get("aud") != cid:
-                raise HTTPException(status_code=401, detail="Google Client ID mismatch.")
-            if str(info.get("email_verified", "")).lower() == "false":
-                raise HTTPException(status_code=401, detail="Google account email is not verified.")
-            email = str(info.get("email") or email).strip().lower()
-            google_sub = info.get("sub") or google_sub
-        except HTTPException:
-            raise
-        except Exception:
-            raise HTTPException(status_code=401, detail="Google ID token verification failed.")
+    verified_email = ""
+    verified_sub: str | None = None
 
-    if not email or "@" not in email:
-        raise HTTPException(status_code=400, detail="Enter a valid registered Google email address.")
+    if cid:
+        g_res = verify_google_id_token_via_rest(id_token, cid)
+        if not g_res.get("ok") or not g_res.get("email"):
+            raise HTTPException(
+                status_code=401,
+                detail=str(g_res.get("error") or "Google ID token verification failed."),
+            )
+        verified_email = str(g_res["email"]).strip().lower()
+        verified_sub = str(g_res.get("sub") or "") or None
+    else:
+        fb_res = verify_firebase_id_token_via_rest(id_token)
+        if not fb_res.get("ok") or not fb_res.get("email"):
+            raise HTTPException(
+                status_code=401,
+                detail="Google Sign-In is not configured on this server. Please log in with your mobile number and password.",
+            )
+        verified_email = str(fb_res["email"]).strip().lower()
+        verified_sub = str(fb_res.get("uid") or "") or None
 
-    user = _find_user_by_email(db, email)
+    user = _find_user_by_email(db, verified_email)
     role_label = "Merchant" if role == "shopkeeper" else "Student"
 
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(
             status_code=404,
             detail=(
-                f"No existing {role_label} account found for {email}. Google Sign-In never creates "
+                f"No existing {role_label} account found for {verified_email}. Google Sign-In never creates "
                 f"new accounts — please register your {role_label} account first."
             ),
         )
@@ -172,7 +180,7 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
         raise HTTPException(
             status_code=403,
             detail=(
-                f"Role verification failed: {email} is registered as a {actual_label} account, "
+                f"Role verification failed: {verified_email} is registered as a {actual_label} account, "
                 f"not a {role_label} account. Switch to the {actual_label} portal to sign in."
             ),
         )
@@ -187,8 +195,8 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
             ),
         )
 
-    if google_sub:
-        user.google_sub = google_sub
+    if verified_sub:
+        user.google_sub = verified_sub
     if preferred_lang:
         user.preferred_lang = preferred_lang
     if user.role == "student":
@@ -211,22 +219,24 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
     enforce_rate_limit(auth_rate_limiter, request, "authentication")
     body = await read_json_body(request)
 
-    name = str(body.get("name") or "").strip()
-    phone = str(body.get("phone") or "").strip()
-    inst = str(body.get("institution_type") or "").strip()
-    skills = str(body.get("skills") or "").strip()
-    loc = str(body.get("location") or "").strip()
+    name = str(body.get("name") or "").strip()[:100]
+    phone = str(body.get("phone") or "").strip()[:20]
+    inst = str(body.get("institution_type") or "").strip()[:140]
+    skills = str(body.get("skills") or "").strip()[:260]
+    loc = str(body.get("location") or "").strip()[:120]
     password = str(body.get("password") or "")
     confirm_password = (
-        str(body["confirm_password"]) if "confirm_password" in body and body["confirm_password"] is not None else password
+        str(body["confirm_password"])
+        if "confirm_password" in body and body["confirm_password"] is not None
+        else password
     )
-    preferred_lang = str(body.get("preferred_lang") or "en").strip() or "en"
+    preferred_lang = str(body.get("preferred_lang") or "en").strip()[:10] or "en"
     terms_accepted = body.get("terms_accepted") is True
     autopay_enabled = bool(body.get("autopay_enabled"))
-    autopay_upi_id = str(body.get("autopay_upi_id") or "").strip()
-    autopay_upi_app = str(body.get("autopay_upi_app") or "GPay").strip() or "GPay"
-    bank_upi_id = str(body.get("bank_upi_id") or autopay_upi_id or "").strip() or None
-    referral_code_input = str(body.get("referral_code") or "").strip().upper()
+    autopay_upi_id = str(body.get("autopay_upi_id") or "").strip()[:120]
+    autopay_upi_app = str(body.get("autopay_upi_app") or "GPay").strip()[:40] or "GPay"
+    bank_upi_id = str(body.get("bank_upi_id") or autopay_upi_id or "").strip()[:120] or None
+    referral_code_input = str(body.get("referral_code") or "").strip().upper()[:40]
 
     if not name or len(phone) < 8:
         raise HTTPException(
@@ -255,7 +265,7 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
     if password != confirm_password:
         raise HTTPException(status_code=400, detail="Password and Confirm Password do not match.")
 
-    email_val = str(body.get("email") or "").strip().lower() or None
+    email_val = str(body.get("email") or "").strip().lower()[:160] or None
     if email_val and _find_user_by_email(db, email_val):
         raise HTTPException(
             status_code=409, detail="This email is already registered to an existing account."
@@ -274,12 +284,14 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
         )
 
     admin_settings = get_or_init_admin_settings(db)
+    # Free-registration test mode is disabled in production.
+    test_mode_active = (not is_production()) and bool(admin_settings.free_registration_test_mode)
     free_match = match_free_registration_pass(
         role="student",
         phone=phone,
         email=email_val,
         entered_code="",
-        test_mode_enabled=bool(admin_settings.free_registration_test_mode),
+        test_mode_enabled=test_mode_active,
         test_mode_auto_kyc=False,
         passes=_serialize_free_passes_for_matcher(db),
     )
@@ -287,7 +299,7 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
     referrer: User | None = None
     if referral_code_input:
         referrer = _find_student_by_referral_code(db, referral_code_input)
-        if not referrer:
+        if not referrer or referrer.deleted_at is not None:
             raise HTTPException(
                 status_code=400,
                 detail=(
@@ -343,7 +355,7 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
         account_suspended=False,
     )
     db.add(user)
-    db.flush()  # allocate user.id
+    db.flush()
 
     user.referral_code = generate_student_referral_code(user.id, phone)
     if autopay_enabled:
@@ -474,7 +486,7 @@ async def student_login(request: Request, db: Session = Depends(get_db)) -> dict
         if "@" in identifier
         else _find_user_by_phone(db, identifier)
     )
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(status_code=401, detail="Invalid mobile/email or password.")
     if user.role != "student":
         raise HTTPException(
@@ -493,7 +505,7 @@ async def student_login(request: Request, db: Session = Depends(get_db)) -> dict
     if not verify_password(password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid mobile/email or password.")
 
-    preferred_lang = str(body.get("preferred_lang") or "").strip()
+    preferred_lang = str(body.get("preferred_lang") or "").strip()[:10]
     if preferred_lang:
         user.preferred_lang = preferred_lang
         db.commit()
@@ -509,19 +521,21 @@ async def merchant_register(request: Request, db: Session = Depends(get_db)) -> 
     enforce_rate_limit(auth_rate_limiter, request, "authentication")
     body = await read_json_body(request)
 
-    name = str(body.get("name") or "").strip()
-    phone = str(body.get("phone") or "").strip()
-    shop_name = str(body.get("business_name") or "").strip()
-    loc = str(body.get("location") or "").strip() or "Kochi"
+    name = str(body.get("name") or "").strip()[:100]
+    phone = str(body.get("phone") or "").strip()[:20]
+    shop_name = str(body.get("business_name") or "").strip()[:120]
+    loc = str(body.get("location") or "").strip()[:120] or "Kochi"
     password = str(body.get("password") or "")
     confirm_password = (
-        str(body["confirm_password"]) if "confirm_password" in body and body["confirm_password"] is not None else password
+        str(body["confirm_password"])
+        if "confirm_password" in body and body["confirm_password"] is not None
+        else password
     )
-    preferred_lang = str(body.get("preferred_lang") or "en").strip() or "en"
+    preferred_lang = str(body.get("preferred_lang") or "en").strip()[:10] or "en"
     terms_accepted = body.get("terms_accepted") is True
     autopay_enabled = bool(body.get("autopay_enabled"))
-    autopay_upi_id = str(body.get("autopay_upi_id") or "").strip()
-    autopay_upi_app = str(body.get("autopay_upi_app") or "GPay").strip() or "GPay"
+    autopay_upi_id = str(body.get("autopay_upi_id") or "").strip()[:120]
+    autopay_upi_app = str(body.get("autopay_upi_app") or "GPay").strip()[:40] or "GPay"
 
     if not shop_name or not name or len(phone) < 8:
         raise HTTPException(
@@ -555,19 +569,20 @@ async def merchant_register(request: Request, db: Session = Depends(get_db)) -> 
             detail="This business phone is already registered. Use Returning Merchant Login.",
         )
 
-    email_val = str(body.get("email") or "").strip().lower() or None
+    email_val = str(body.get("email") or "").strip().lower()[:160] or None
     if email_val and _find_user_by_email(db, email_val):
         raise HTTPException(
             status_code=409, detail="This email is already registered to another account."
         )
 
     admin_settings = get_or_init_admin_settings(db)
+    test_mode_active = (not is_production()) and bool(admin_settings.free_registration_test_mode)
     free_match = match_free_registration_pass(
         role="shopkeeper",
         phone=phone,
         email=email_val,
         entered_code="",
-        test_mode_enabled=bool(admin_settings.free_registration_test_mode),
+        test_mode_enabled=test_mode_active,
         test_mode_auto_kyc=False,
         passes=_serialize_free_passes_for_matcher(db),
     )
@@ -660,7 +675,7 @@ async def merchant_login(request: Request, db: Session = Depends(get_db)) -> dic
         if "@" in identifier
         else _find_user_by_phone(db, identifier)
     )
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(status_code=401, detail="Invalid business phone/email or password.")
     if user.role != "shopkeeper":
         raise HTTPException(
@@ -679,7 +694,7 @@ async def merchant_login(request: Request, db: Session = Depends(get_db)) -> dic
     if not user.password_hash or not verify_password(password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid business phone/email or password.")
 
-    preferred_lang = str(body.get("preferred_lang") or "").strip()
+    preferred_lang = str(body.get("preferred_lang") or "").strip()[:10]
     if preferred_lang:
         user.preferred_lang = preferred_lang
         db.commit()
@@ -702,10 +717,19 @@ async def merchant_entry(request: Request, db: Session = Depends(get_db)) -> dic
             detail="Password is required. Please use Merchant Registration or Login.",
         )
     existing = _find_user_by_phone(db, phone)
-    if existing:
+    if existing and existing.deleted_at is None:
         if existing.role != "shopkeeper":
             raise HTTPException(
                 status_code=403, detail="Role isolation block: Phone belongs to a Student account."
+            )
+        if existing.permanently_banned or existing.account_suspended:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "This merchant account has been permanently blocked and suspended from PocketShift."
+                    if existing.permanently_banned
+                    else "This merchant account has been suspended by the administrator."
+                ),
             )
         if not existing.password_hash or not verify_password(password, existing.password_hash):
             raise HTTPException(status_code=401, detail="Invalid password for this merchant account.")
@@ -723,7 +747,7 @@ async def set_language(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     body = await read_json_body(request)
-    user.preferred_lang = str(body.get("preferred_lang") or "en")
+    user.preferred_lang = str(body.get("preferred_lang") or "en")[:10]
     db.commit()
     db.refresh(user)
     return {"user": serialize_user(user)}
@@ -735,6 +759,80 @@ def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         process_due_student_monthly_renewal(db, user)
         db.refresh(user)
     return {"user": serialize_user(user)}
+
+
+@router.delete("/account")
+@router.post("/delete-account")
+async def delete_my_account(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Permanently delete personal data and deactivate the user's account."""
+    enforce_rate_limit(auth_rate_limiter, request, "account deletion")
+    body = await read_json_body(request)
+
+    if user.password_hash:
+        password = str(body.get("password") or "")
+        if not password or not verify_password(password, user.password_hash):
+            raise HTTPException(
+                status_code=401,
+                detail="Please enter your current password to confirm permanent account deletion.",
+            )
+
+    # Remove stored KYC photo proof and student resume PDF from R2 / persistent volume
+    if user.kyc_photo_proof_file:
+        delete_kyc_photo_proof(user.kyc_photo_proof_file)
+    if getattr(user, "resume_file", None):
+        delete_student_resume_pdf(user.resume_file)
+
+    # Close any open merchant shifts
+    if user.role == "shopkeeper":
+        open_shifts = db.scalars(
+            select(Shift).where(Shift.merchant_id == user.id, Shift.status == "open")
+        ).all()
+        for s in open_shifts:
+            s.status = "expired"
+
+    # Scrub all personal identifiers while preserving referential integrity on financial ledger rows
+    now_dt = datetime.now(timezone.utc)
+    user.name = "Deleted User"
+    user.business_name = "Deleted Business" if user.role == "shopkeeper" else None
+    user.phone = f"deleted_{user.id}_{secrets.token_hex(3)}"
+    user.email = None
+    user.google_sub = None
+    user.firebase_uid = None
+    user.password_hash = None
+    user.institution_type = None
+    user.skills = None
+    user.location = "Deleted"
+    user.upi_id = None
+    user.bank_upi_id = None
+    user.autopay_enabled = False
+    user.autopay_upi_id = None
+    user.autopay_upi_app = None
+    user.autopay_mandate_id = None
+    user.aadhaar_number = None
+    user.pan_number = None
+    user.driving_license = None
+    user.kyc_original_number_enc = None
+    user.kyc_masked_number = None
+    user.kyc_photo_proof_file = None
+    user.kyc_photo_proof_mime = None
+    user.kyc_documents_json = json.dumps(create_empty_kyc_documents())
+    user.kyc_verified = False
+    user.kyc_status = "not_submitted"
+    user.resume_file = None
+    user.resume_filename = None
+    user.resume_uploaded_at = None
+    user.account_suspended = True
+    user.deleted_at = now_dt
+
+    db.commit()
+    return {
+        "deleted": True,
+        "message": "Your PocketShift account and personal data (including KYC photo proof and resume PDF) have been permanently deleted.",
+    }
 
 
 @router.post("/admin-handoff-exchange")
@@ -757,7 +855,7 @@ async def admin_handoff_exchange(request: Request, db: Session = Depends(get_db)
         )
 
     user = db.get(User, int(handoff["user_id"]))
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Target account no longer exists.")
 
     if user.role == "student":
@@ -840,8 +938,8 @@ async def update_profile(
                     detail="Enter a valid Personal Bank UPI ID (e.g., yourname@okaxis) or leave it blank.",
                 )
             user.bank_upi_id = bank_upi or None
-        user.institution_type = inst
-        user.skills = skills
+        user.institution_type = inst[:140]
+        user.skills = skills[:260]
     elif user.role == "shopkeeper":
         business_name = (
             str(body.get("business_name") or "").strip()
@@ -861,7 +959,7 @@ async def update_profile(
         if "autopay_upi_app" in body:
             app = str(body.get("autopay_upi_app") or "").strip()
             if app:
-                user.autopay_upi_app = app
+                user.autopay_upi_app = app[:40]
         user.business_name = business_name
 
     user.name = name
@@ -869,7 +967,7 @@ async def update_profile(
         user.phone = phone
         user.upi_id = build_upi_id(phone)
     user.email = email_val
-    user.location = location
+    user.location = location[:120]
 
     db.commit()
     db.refresh(user)
@@ -885,6 +983,7 @@ def kyc_status(user: User = Depends(get_current_user)) -> dict[str, Any]:
         "kyc_status": user.kyc_status,
         "kyc_verified": bool(user.kyc_status == "verified" and user.kyc_verified),
         "kyc_selected_doc_type": user.kyc_selected_doc_type,
+        "kyc_masked_number": user.kyc_masked_number,
         "has_kyc_photo_proof": bool(user.kyc_photo_proof_file),
         "kyc_provider_ref": user.kyc_provider_ref,
         "kyc_provider_message": user.kyc_provider_message,
@@ -920,6 +1019,7 @@ async def kyc_update(
         "kyc_status": user.kyc_status,
         "kyc_verified": bool(user.kyc_verified),
         "kyc_selected_doc_type": user.kyc_selected_doc_type,
+        "kyc_masked_number": user.kyc_masked_number,
         "has_kyc_photo_proof": bool(user.kyc_photo_proof_file),
         "kyc_provider_ref": user.kyc_provider_ref,
         "user": serialize_user(user),
@@ -949,3 +1049,111 @@ def kyc_check_status(
         "kyc_verified": bool(user.kyc_verified),
         "user": serialize_user(user),
     }
+
+
+@router.post("/student-resume")
+async def upload_student_resume(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Mandatory student PDF resume upload (shown after registration & payment alongside KYC)."""
+    enforce_rate_limit(auth_rate_limiter, request, "resume upload")
+    if user.role != "student":
+        raise HTTPException(status_code=403, detail="Only student accounts can upload a student resume.")
+    if not user.registration_completed:
+        raise HTTPException(status_code=403, detail="Complete your student registration first.")
+
+    body = await read_json_body(request)
+    resume_data_url = str(body.get("resume_data_url") or body.get("pdf_data_url") or "").strip()
+    original_filename = str(body.get("file_name") or body.get("filename") or "student_resume.pdf").strip()
+
+    if not resume_data_url:
+        raise HTTPException(status_code=400, detail="Please select a valid PDF resume (.pdf) to upload.")
+
+    saved = validate_and_save_student_resume_pdf(user.id, resume_data_url, original_filename)
+    if not saved.get("ok"):
+        raise HTTPException(status_code=400, detail=saved.get("error") or "Invalid PDF resume file.")
+
+    old_file = user.resume_file
+    user.resume_file = str(saved["fileName"])
+    user.resume_filename = str(saved.get("displayName") or "student_resume.pdf")[:180]
+    user.resume_uploaded_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+
+    if old_file and old_file != user.resume_file:
+        delete_student_resume_pdf(old_file)
+
+    return {
+        "message": "Mandatory PDF resume uploaded! Merchants will automatically receive your resume whenever you apply for shifts.",
+        "has_resume": True,
+        "resume_filename": user.resume_filename,
+        "user": serialize_user(user),
+    }
+
+
+@router.get("/student-resume/{student_id}")
+def get_student_resume(
+    student_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Strictly access-controlled PDF resume download for the student themselves or a merchant they applied to."""
+    student = db.get(User, student_id)
+    if not student or student.role != "student" or student.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Student resume not found.")
+
+    allowed = False
+    if user.role == "student" and user.id == student.id:
+        allowed = True
+    elif user.role == "shopkeeper":
+        # Merchant can inspect the resume ONLY if the student applied to or is assigned to one of this merchant's shifts
+        has_app = db.scalar(
+            select(ShiftApplication.id)
+            .join(Shift, Shift.id == ShiftApplication.shift_id)
+            .where(
+                Shift.merchant_id == user.id,
+                ShiftApplication.student_id == student.id,
+            )
+            .limit(1)
+        )
+        has_assigned = db.scalar(
+            select(Shift.id)
+            .where(
+                Shift.merchant_id == user.id,
+                Shift.assigned_student_id == student.id,
+            )
+            .limit(1)
+        )
+        if has_app is not None or has_assigned is not None:
+            allowed = True
+
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: You can only view resumes of students who applied to your posted shifts.",
+        )
+
+    if not student.resume_file:
+        raise HTTPException(status_code=404, detail="This student has not uploaded a PDF resume yet.")
+
+    loaded = read_student_resume_pdf(student.resume_file)
+    if not loaded:
+        raise HTTPException(status_code=404, detail="Resume PDF file is unavailable in storage.")
+
+    pdf_bytes, mime = loaded
+    dl_name = re.sub(r'[^A-Za-z0-9._ -]+', "_", student.resume_filename or f"student_{student.id}_resume.pdf")
+    if not dl_name.lower().endswith(".pdf"):
+        dl_name += ".pdf"
+
+    return Response(
+        content=pdf_bytes,
+        media_type=mime,
+        headers={
+            "Content-Disposition": f'inline; filename="{dl_name}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+

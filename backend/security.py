@@ -1,13 +1,15 @@
-"""Security helpers: scrypt password hashing, authenticated field encryption, JWT, rate limiting, handoff codes, and Firebase ID token verification."""
+"""Security helpers: scrypt password hashing, authenticated field encryption, JWT, RFC 6238 TOTP, hashed arrival OTP, rate limiting, handoff codes, and Google/Firebase token verification."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+import struct
 import threading
 import time
 import urllib.parse
@@ -16,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from backend.config import PROJECT_ROOT, get_data_dir
+from backend.config import PROJECT_ROOT, get_data_dir, is_production
 
 _KEY_LOCK = threading.Lock()
 _CACHED_SECRET: str | None = None
@@ -24,8 +26,15 @@ _CACHED_SECRET: str | None = None
 FORBIDDEN_JSON_KEYS = frozenset({"__proto__", "constructor", "prototype"})
 
 
+def reset_cached_secret() -> None:
+    """Clear cached JWT secret (used in automated tests)."""
+    global _CACHED_SECRET
+    with _KEY_LOCK:
+        _CACHED_SECRET = None
+
+
 def resolve_server_secret() -> str:
-    """Resolve JWT signing key from SECRET_KEY env var or persistent random file (never hardcoded)."""
+    """Resolve JWT signing key from SECRET_KEY env var. In production, refuse missing/<40-char keys and never use key files."""
     global _CACHED_SECRET
     if _CACHED_SECRET:
         return _CACHED_SECRET
@@ -33,9 +42,16 @@ def resolve_server_secret() -> str:
         if _CACHED_SECRET:
             return _CACHED_SECRET
         env_secret = os.environ.get("SECRET_KEY", "").strip()
+        if is_production():
+            if len(env_secret) < 40:
+                raise RuntimeError("SECRET_KEY must be set and at least 40 characters long in production.")
+            _CACHED_SECRET = env_secret
+            return _CACHED_SECRET
+
         if len(env_secret) >= 24:
             _CACHED_SECRET = env_secret
             return _CACHED_SECRET
+
         key_file = get_data_dir() / ".py_server_key"
         try:
             if key_file.exists():
@@ -76,7 +92,7 @@ def _keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
 
 
 def encrypt_sensitive_value(plain: str) -> str:
-    """Authenticated Encrypt-then-MAC (HMAC-SHA256 CTR + HMAC-SHA256 tag) for sensitive PII at rest."""
+    """Authenticated Encrypt-then-MAC (HMAC-SHA256 CTR + HMAC-SHA256 tag) for sensitive secrets at rest."""
     enc_key, mac_key = _derive_encryption_keys()
     nonce = secrets.token_bytes(16)
     plain_bytes = str(plain).encode("utf-8")
@@ -173,6 +189,83 @@ def timing_safe_equals(left: str, right: str) -> bool:
     return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
 
+# --- Hashed Arrival OTP (Salted HMAC-SHA256 + hmac.compare_digest) ---
+
+def hash_arrival_otp(otp: str) -> str:
+    clean = str(otp or "").strip()
+    salt = secrets.token_hex(16)
+    key = hashlib.sha256(f"{resolve_server_secret()}:arrival-otp".encode("utf-8")).digest()
+    digest = hmac.new(key, f"{salt}:{clean}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"otp1${salt}${digest}"
+
+
+def verify_arrival_otp_hash(otp: str, stored_hash: str | None) -> bool:
+    clean = str(otp or "").strip()
+    if not clean or not stored_hash or not stored_hash.startswith("otp1$"):
+        return False
+    parts = stored_hash.split("$")
+    if len(parts) != 3:
+        return False
+    _, salt, expected_digest = parts
+    if not salt or not expected_digest:
+        return False
+    key = hashlib.sha256(f"{resolve_server_secret()}:arrival-otp".encode("utf-8")).digest()
+    candidate = hmac.new(key, f"{salt}:{clean}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(candidate, expected_digest)
+
+
+# --- RFC 6238 TOTP (2FA for Admin Owner, pure Python stdlib) ---
+
+def generate_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def _decode_base32_secret(secret: str) -> bytes:
+    cleaned = re.sub(r"[\s-]", "", str(secret or "").strip().upper())
+    padding = "=" * ((8 - len(cleaned) % 8) % 8)
+    return base64.b32decode(cleaned + padding, casefold=True)
+
+
+def generate_totp_code(secret: str, for_time: int | None = None, step_seconds: int = 30, digits: int = 6) -> str:
+    ts = int(time.time()) if for_time is None else int(for_time)
+    counter = ts // step_seconds
+    key = _decode_base32_secret(secret)
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = (struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF) % (10**digits)
+    return str(code_int).zfill(digits)
+
+
+def verify_totp_code(
+    secret: str | None,
+    code: str | None,
+    for_time: int | None = None,
+    window: int = 1,
+    step_seconds: int = 30,
+) -> bool:
+    if not secret or not code:
+        return False
+    clean_code = re.sub(r"\s+", "", str(code).strip())
+    if not re.fullmatch(r"\d{6}", clean_code):
+        return False
+    ts = int(time.time()) if for_time is None else int(for_time)
+    try:
+        for delta in range(-window, window + 1):
+            expected = generate_totp_code(secret, for_time=ts + delta * step_seconds, step_seconds=step_seconds)
+            if hmac.compare_digest(clean_code, expected):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def build_totp_uri(secret: str, account_email: str, issuer: str = "PocketShift Admin") -> str:
+    label = urllib.parse.quote(f"{issuer}:{account_email}")
+    params = urllib.parse.urlencode({"secret": secret, "issuer": issuer, "algorithm": "SHA1", "digits": "6", "period": "30"})
+    return f"otpauth://totp/{label}?{params}"
+
+
 def create_jwt_token(
     payload: dict[str, Any],
     expires_hours: int = 24,
@@ -219,7 +312,7 @@ def resolve_safe_path(base_dir: Path, *parts: str) -> Path | None:
 
 
 class SlidingWindowRateLimiter:
-    """Thread-safe in-memory sliding-window rate limiter for auth & payment endpoints."""
+    """Thread-safe in-memory sliding-window rate limiter for auth, OTP, AI & payment endpoints."""
 
     def __init__(self, window_seconds: int = 60, max_requests: int = 20) -> None:
         self.window_seconds = window_seconds
@@ -295,6 +388,35 @@ def load_firebase_web_api_key() -> str | None:
         return api_key or None
     except Exception:
         return None
+
+
+def verify_google_id_token_via_rest(id_token: str, expected_client_id: str | None = None) -> dict[str, Any]:
+    """Verify a Google Sign-In ID token via Google's tokeninfo endpoint."""
+    clean_token = str(id_token or "").strip()
+    if not clean_token:
+        return {"ok": False, "error": "Missing Google ID token."}
+    try:
+        url = f"https://oauth2.googleapis.com/tokeninfo?id_token={urllib.parse.quote(clean_token, safe='')}"
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if resp.status != 200:
+                return {"ok": False, "error": "Google ID token verification failed."}
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if expected_client_id and str(data.get("aud") or "") != expected_client_id:
+            return {"ok": False, "error": "Google ID token audience mismatch."}
+        email = str(data.get("email") or "").strip().lower()
+        email_verified = str(data.get("email_verified") or "").lower() in ("true", "1")
+        if not email or not email_verified:
+            return {"ok": False, "error": "Google account email is not verified."}
+        return {
+            "ok": True,
+            "sub": str(data.get("sub") or ""),
+            "email": email,
+            "email_verified": True,
+            "name": str(data.get("name") or "").strip() or None,
+        }
+    except Exception:
+        return {"ok": False, "error": "Unable to verify Google Sign-In token."}
 
 
 def verify_firebase_id_token_via_rest(id_token: str) -> dict[str, Any]:

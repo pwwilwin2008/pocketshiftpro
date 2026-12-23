@@ -106,13 +106,26 @@
     return typeof window.PS_API_BASE === "string" ? window.PS_API_BASE : "";
   }
 
+  function getStoredAuthToken() {
+    try {
+      return localStorage.getItem("ps_student_token") || localStorage.getItem("ps_merchant_token") || "";
+    } catch {
+      return "";
+    }
+  }
+
   async function fetchChunk(chunk, lang) {
+    const token = getStoredAuthToken();
+    const headers = { "Content-Type": "application/json" };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     let lastErr = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const res = await fetch(`${apiBase()}/api/translate`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({ target_lang: lang, texts: chunk }),
         });
         const text = await res.text();
@@ -121,6 +134,9 @@
           data = JSON.parse(text || "{}");
         } catch {
           throw new Error(`Translation server returned non-JSON status ${res.status}`);
+        }
+        if (res.status === 401 || res.status === 429) {
+          return { translations: {} };
         }
         if (!res.ok || !data.translations) {
           throw new Error(data.detail || "Translation request failed.");

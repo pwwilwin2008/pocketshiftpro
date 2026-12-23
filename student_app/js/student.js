@@ -30,257 +30,16 @@
     modal?.classList.remove("hidden");
   }
 
-  function setResumeScanStatus(text, variant = "brand") {
-    const el = document.getElementById("studentResumeScanStatus");
+  let studentResumeBlobUrl = "";
+
+  function setMandatoryResumeStatus(text, variant = "brand") {
+    const el = document.getElementById("studentResumeUploadStatus");
     if (!el) return;
     el.classList.remove("hidden", "notice-brand", "notice-emerald", "notice-amber");
     el.classList.add(
       variant === "emerald" ? "notice-emerald" : variant === "amber" ? "notice-amber" : "notice-brand"
     );
     el.textContent = text;
-  }
-
-  function setResumeFinishError(msg) {
-    const el = document.getElementById("resumeFinishError");
-    if (!el) return;
-    if (!msg) {
-      el.classList.add("hidden");
-      el.textContent = "";
-      return;
-    }
-    el.textContent = msg;
-    el.classList.remove("hidden");
-  }
-
-  function closeResumeFinishModal() {
-    document.getElementById("resumeFinishModal")?.classList.add("hidden");
-    setResumeFinishError("");
-  }
-
-  const RESUME_REQUIRED_FIELD_META = {
-    name: { label: "Full Name *", regId: "regName", type: "text", placeholder: "Enter your full name" },
-    phone: { label: "Mobile Number *", regId: "regPhone", type: "tel", placeholder: "10-digit mobile number" },
-    institution_type: { label: "College / Institution *", regId: "regInst", type: "text", placeholder: "e.g., Royal College of Engineering" },
-    location: { label: "Town / City *", regId: "regLocation", type: "text", placeholder: "e.g., Malappuram, Kochi" },
-    skills: { label: "Key Skills *", regId: "regSkills", type: "text", placeholder: "e.g., Python, HTML, Java, Billing" },
-  };
-
-  function openResumeFinishModal(profile) {
-    pendingResumeProfile = {
-      name: (profile.name || document.getElementById("regName")?.value || "").trim(),
-      phone: (profile.phone || document.getElementById("regPhone")?.value || "").trim(),
-      email: (profile.email || document.getElementById("regEmail")?.value || "").trim(),
-      institution_type: (profile.institution_type || document.getElementById("regInst")?.value || "").trim(),
-      location: (profile.location || document.getElementById("regLocation")?.value || "").trim(),
-      skills: (profile.skills || document.getElementById("regSkills")?.value || "").trim(),
-      bank_upi_id: (profile.bank_upi_id || document.getElementById("regBankUpi")?.value || "").trim(),
-    };
-
-    const summaryEl = document.getElementById("resumeFinishSummaryBox");
-    if (summaryEl) {
-      const rows = [
-        pendingResumeProfile.name ? `<div><strong>Name:</strong> ${window.escapeHtml(pendingResumeProfile.name)}</div>` : "",
-        pendingResumeProfile.phone ? `<div><strong>Mobile:</strong> <span class="mono">${window.escapeHtml(pendingResumeProfile.phone)}</span></div>` : "",
-        pendingResumeProfile.email ? `<div><strong>Email:</strong> ${window.escapeHtml(pendingResumeProfile.email)}</div>` : "",
-        pendingResumeProfile.institution_type ? `<div><strong>College:</strong> ${window.escapeHtml(pendingResumeProfile.institution_type)}</div>` : "",
-        pendingResumeProfile.location ? `<div><strong>City:</strong> ${window.escapeHtml(pendingResumeProfile.location)}</div>` : "",
-        pendingResumeProfile.skills ? `<div><strong>Skills:</strong> ${window.escapeHtml(pendingResumeProfile.skills)}</div>` : "",
-      ].filter(Boolean);
-      summaryEl.innerHTML = rows.length
-        ? rows.join("")
-        : "<div>Resume uploaded. Fill any missing fields below to finish creating your account.</div>";
-    }
-
-    const missingKeys = Object.keys(RESUME_REQUIRED_FIELD_META).filter((k) => !pendingResumeProfile[k]);
-    const missingBox = document.getElementById("resumeFinishMissingBox");
-    const missingFieldsWrap = document.getElementById("resumeFinishMissingFields");
-    if (missingBox && missingFieldsWrap) {
-      if (missingKeys.length > 0) {
-        missingFieldsWrap.innerHTML = missingKeys
-          .map((k) => {
-            const meta = RESUME_REQUIRED_FIELD_META[k];
-            return `<div class="form-group" style="margin-bottom:0;">
-              <label for="resumeMissing_${k}">${window.escapeHtml(meta.label)}</label>
-              <input id="resumeMissing_${k}" type="${meta.type}" placeholder="${window.escapeHtml(meta.placeholder)}" />
-            </div>`;
-          })
-          .join("");
-        missingBox.classList.remove("hidden");
-      } else {
-        missingFieldsWrap.innerHTML = "";
-        missingBox.classList.add("hidden");
-      }
-    }
-
-    const refInput = document.getElementById("resumeFinishReferralCode");
-    if (refInput) {
-      refInput.value = (document.getElementById("regReferralCode")?.value || "").trim().toUpperCase();
-    }
-    const upiInput = document.getElementById("resumeFinishUpiId");
-    if (upiInput) {
-      upiInput.value =
-        pendingResumeProfile.bank_upi_id ||
-        (document.getElementById("regBankUpi")?.value || "").trim() ||
-        (document.getElementById("regAutopayUpi")?.value || "").trim();
-    }
-    const pwdInput = document.getElementById("resumeFinishPassword");
-    const confirmInput = document.getElementById("resumeFinishConfirmPassword");
-    if (pwdInput) pwdInput.value = "";
-    if (confirmInput) confirmInput.value = "";
-
-    const apCheck = document.getElementById("resumeFinishAutopayCheck");
-    const apAppWrap = document.getElementById("resumeFinishAutopayAppWrap");
-    if (apCheck) {
-      apCheck.checked = true;
-      apAppWrap?.classList.remove("hidden");
-    }
-    const termsEl = document.getElementById("resumeFinishTermsCheck");
-    if (termsEl) {
-      termsEl.checked = Boolean(document.getElementById("regTermsCheck")?.checked);
-    }
-    setResumeFinishError("");
-
-    const modal = document.getElementById("resumeFinishModal");
-    modal?.classList.remove("hidden");
-    if (missingKeys.length > 0) {
-      document.getElementById(`resumeMissing_${missingKeys[0]}`)?.focus();
-    } else {
-      pwdInput?.focus();
-    }
-  }
-
-  async function submitResumeFinishRegistration() {
-    const submitBtn = document.getElementById("resumeFinishSubmitBtn");
-    setResumeFinishError("");
-
-    const profile = { ...(pendingResumeProfile || {}) };
-    Object.keys(RESUME_REQUIRED_FIELD_META).forEach((k) => {
-      const missingInput = document.getElementById(`resumeMissing_${k}`);
-      if (missingInput) {
-        const val = missingInput.value.trim();
-        if (val) profile[k] = val;
-      }
-      if (!profile[k]) {
-        const regEl = document.getElementById(RESUME_REQUIRED_FIELD_META[k].regId);
-        if (regEl?.value?.trim()) profile[k] = regEl.value.trim();
-      }
-    });
-
-    const missingLabels = Object.keys(RESUME_REQUIRED_FIELD_META)
-      .filter((k) => !profile[k])
-      .map((k) => RESUME_REQUIRED_FIELD_META[k].label.replace(/\s*\*$/, ""));
-    if (missingLabels.length > 0) {
-      const msg = `Please enter required field(s): ${missingLabels.join(", ")}.`;
-      setResumeFinishError(msg);
-      window.psToast(msg, "warning");
-      return;
-    }
-
-    const password = document.getElementById("resumeFinishPassword")?.value || "";
-    const confirmPassword = document.getElementById("resumeFinishConfirmPassword")?.value || "";
-    const referralCode = (document.getElementById("resumeFinishReferralCode")?.value || "").trim().toUpperCase();
-    const upiId = (document.getElementById("resumeFinishUpiId")?.value || "").trim();
-    const autopayChecked = Boolean(document.getElementById("resumeFinishAutopayCheck")?.checked);
-    const autopayApp = document.getElementById("resumeFinishAutopayApp")?.value || "GPay";
-    const termsAccepted = Boolean(document.getElementById("resumeFinishTermsCheck")?.checked);
-
-    if (!password || password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-      const msg = "Please create a password of at least 8 characters with letters and numbers.";
-      setResumeFinishError(msg);
-      document.getElementById("resumeFinishPassword")?.focus();
-      return;
-    }
-    if (password !== confirmPassword) {
-      const msg = "Passwords do not match. Please re-enter both password fields.";
-      setResumeFinishError(msg);
-      document.getElementById("resumeFinishConfirmPassword")?.focus();
-      return;
-    }
-    if (upiId && (!upiId.includes("@") || upiId.length < 5 || /\s/.test(upiId))) {
-      const msg = "Enter a valid UPI ID (e.g., yourname@okaxis) or leave it blank.";
-      setResumeFinishError(msg);
-      document.getElementById("resumeFinishUpiId")?.focus();
-      return;
-    }
-    if (!termsAccepted) {
-      const msg = "Please read and accept the PocketShift Terms & Conditions before continuing.";
-      setResumeFinishError(msg);
-      return;
-    }
-
-    // Sync final values into underlying form inputs for consistency
-    if (document.getElementById("regName")) document.getElementById("regName").value = profile.name;
-    if (document.getElementById("regPhone")) document.getElementById("regPhone").value = profile.phone;
-    if (document.getElementById("regInst")) document.getElementById("regInst").value = profile.institution_type;
-    if (document.getElementById("regLocation")) document.getElementById("regLocation").value = profile.location;
-    if (document.getElementById("regSkills")) document.getElementById("regSkills").value = profile.skills;
-    if (document.getElementById("regReferralCode")) document.getElementById("regReferralCode").value = referralCode;
-    if (document.getElementById("regBankUpi")) document.getElementById("regBankUpi").value = upiId;
-
-    const sendAutopay = Boolean(autopayChecked && upiId);
-    const prevBtnText = submitBtn?.textContent || "";
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.textContent = "Creating Student Account...";
-    }
-
-    try {
-      const regData = await apiFetch("/api/auth/student-register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: profile.name,
-          phone: profile.phone,
-          email: profile.email || "",
-          institution_type: profile.institution_type,
-          location: profile.location,
-          skills: profile.skills,
-          bank_upi_id: upiId,
-          referral_code: referralCode,
-          password,
-          terms_accepted: true,
-          autopay_enabled: sendAutopay,
-          autopay_upi_id: sendAutopay ? upiId : "",
-          autopay_upi_app: autopayApp,
-          preferred_lang: window.psI18n.getCurrentLang(),
-        }),
-      });
-
-      token = regData.access_token;
-      localStorage.setItem(TOKEN_KEY, token);
-      currentUser = regData.user;
-      if (document.getElementById("resumeFinishPassword")) document.getElementById("resumeFinishPassword").value = "";
-      if (document.getElementById("resumeFinishConfirmPassword")) document.getElementById("resumeFinishConfirmPassword").value = "";
-      if (document.getElementById("regPassword")) document.getElementById("regPassword").value = "";
-      if (document.getElementById("regConfirmPassword")) document.getElementById("regConfirmPassword").value = "";
-
-      closeResumeFinishModal();
-      showDashboard();
-
-      if (regData.referral_reward_message) {
-        window.psToast(regData.referral_reward_message, "success");
-      }
-      if (regData.free_registration_applied) {
-        window.psToast(
-          regData.free_registration_message || "Free student pass activated (₹0 paid)!",
-          "success"
-        );
-      } else {
-        window.psToast(
-          "Student account created from your PDF resume! Complete your ₹100/month pass below.",
-          "success"
-        );
-        openPaymentModal("student_monthly_100");
-      }
-    } catch (err) {
-      setResumeFinishError(err.message || "Could not create student account.");
-      window.psToast(err.message || "Could not create student account.", "error");
-    } finally {
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = prevBtnText || "Create Student Account & Proceed to ₹100/mo Payment";
-      }
-    }
   }
 
   function readPdfFileAsDataUrl(file) {
@@ -295,8 +54,9 @@
         reject(new Error("Only PDF resumes (.pdf) are accepted."));
         return;
       }
-      if (file.size > 5 * 1024 * 1024) {
-        reject(new Error("Resume PDF is too large (max 5 MB)."));
+      if (file.size > 15 * 1024 * 1024) {
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+        reject(new Error(`Resume PDF is too large (${sizeMb} MB, max 15 MB). Please compress your PDF and try again.`));
         return;
       }
       const reader = new FileReader();
@@ -313,41 +73,107 @@
     });
   }
 
-  async function handleStudentResumeSelected(file) {
+  function renderMandatoryResumeSection() {
+    if (!currentUser) return;
+    const hasResume = Boolean(currentUser.has_resume);
+    const pill = document.getElementById("studentResumeStatusPill");
+    const notice = document.getElementById("studentResumeNoticeBox");
+    const uploadedBar = document.getElementById("studentResumeUploadedBar");
+    const filenameLabel = document.getElementById("studentResumeFilenameLabel");
+
+    if (pill) {
+      pill.textContent = hasResume ? "Uploaded · Shared with Merchants" : "Not Uploaded (Mandatory)";
+      pill.className = `status-label ${hasResume ? "approved" : "rejected"}`;
+    }
+    if (notice) {
+      if (hasResume) {
+        notice.className = "notice notice-emerald";
+        notice.innerHTML =
+          "<strong>Resume Ready:</strong> Your mandatory PDF resume is saved and will be sent automatically to merchants whenever you apply for a shift. You can upload a newer PDF anytime.";
+      } else {
+        notice.className = "notice notice-amber";
+        notice.innerHTML =
+          "Uploading your PDF resume is <strong>mandatory</strong> before applying for shifts. Whenever you apply, your resume is automatically sent to the merchant so they can review your profile before approving you.";
+      }
+    }
+    if (uploadedBar) {
+      uploadedBar.classList.toggle("hidden", !hasResume);
+    }
+    if (filenameLabel) {
+      filenameLabel.textContent = currentUser.resume_filename || "student_resume.pdf";
+    }
+  }
+
+  async function handleMandatoryResumeUpload(file) {
     if (!file) return;
+    if (isGuestMode()) {
+      window.psToast("Please sign in first to upload your mandatory PDF resume.", "warning");
+      return;
+    }
     try {
-      setResumeScanStatus("Reading your PDF resume with PocketShift AI...", "brand");
-      const fileDataUrl = await readPdfFileAsDataUrl(file);
-      const resp = await apiFetch("/api/ai/extract-student-resume", {
+      setMandatoryResumeStatus("Uploading your mandatory PDF resume...", "brand");
+      const pdfDataUrl = await readPdfFileAsDataUrl(file);
+      const resp = await apiFetch("/api/auth/student-resume", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
-          file_data_url: fileDataUrl,
-          file_name: file.name || "resume.pdf",
-          language: window.psI18n.getCurrentLang(),
+          resume_data_url: pdfDataUrl,
+          file_name: file.name || "student_resume.pdf",
         }),
       });
-      const profile = resp?.profile || {};
-      if (profile.name) document.getElementById("regName").value = profile.name;
-      if (profile.phone) document.getElementById("regPhone").value = profile.phone;
-      if (profile.email) document.getElementById("regEmail").value = profile.email;
-      if (profile.institution_type) document.getElementById("regInst").value = profile.institution_type;
-      if (profile.location) document.getElementById("regLocation").value = profile.location;
-      if (profile.skills) document.getElementById("regSkills").value = profile.skills;
-      if (profile.bank_upi_id) {
-        document.getElementById("regBankUpi").value = profile.bank_upi_id;
-        const apUpi = document.getElementById("regAutopayUpi");
-        if (apUpi && !apUpi.value) apUpi.value = profile.bank_upi_id;
+      if (resp.user) {
+        currentUser = resp.user;
       }
-
-      setResumeScanStatus(
-        `✓ ${profile.detected_summary || "Resume read!"} Enter your Password, optional Referral Code, and UPI ID to finish registration.`,
+      renderUserChrome();
+      setMandatoryResumeStatus(
+        resp.message || "Mandatory PDF resume uploaded! Merchants will see it whenever you apply.",
         "emerald"
       );
-      openResumeFinishModal(profile);
+      window.psToast("Mandatory PDF resume uploaded!", "success");
     } catch (err) {
-      setResumeScanStatus(err.message || "Could not scan resume PDF.", "amber");
-      window.psToast(err.message || "Could not scan resume PDF.", "error");
+      setMandatoryResumeStatus(err.message || "Could not upload resume PDF.", "amber");
+      window.psToast(err.message || "Could not upload resume PDF.", "error");
+    }
+  }
+
+  function closeStudentResumePreview() {
+    document.getElementById("studentResumePreviewModal")?.classList.add("hidden");
+    const frame = document.getElementById("studentResumePreviewFrame");
+    if (frame) frame.src = "about:blank";
+    if (studentResumeBlobUrl) {
+      URL.revokeObjectURL(studentResumeBlobUrl);
+      studentResumeBlobUrl = "";
+    }
+  }
+
+  async function openStudentResumePreview() {
+    if (!currentUser || !currentUser.has_resume) {
+      window.psToast("Please upload your PDF resume first.", "warning");
+      return;
+    }
+    try {
+      const res = await fetch(`/api/auth/student-resume/${encodeURIComponent(currentUser.id)}`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || "Unable to load your resume PDF.");
+      }
+      const blob = await res.blob();
+      if (studentResumeBlobUrl) URL.revokeObjectURL(studentResumeBlobUrl);
+      studentResumeBlobUrl = URL.createObjectURL(blob);
+      const frame = document.getElementById("studentResumePreviewFrame");
+      const dl = document.getElementById("studentResumeDownloadLink");
+      const title = document.getElementById("studentResumePreviewTitle");
+      if (frame) frame.src = studentResumeBlobUrl;
+      if (dl) {
+        dl.href = studentResumeBlobUrl;
+        dl.download = currentUser.resume_filename || "student_resume.pdf";
+      }
+      if (title) title.textContent = currentUser.resume_filename || "Uploaded Student Resume (PDF)";
+      document.getElementById("studentResumePreviewModal")?.classList.remove("hidden");
+    } catch (err) {
+      window.psToast(err.message || "Could not open resume PDF.", "error");
     }
   }
 
@@ -547,6 +373,43 @@
       sidebarKyc.style.color = "var(--danger)";
     }
 
+    // Hide wallet top-up and cash withdrawal when payments are manual
+    const isManualPay = Boolean(currentUser.manual_payment_mode);
+    document.getElementById("openTopupModalBtn")?.classList.toggle("hidden", isManualPay);
+    document.getElementById("studentWalletWithdrawWrap")?.classList.toggle("hidden", isManualPay);
+    document.getElementById("studentManualWalletNotice")?.classList.toggle("hidden", !isManualPay);
+
+    // Check if student has a manual UTR waiting for admin approval
+    if (token && currentUser.subscription_status !== "active") {
+      apiFetch("/api/payments/orders", { headers: authHeaders() })
+        .then((ordData) => {
+          const pending = (ordData.orders || []).find((o) => o.status === "pending_review");
+          const pendEl = document.getElementById("studentPendingApprovalBanner");
+          if (pendEl) {
+            if (pending) {
+              pendEl.classList.remove("hidden");
+              pendEl.innerHTML = `<strong>Waiting for Admin Approval:</strong> Your UTR <span class="mono">${window.escapeHtml(
+                pending.utr_number || ""
+              )}</span> (₹${Number(pending.amount || 100).toFixed(0)}) has been received and is pending manual verification. Your plan will activate as soon as an admin approves it.`;
+            } else {
+              pendEl.classList.add("hidden");
+            }
+          }
+        })
+        .catch(() => {});
+    } else {
+      document.getElementById("studentPendingApprovalBanner")?.classList.add("hidden");
+    }
+
+    const hasResume = Boolean(currentUser.has_resume);
+    renderMandatoryResumeSection();
+
+    // Update sidebar badge if KYC is verified but Resume is still missing
+    if (isVerified && !hasResume && sidebarKyc) {
+      sidebarKyc.textContent = "Resume Req";
+      sidebarKyc.style.color = "var(--amber)";
+    }
+
     // Actionable gating banner
     const banner = document.getElementById("gatingBanner");
     const bannerText = document.getElementById("gatingBannerText");
@@ -554,17 +417,26 @@
     if (currentUser.subscription_status !== "active") {
       banner.classList.remove("hidden");
       bannerText.textContent =
-        "Your ₹100/month Student Membership is inactive. Activate your 30-day pass via Razorpay or NPCI UPI QR to apply for shifts.";
-      bannerBtn.textContent = "Activate ₹100/mo Plan";
+        "You can browse all open shifts for free! Activate your ₹100/month Student Plan when you are ready to apply.";
+      bannerBtn.textContent = "Activate ₹100 plan to apply";
       bannerBtn.onclick = () => openPaymentModal("student_monthly_100");
     } else if (!isVerified) {
       banner.classList.remove("hidden");
       bannerText.textContent =
         currentUser.kyc_status === "pending"
-          ? "KYC Verification Pending: Your ID & photo proof are under review by the PocketShift Admin Team. Once approved, your Verified Shield Badge will unlock automatically."
-          : "Mandatory KYC Required: Submit your Aadhaar, PAN, or Driving Licence with photo proof for Admin Panel verification.";
-      bannerBtn.textContent = "View KYC Status";
+          ? "KYC Verification Pending: Your ID & photo proof are under review by the PocketShift Admin Team. Also make sure your mandatory PDF resume is uploaded below."
+          : "Mandatory KYC & Resume Required: Submit your Aadhaar, PAN, or Driving Licence with photo proof and upload your PDF resume before applying.";
+      bannerBtn.textContent = "Open KYC & Resume";
       bannerBtn.onclick = () => switchView("viewKyc");
+    } else if (!hasResume) {
+      banner.classList.remove("hidden");
+      bannerText.textContent =
+        "Mandatory Resume Required: Upload your PDF resume so merchants can review it when you apply for shifts.";
+      bannerBtn.textContent = "Upload Mandatory Resume";
+      bannerBtn.onclick = () => {
+        switchView("viewKyc");
+        document.getElementById("mandatoryResumePanel")?.scrollIntoView({ behavior: "smooth" });
+      };
     } else {
       banner.classList.add("hidden");
     }
@@ -875,6 +747,11 @@
           <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-top:1px solid var(--border-subtle); padding-top:12px;">
             <input type="text" id="applyNote_${s.id}" placeholder="Short intro note for merchant (optional)" style="flex:1; min-width:200px;" />
             <button type="button" class="btn btn-primary btn-sm apply-shift-btn" data-shift-id="${s.id}" data-shift-title="${window.escapeHtml(s.title)}" data-merchant-name="${window.escapeHtml(s.shopkeeper_name)}" data-mode="${mode}">Apply Now</button>
+            ${
+              !isGuestMode() && s.shopkeeper_id
+                ? `<button type="button" class="btn btn-ghost btn-sm open-safety-btn" data-target-id="${s.shopkeeper_id}" data-shift-id="${s.id}" data-target-name="${window.escapeHtml(s.shopkeeper_name)}" data-default-cat="fraud">Report / Block</button>`
+                : ""
+            }
           </div>
         </article>`;
       })
@@ -890,22 +767,39 @@
       });
     });
 
+    container.querySelectorAll(".open-safety-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openStudentSafetyModal(
+          Number(btn.dataset.targetId),
+          btn.dataset.targetName || "Merchant",
+          Number(btn.dataset.shiftId || 0) || null,
+          btn.dataset.defaultCat || "fraud"
+        );
+      });
+    });
+
     container.querySelectorAll(".apply-shift-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (isGuestMode()) {
           const shiftTitle = btn.dataset.shiftTitle || "this shift";
           showAuth({
             tab: "register",
-            reason: `Step 1: Register your Student Account. Step 2: Complete your ₹100/month payment to apply for "${shiftTitle}".`,
+            reason: `Step 1: Register your Student Account. Step 2: Activate your ₹100/month plan to apply for "${shiftTitle}".`,
           });
           return;
         }
         if (currentUser && currentUser.subscription_status !== "active") {
+          window.psToast("Activate ₹100 plan to apply", "warning");
+          openPaymentModal("student_monthly_100");
+          return;
+        }
+        if (currentUser && !currentUser.has_resume) {
           window.psToast(
-            "Complete your ₹100/month student pass payment to apply for shifts.",
+            "Mandatory Resume Required: Upload your PDF resume first so merchants can review it.",
             "warning"
           );
-          openPaymentModal("student_monthly_100");
+          switchView("viewKyc");
+          document.getElementById("mandatoryResumePanel")?.scrollIntoView({ behavior: "smooth" });
           return;
         }
 
@@ -1591,6 +1485,9 @@
               : "";
 
           const rateShopBtn = `<button type="button" class="btn btn-indigo btn-sm rate-shop-card-btn" data-shift-id="${s.id}" data-shopkeeper-id="${s.shopkeeper_id}">★ Rate Shop (0★ / 5★)</button>`;
+          const wageReportBtn = s.shopkeeper_id
+            ? `<button type="button" class="btn btn-danger btn-sm app-wage-report-btn" data-target-id="${s.shopkeeper_id}" data-shift-id="${s.id}" data-target-name="${window.escapeHtml(s.shopkeeper_name)}">Wage Not Received / Report</button>`
+            : "";
 
           const connectedDisclaimer =
             s.application_status === "accepted"
@@ -1627,7 +1524,7 @@
             }
             ${connectedDisclaimer}
             ${otpSection}
-            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">${contactBtns}${progressShortcut}${rateShopBtn}</div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">${contactBtns}${progressShortcut}${rateShopBtn}${wageReportBtn}</div>
           </article>`;
         })
         .join("");
@@ -1662,9 +1559,36 @@
           openRateShopModal(btn.dataset.shiftId || "", btn.dataset.shopkeeperId || "");
         });
       });
+
+      el.querySelectorAll(".app-wage-report-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          openStudentSafetyModal(
+            Number(btn.dataset.targetId),
+            btn.dataset.targetName || "Merchant",
+            Number(btn.dataset.shiftId || 0) || null,
+            "wage_not_received"
+          );
+        });
+      });
     } catch (err) {
       window.psToast(err.message, "error");
     }
+  }
+
+  let activeStudentSafetyTarget = null;
+  function openStudentSafetyModal(targetUserId, targetName, shiftId, defaultCategory) {
+    activeStudentSafetyTarget = { targetUserId, targetName, shiftId };
+    const meta = document.getElementById("studentSafetyTargetMeta");
+    if (meta) {
+      meta.textContent = `Reporting merchant: ${targetName}${shiftId ? ` (Shift #${shiftId})` : ""}`;
+    }
+    const cat = document.getElementById("studentSafetyCategory");
+    if (cat && defaultCategory) cat.value = defaultCategory;
+    const desc = document.getElementById("studentSafetyDesc");
+    if (desc) desc.value = "";
+    const blk = document.getElementById("studentSafetyAlsoBlock");
+    if (blk) blk.checked = false;
+    document.getElementById("studentSafetyModal")?.classList.remove("hidden");
   }
 
   // --- STUDENT SHOP RATING & CONFIDENTIAL 0-STAR AI SAFETY ENGINE ---
@@ -2281,61 +2205,31 @@
       regAutopayFields?.classList.toggle("hidden", !regAutopayCheck.checked);
     });
 
-    // Skip Registration via PDF Resume Upload (AI Auto-Fill & Instant Signup)
-    const resumeFileInput = document.getElementById("studentResumeFileInput");
-    const resumeDropZone = document.getElementById("resumeSkipDropZone");
-    resumeFileInput?.addEventListener("change", (e) => {
+    // Mandatory Post-Payment Student Resume Upload (PDF Only, inside KYC & Resume section)
+    const mandatoryResumeInput = document.getElementById("studentMandatoryResumeInput");
+    const mandatoryResumeDropZone = document.getElementById("studentResumeDropZone");
+    mandatoryResumeInput?.addEventListener("change", (e) => {
       const file = e.target.files && e.target.files[0];
-      if (file) handleStudentResumeSelected(file);
+      if (file) handleMandatoryResumeUpload(file);
       e.target.value = "";
     });
-    resumeDropZone?.addEventListener("dragover", (e) => {
+    mandatoryResumeDropZone?.addEventListener("dragover", (e) => {
       e.preventDefault();
-      resumeDropZone.style.borderColor = "var(--emerald)";
+      mandatoryResumeDropZone.style.borderColor = "var(--emerald)";
     });
-    resumeDropZone?.addEventListener("dragleave", () => {
-      resumeDropZone.style.borderColor = "rgba(16,185,129,0.52)";
+    mandatoryResumeDropZone?.addEventListener("dragleave", () => {
+      mandatoryResumeDropZone.style.borderColor = "rgba(16,185,129,0.52)";
     });
-    resumeDropZone?.addEventListener("drop", (e) => {
+    mandatoryResumeDropZone?.addEventListener("drop", (e) => {
       e.preventDefault();
-      resumeDropZone.style.borderColor = "rgba(16,185,129,0.52)";
+      mandatoryResumeDropZone.style.borderColor = "rgba(16,185,129,0.52)";
       const file = e.dataTransfer?.files && e.dataTransfer.files[0];
-      if (file) handleStudentResumeSelected(file);
+      if (file) handleMandatoryResumeUpload(file);
     });
-
-    // Resume Quick Finish Modal controls (Password, Referral Code & UPI ID)
-    document.getElementById("closeResumeFinishModalBtn")?.addEventListener("click", closeResumeFinishModal);
-    document.getElementById("resumeFinishModal")?.addEventListener("click", (e) => {
-      if (e.target === e.currentTarget) closeResumeFinishModal();
-    });
-    document.getElementById("resumeFinishEditFullBtn")?.addEventListener("click", () => {
-      const refVal = (document.getElementById("resumeFinishReferralCode")?.value || "").trim().toUpperCase();
-      const upiVal = (document.getElementById("resumeFinishUpiId")?.value || "").trim();
-      if (refVal && document.getElementById("regReferralCode")) {
-        document.getElementById("regReferralCode").value = refVal;
-      }
-      if (upiVal && document.getElementById("regBankUpi")) {
-        document.getElementById("regBankUpi").value = upiVal;
-      }
-      closeResumeFinishModal();
-      document.getElementById("regName")?.focus();
-      window.psToast("All extracted fields are filled below. Edit anything you like and submit.", "info");
-    });
-    document.getElementById("openResumeFinishTermsBtn")?.addEventListener("click", (e) => {
-      e.preventDefault();
-      window.psOpenTermsModal("Student");
-    });
-    const resumeFinishAutopayCheck = document.getElementById("resumeFinishAutopayCheck");
-    const resumeFinishAutopayAppWrap = document.getElementById("resumeFinishAutopayAppWrap");
-    resumeFinishAutopayCheck?.addEventListener("change", () => {
-      resumeFinishAutopayAppWrap?.classList.toggle("hidden", !resumeFinishAutopayCheck.checked);
-    });
-    document.getElementById("resumeFinishSubmitBtn")?.addEventListener("click", submitResumeFinishRegistration);
-    document.getElementById("resumeFinishModal")?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && e.target && e.target.tagName === "INPUT" && e.target.type !== "checkbox") {
-        e.preventDefault();
-        submitResumeFinishRegistration();
-      }
+    document.getElementById("viewMyResumeBtn")?.addEventListener("click", openStudentResumePreview);
+    document.getElementById("closeStudentResumePreviewBtn")?.addEventListener("click", closeStudentResumePreview);
+    document.getElementById("studentResumePreviewModal")?.addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) closeStudentResumePreview();
     });
 
     document.getElementById("closeStudentPosterLightboxBtn")?.addEventListener("click", () => {
@@ -2457,30 +2351,16 @@
       }
     });
 
-    // Strict Google Sign-In (Existing Student Accounts Only)
-    document.getElementById("googleStudentBtn").addEventListener("click", async () => {
-      const email = (document.getElementById("googleEmailInput").value || "").trim();
-      if (!email) {
-        window.psToast("Enter your registered student Google email first.", "warning");
-        return;
-      }
-      try {
-        const data = await apiFetch("/api/auth/google-signin", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            role: "student",
-            email,
-            preferred_lang: window.psI18n.getCurrentLang(),
-          }),
-        });
-        token = data.access_token;
-        localStorage.setItem(TOKEN_KEY, token);
-        currentUser = data.user;
-        window.psToast("Signed in via Google (Role verified: Student).", "success");
-        showDashboard();
-      } catch (err) {
-        window.psToast(err.message, "error");
+    // Strict Google Sign-In (Requires verified Google Identity token)
+    document.getElementById("googleStudentBtn").addEventListener("click", () => {
+      if (window.google?.accounts?.id) {
+        window.google.accounts.id.prompt();
+        window.psToast("Complete verification in the Google Sign-In popup.", "info");
+      } else {
+        window.psToast(
+          "Google Sign-In requires Google OAuth to be configured. Please sign in with your mobile/email and password.",
+          "warning"
+        );
       }
     });
 
@@ -2609,7 +2489,13 @@
         loadShifts(mode);
         loadMyApplications();
       } catch (err) {
-        window.psToast(err.message, "error");
+        if (err.status === 402 || String(err.message || "").toLowerCase().includes("100")) {
+          closeApplyDisclaimerModal();
+          window.psToast("Activate ₹100 plan to apply", "warning");
+          openPaymentModal("student_monthly_100");
+        } else {
+          window.psToast(err.message, "error");
+        }
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -2758,11 +2644,96 @@
             enable_autopay: Boolean(document.getElementById("gwEnableAutopayCheck")?.checked),
           }),
         });
-        currentUser = resp.user;
+        if (resp.user) currentUser = resp.user;
         renderUserChrome();
         loadWallet();
-        document.getElementById("paymentModal").classList.add("hidden");
-        window.psToast(resp.message, "success");
+        const pendBox = document.getElementById("studentCheckoutPendingBox");
+        if (resp.status === "pending_review") {
+          if (pendBox) {
+            pendBox.classList.remove("hidden");
+            pendBox.innerHTML = `<strong>Waiting for Admin Approval:</strong> ${window.escapeHtml(
+              resp.message || "Your UTR has been submitted and is waiting for manual admin review."
+            )}`;
+          }
+          window.psToast(
+            resp.message || "UTR submitted! Waiting for admin approval before your plan activates.",
+            "info"
+          );
+        } else {
+          pendBox?.classList.add("hidden");
+          document.getElementById("paymentModal").classList.add("hidden");
+          window.psToast(resp.message, "success");
+        }
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Student Account Deletion (Privacy & Data Erasure)
+    document.getElementById("deleteStudentAccountBtn")?.addEventListener("click", async () => {
+      const password = document.getElementById("deleteStudentAccountPwd")?.value || "";
+      if (!password) {
+        window.psToast("Enter your account password to confirm deletion.", "warning");
+        return;
+      }
+      try {
+        const resp = await apiFetch("/api/auth/delete-account", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ password }),
+        });
+        localStorage.removeItem(TOKEN_KEY);
+        token = "";
+        currentUser = null;
+        document.getElementById("editStudentProfileModal")?.classList.add("hidden");
+        window.psToast(resp.message || "Your account and personal data have been deleted.", "info");
+        showAuth({ tab: "login" });
+      } catch (err) {
+        window.psToast(err.message, "error");
+      }
+    });
+
+    // Student Safety Report / Wage Not Received / Block Modal
+    const closeStudentSafetyModal = () => {
+      document.getElementById("studentSafetyModal")?.classList.add("hidden");
+      activeStudentSafetyTarget = null;
+    };
+    document.getElementById("closeStudentSafetyModalBtn")?.addEventListener("click", closeStudentSafetyModal);
+    document.getElementById("cancelStudentSafetyBtn")?.addEventListener("click", closeStudentSafetyModal);
+    document.getElementById("submitStudentSafetyBtn")?.addEventListener("click", async () => {
+      if (!activeStudentSafetyTarget) return;
+      const category = document.getElementById("studentSafetyCategory")?.value || "other";
+      const description = (document.getElementById("studentSafetyDesc")?.value || "").trim();
+      const alsoBlock = Boolean(document.getElementById("studentSafetyAlsoBlock")?.checked);
+      if (description.length < 5) {
+        window.psToast("Please describe the issue briefly before submitting.", "warning");
+        return;
+      }
+      try {
+        const resp = await apiFetch("/api/safety/report", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            target_user_id: activeStudentSafetyTarget.targetUserId,
+            shift_id: activeStudentSafetyTarget.shiftId || null,
+            category,
+            description,
+          }),
+        });
+        if (alsoBlock) {
+          await apiFetch("/api/safety/block", {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({
+              target_user_id: activeStudentSafetyTarget.targetUserId,
+              reason: description.slice(0, 200),
+            }),
+          });
+          loadShifts("offline");
+          loadShifts("online");
+        }
+        closeStudentSafetyModal();
+        window.psToast(resp.message || "Safety report submitted to Admin Team.", "success");
       } catch (err) {
         window.psToast(err.message, "error");
       }

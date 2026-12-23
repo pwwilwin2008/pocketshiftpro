@@ -1,3 +1,4 @@
+# PocketShift Pro — Host-Neutral Docker Compose (Python FastAPI + Neon Postgres)
 services:
   pocketshift-web:
     build:
@@ -6,43 +7,13 @@ services:
     container_name: pocketshift-web
     restart: unless-stopped
     ports:
-      - "${PORT:-3000}:3000"
+      - "${PORT:-8000}:${PORT:-8000}"
+    env_file:
+      - .env
     environment:
-      NODE_ENV: production
-      PORT: "3000"
+      APP_ENV: production
+      PORT: ${PORT:-8000}
       DATA_DIR: /app/data
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
-      ADMIN_OWNER_EMAIL: ${ADMIN_OWNER_EMAIL:-}
-      ADMIN_OWNER_PHONE: ${ADMIN_OWNER_PHONE:-}
-      ADMIN_PASSCODE: ${ADMIN_PASSCODE:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      KYC_API_KEY: ${KYC_API_KEY:-}
-      KYC_API_URL: ${KYC_API_URL:-}
-      MERCHANT_UPI_ID: ${MERCHANT_UPI_ID:-}
-      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
-      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
-      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
-    volumes:
-      - pocketshift_data:/app/data
-
-  pocketshift-admin:
-    build:
-      context: .
-      dockerfile: Dockerfile.admin
-    container_name: pocketshift-admin
-    restart: unless-stopped
-    ports:
-      - "${ADMIN_PORT:-4000}:4000"
-    environment:
-      NODE_ENV: production
-      ADMIN_PORT: "4000"
-      DATA_DIR: /app/data
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
-      ADMIN_OWNER_EMAIL: ${ADMIN_OWNER_EMAIL:-}
-      ADMIN_OWNER_PHONE: ${ADMIN_OWNER_PHONE:-}
-      ADMIN_PASSCODE: ${ADMIN_PASSCODE:-}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     volumes:
       - pocketshift_data:/app/data
 

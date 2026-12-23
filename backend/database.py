@@ -76,12 +76,20 @@ def _ensure_missing_columns() -> None:
             ("suspension_public_notice", "TEXT"),
             ("rating_average", "REAL NOT NULL DEFAULT 5.0"),
             ("rating_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("resume_file", "VARCHAR(255)"),
+            ("resume_filename", "VARCHAR(180)"),
+            ("resume_uploaded_at", "TIMESTAMP"),
+            ("deleted_at", "TIMESTAMP"),
         ],
         "shifts": [
             ("category", "VARCHAR(120) NOT NULL DEFAULT 'General'"),
             ("shift_date", "VARCHAR(32)"),
             ("poster_image", "TEXT"),
             ("is_urgent_sos", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+            ("arrival_otp_hash", "VARCHAR(255)"),
+            ("arrival_otp_expires_at", "TIMESTAMP"),
+            ("arrival_otp_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("arrival_otp_locked_until", "TIMESTAMP"),
             ("otp_verified_at", "TIMESTAMP"),
             ("completed_at", "TIMESTAMP"),
         ],
@@ -94,12 +102,19 @@ def _ensure_missing_columns() -> None:
         "wallet_transactions": [
             ("gateway_order_id", "VARCHAR(80)"),
         ],
+        "payment_orders": [
+            ("reviewed_by", "VARCHAR(160)"),
+            ("reviewed_at", "TIMESTAMP"),
+            ("review_note", "VARCHAR(300)"),
+        ],
         "free_registration_passes": [
             ("auto_approve_kyc", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
             ("note", "VARCHAR(200) NOT NULL DEFAULT ''"),
             ("redeemed_by_json", "TEXT NOT NULL DEFAULT '[]'"),
         ],
         "admin_settings": [
+            ("owner_totp_secret_enc", "TEXT"),
+            ("owner_totp_enabled", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
             ("free_test_auto_kyc", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
             ("total_platform_referrals", "INTEGER NOT NULL DEFAULT 0"),
             ("global_cycle_count", "INTEGER NOT NULL DEFAULT 0"),
@@ -137,7 +152,7 @@ def init_db() -> None:
             db.add(
                 models.AdminSettings(
                     id=1,
-                    owner_email=resolve_configured_owner_email(),
+                    owner_email=resolve_configured_owner_email() or "unconfigured@invalid.local",
                     free_registration_test_mode=False,
                     free_test_auto_kyc=False,
                     total_platform_referrals=0,

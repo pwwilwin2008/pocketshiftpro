@@ -9,6 +9,7 @@ import {
   draftVacancyWithAi,
   matchShiftsWithAi,
   resolveGeminiApiKey,
+  runPocketShiftGeminiChat,
   SUPPORTED_26_LANGUAGES,
   translateBatchWithAi,
 } from "./src/ai.ts";
@@ -16,7 +17,6 @@ import {
   extractStudentRegistrationFromResume,
   extractVacancyFromPoster,
   resolveAnthropicApiKey,
-  runPocketShiftAnthropicChat,
 } from "./src/anthropic_chat.ts";
 import { requireAuth, type AuthenticatedRequest } from "./src/auth.ts";
 import { getDataDir, getPublicPort, isOriginAllowed, isProduction } from "./src/config.ts";
@@ -42,7 +42,7 @@ loadStoreFromDisk();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const BASE_DIR = __dirname;
+const BASE_DIR = path.resolve(__dirname, "..");
 
 const app = express();
 app.disable("x-powered-by");
@@ -63,7 +63,8 @@ app.use(
 );
 app.use("/api/auth/kyc-update", express.json({ limit: "2.5mb" }));
 app.use("/api/ai/extract-vacancy-poster", express.json({ limit: "6mb" }));
-app.use("/api/ai/extract-student-resume", express.json({ limit: "7mb" }));
+app.use("/api/ai/extract-student-resume", express.json({ limit: "22mb" }));
+app.use("/api/auth/student-resume", express.json({ limit: "22mb" }));
 app.use("/api/shifts/create", express.json({ limit: "1.5mb" }));
 app.use(express.json({ limit: "256kb" }));
 app.use(securityHeadersMiddleware);
@@ -157,7 +158,7 @@ app.post("/api/translate", async (req: Request, res: Response) => {
   res.json(result);
 });
 
-// PocketShift AI Chat (Anthropic Claude) & Shift Helpers (server-side only)
+// PocketShift AI Chat (Gemini API) & Shift Helpers (server-side only)
 const aiChatRateLimit = createRateLimiter({
   windowMs: 60 * 1000,
   max: 35,
@@ -166,15 +167,15 @@ const aiChatRateLimit = createRateLimiter({
 
 app.post("/api/chat", aiChatRateLimit, async (req: Request, res: Response) => {
   try {
-    const result = await runPocketShiftAnthropicChat(req.body?.messages);
+    const result = await runPocketShiftGeminiChat(req.body?.messages);
     res.json(result);
   } catch (e) {
     const err = e as Error & { statusCode?: number };
     const status = typeof err.statusCode === "number" ? err.statusCode : 500;
     const message =
-      status === 400 || status === 503
+      status === 400 || status === 429 || status === 502 || status === 503
         ? err.message
-        : "Request failed";
+        : "PocketShift AI request failed.";
     res.status(status).json({ error: message });
   }
 });
@@ -224,6 +225,7 @@ app.post(
       file_data_url?: string;
       file_name?: string;
       language?: string;
+      extracted_text?: string;
     };
     const fileDataUrl = String(body.file_data_url || "").trim();
     if (!fileDataUrl) {
@@ -235,12 +237,13 @@ app.post(
         fileDataUrl,
         fileName: String(body.file_name || ""),
         language: String(body.language || "en"),
+        extractedText: String(body.extracted_text || ""),
       });
       res.json(result);
     } catch (e) {
       const err = e as Error & { statusCode?: number };
       const status = typeof err.statusCode === "number" ? err.statusCode : 502;
-      res.status(status).json({ detail: err.message || "AI resume scan failed." });
+      res.status(status).json({ detail: err.message || "Automatic resume scan failed." });
     }
   }
 );
@@ -357,7 +360,7 @@ app.get("/favicon.ico", (_req: Request, res: Response) => {
 });
 
 // Static mounts: generated editorial images, shared JS/CSS, public portals, and hidden private Admin Vault
-const assetsDir = path.join(BASE_DIR, "src", "assets");
+const assetsDir = path.join(BASE_DIR, "assets");
 const sharedDir = path.join(BASE_DIR, "shared");
 const studentDir = path.join(BASE_DIR, "student_app");
 const shopkeeperDir = path.join(BASE_DIR, "shopkeeper_app");

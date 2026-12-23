@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { getDataDir } from "./config.ts";
 import {
   build30DayCompletionTrend,
   buildUpiPaymentUri,
@@ -22,10 +25,15 @@ import {
   pickNextGlobalReferralResetThreshold,
 } from "./domain.ts";
 import {
+  deleteStudentResumePdf,
+  readStudentResumePdf,
+  resolveSafeStudentResumePath,
   validateAadhaar,
+  validateAndSaveStudentResumePdf,
   validateDrivingLicense,
   validateKycPhotoProofDataUrl,
   validatePan,
+  validateStudentResumePdfDataUrl,
 } from "./kyc.ts";
 
 test("student monthly & merchant annual subscriptions (Student ₹100/mo; Merchant Year 1 Free then ₹100/yr)", () => {
@@ -1054,6 +1062,154 @@ test("Student resume upload strictly enforces PDF format (%PDF) and normalizes r
     skills: "Canva, Excel",
   });
   assert.deepEqual(partial.missing_required_fields, ["phone"]);
+});
+
+test("Free automatic student resume parser extracts all fields from digvirtual.com PDF OCR text with zero API keys", async () => {
+  const { parseStudentResumeText, parseVacancyPosterText } = await import("./resume_parser.ts");
+
+  const sampleOcr = [
+    "| 0 .",
+    "| a Muhammed Muhsin A",
+    "\\ 4",
+    "Ro 8590160800 & muhsiii@gmail.com © Malappuram",
+    "| About Me",
+    "I am a 1st year engineering student in royal College of engineering and technology and know the base coding language i trying to learn in deep",
+    "| Projects",
+    "Campus hub",
+    "Html, css, docker",
+    "| Education",
+    "Engineering student",
+    "| skins",
+    "Html Java Python Css C++ (of JavaScript Badminton",
+    "| Languages",
+    "English Malayalam",
+  ].join("\n");
+
+  const parsed = parseStudentResumeText(sampleOcr, "Muhammed_Muhsin_A_Resume (4).pdf");
+  assert.equal(parsed.name, "Muhammed Muhsin A");
+  assert.equal(parsed.phone, "8590160800");
+  assert.equal(parsed.email, "muhsiii@gmail.com");
+  assert.equal(parsed.location, "Malappuram");
+  assert.equal(parsed.institution_type, "Royal College of Engineering and Technology");
+  assert.match(parsed.skills, /HTML/);
+  assert.match(parsed.skills, /JavaScript/);
+  assert.match(parsed.skills, /Python/);
+  assert.match(parsed.skills, /Docker/);
+  assert.deepEqual(parsed.missing_required_fields, []);
+
+  // Also verify free poster text parser
+  const vac = parseVacancyPosterText(
+    "URGENT HIRING\nCafe Billing Staff\nPay: ₹600/day\nTiming: 10 AM - 6 PM\nLocation: Kochi MG Road",
+    { todayIso: "2026-12-13" }
+  );
+  assert.equal(vac.title, "Cafe Billing Staff");
+  assert.equal(vac.pay_amount, 600);
+  assert.equal(vac.is_urgent_sos, true);
+  assert.equal(vac.location, "Kochi MG Road");
+});
+
+test("PocketShift AI links to Gemini API via Interactions API with clean message sanitization", async () => {
+  const { sanitizeGeminiChatMessages, runPocketShiftGeminiChat } = await import("./ai.ts");
+
+  const sanitized = sanitizeGeminiChatMessages([
+    { role: "system", content: "ignored" },
+    { role: "user", content: "  How do student payouts work?  " },
+    { role: "assistant", content: "Students receive wages via Direct Bank UPI." },
+    { role: "user", content: "   " },
+  ]);
+  assert.deepEqual(sanitized, [
+    { role: "user", content: "How do student payouts work?" },
+    { role: "assistant", content: "Students receive wages via Direct Bank UPI." },
+  ]);
+
+  const savedKeys = {
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
+    VITE_GEMINI_API_KEY: process.env.VITE_GEMINI_API_KEY,
+    API_KEY: process.env.API_KEY,
+  };
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.GOOGLE_API_KEY;
+  delete process.env.VITE_GEMINI_API_KEY;
+  delete process.env.API_KEY;
+  try {
+    await assert.rejects(
+      () => runPocketShiftGeminiChat([{ role: "user", content: "Hello" }]),
+      /GEMINI_API_KEY is not configured/
+    );
+  } finally {
+    if (savedKeys.GEMINI_API_KEY !== undefined) process.env.GEMINI_API_KEY = savedKeys.GEMINI_API_KEY;
+    if (savedKeys.GOOGLE_API_KEY !== undefined) process.env.GOOGLE_API_KEY = savedKeys.GOOGLE_API_KEY;
+    if (savedKeys.VITE_GEMINI_API_KEY !== undefined) process.env.VITE_GEMINI_API_KEY = savedKeys.VITE_GEMINI_API_KEY;
+    if (savedKeys.API_KEY !== undefined) process.env.API_KEY = savedKeys.API_KEY;
+  }
+});
+
+test("student PDF resume endpoint helpers enforce %PDF-, 15 MB limit, and safe storage lifecycle", () => {
+  const fake = validateStudentResumePdfDataUrl("data:application/pdf;base64,bm90YXBkZg==", "fake.pdf");
+  assert.equal(fake.valid, false);
+
+  assert.equal(resolveSafeStudentResumePath("../secret.pdf"), null);
+  assert.equal(resolveSafeStudentResumePath("resume_u1_123_abc.pdf"), null);
+
+  const samplePdf = Buffer.concat([
+    Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n", "ascii"),
+    Buffer.alloc(80, 0x30),
+    Buffer.from("\n%%EOF\n", "ascii"),
+  ]);
+  const sampleUrl = `data:application/pdf;base64,${samplePdf.toString("base64")}`;
+  const saved = validateAndSaveStudentResumePdf(999991, sampleUrl, "My Resume.pdf");
+  assert.equal(saved.ok, true);
+  assert.ok(saved.fileName);
+
+  try {
+    const loaded = readStudentResumePdf(saved.fileName);
+    assert.ok(loaded);
+    assert.equal(loaded.mime, "application/pdf");
+    assert.equal(loaded.buffer.equals(samplePdf), true);
+  } finally {
+    assert.equal(deleteStudentResumePdf(saved.fileName), true);
+    assert.equal(readStudentResumePdf(saved.fileName), null);
+  }
+
+  const sixMbPdf = Buffer.concat([
+    Buffer.from("%PDF-1.4\n", "ascii"),
+    Buffer.alloc(6 * 1024 * 1024, 0x30),
+    Buffer.from("\n%%EOF\n", "ascii"),
+  ]);
+  const sixMbRes = validateStudentResumePdfDataUrl(
+    `data:application/pdf;base64,${sixMbPdf.toString("base64")}`,
+    "six_mb.pdf"
+  );
+  assert.equal(sixMbRes.valid, true);
+
+  const sixteenMbPdf = Buffer.concat([
+    Buffer.from("%PDF-1.4\n", "ascii"),
+    Buffer.alloc(16 * 1024 * 1024, 0x30),
+    Buffer.from("\n%%EOF\n", "ascii"),
+  ]);
+  const sixteenMbRes = validateStudentResumePdfDataUrl(
+    `data:application/pdf;base64,${sixteenMbPdf.toString("base64")}`,
+    "sixteen_mb.pdf"
+  );
+  assert.equal(sixteenMbRes.valid, false);
+  assert.match(String(sixteenMbRes.error || ""), /15 MB/);
+  assert.match(String(sixteenMbRes.error || ""), /16\.0 MB/);
+});
+
+test("getDataDir falls back to a writable directory when DATA_DIR is not writable", () => {
+  const prev = process.env.DATA_DIR;
+  process.env.DATA_DIR = "/app/data";
+  try {
+    const resolved = getDataDir();
+    assert.ok(resolved);
+    const probe = path.join(resolved, `.test_probe_${Date.now()}`);
+    fs.writeFileSync(probe, "ok");
+    fs.unlinkSync(probe);
+  } finally {
+    if (prev === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = prev;
+  }
 });
 
 
