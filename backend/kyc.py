@@ -339,6 +339,17 @@ def read_kyc_photo_proof(filename: str | None, default_mime: str = "image/jpeg")
     return None
 
 
+def has_kyc_photo_proof(filename: str | None) -> bool:
+    """Return True when a valid KYC proof filename is stored in R2 or exists in DATA_DIR."""
+    clean = _is_valid_kyc_filename(filename)
+    if not clean:
+        return False
+    if r2_enabled():
+        return True
+    path = resolve_safe_kyc_proof_path(clean)
+    return bool(path and path.exists())
+
+
 def delete_kyc_photo_proof(filename: str | None) -> bool:
     clean = _is_valid_kyc_filename(filename)
     if not clean:

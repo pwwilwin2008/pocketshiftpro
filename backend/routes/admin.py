@@ -1787,12 +1787,16 @@ def admin_kyc_proof_image(
     user = db.get(User, user_id)
     if not user or not user.kyc_photo_proof_file:
         raise HTTPException(status_code=404, detail="KYC photo proof not found for this user.")
-    raw_bytes = read_kyc_photo_proof(user.kyc_photo_proof_file)
-    if not raw_bytes:
+    loaded = read_kyc_photo_proof(
+        user.kyc_photo_proof_file,
+        user.kyc_photo_proof_mime or "image/jpeg",
+    )
+    if not loaded:
         raise HTTPException(status_code=404, detail="KYC photo proof file is unavailable.")
+    raw_bytes, proof_mime = loaded
     return Response(
         content=raw_bytes,
-        media_type=user.kyc_photo_proof_mime or "image/jpeg",
+        media_type=proof_mime or user.kyc_photo_proof_mime or "image/jpeg",
         headers={
             "Cache-Control": "no-store, private",
             "X-Content-Type-Options": "nosniff",

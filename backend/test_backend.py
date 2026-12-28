@@ -121,12 +121,14 @@ class TestProductionConfigAndCrypto(unittest.TestCase):
             self.assertTrue(saved.get("ok"), saved)
             saved_key = saved["fileName"]
             self.assertEqual(saved.get("storage"), "data_dir")
+            self.assertTrue(kyc.has_kyc_photo_proof(saved_key))
             loaded = kyc.read_kyc_photo_proof(saved_key, "image/png")
             self.assertIsNotNone(loaded)
             content, mime = loaded
             self.assertEqual(mime, "image/png")
             self.assertEqual(content, png_bytes)
             kyc.delete_kyc_photo_proof(saved_key)
+            self.assertFalse(kyc.has_kyc_photo_proof(saved_key))
             self.assertIsNone(kyc.read_kyc_photo_proof(saved_key, "image/png"))
 
 
@@ -344,6 +346,56 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
             self.assertIn(var, env_ex)
         self.assertIn("get_whatsapp_sender_number", wa_routes)
         self.assertIn("get_whatsapp_chat_url", wa_routes)
+
+    def test_all_internal_backend_imports_resolve(self):
+        root = ROOT_DIR / "backend"
+        py_files = sorted(root.rglob("*.py"))
+        submodules = {f.stem for f in root.glob("*.py")} | {"routes"}
+        exports: dict[str, set[str]] = {}
+        for f in py_files:
+            rel = f.relative_to(ROOT_DIR)
+            mod = ".".join(rel.with_suffix("").parts)
+            if mod.endswith(".__init__"):
+                mod = mod[:-9]
+            tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
+            names: set[str] = set()
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    names.add(node.name)
+                elif isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            names.add(t.id)
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                    names.add(node.target.id)
+                elif isinstance(node, ast.ImportFrom):
+                    for a in node.names:
+                        names.add(a.asname or a.name)
+                elif isinstance(node, ast.Import):
+                    for a in node.names:
+                        names.add(a.asname or a.name.split(".")[0])
+            exports[mod] = names
+
+        missing: list[str] = []
+        for f in py_files:
+            rel = f.relative_to(ROOT_DIR)
+            tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("backend"):
+                    if node.module not in exports:
+                        missing.append(f"{rel}:{node.lineno} missing module {node.module}")
+                    else:
+                        for a in node.names:
+                            if a.name == "*":
+                                continue
+                            if node.module == "backend" and a.name in submodules:
+                                continue
+                            if a.name not in exports[node.module]:
+                                missing.append(f"{rel}:{node.lineno} {node.module}.{a.name}")
+        self.assertEqual(missing, [], f"Unresolved internal backend imports: {missing}")
+
+        admin_src = _read("backend/routes/admin.py")
+        self.assertIn("raw_bytes, proof_mime = loaded", admin_src)
 
 
 # ==============================================================================
