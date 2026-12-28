@@ -79,6 +79,9 @@ def _ensure_missing_columns() -> None:
             ("resume_file", "VARCHAR(255)"),
             ("resume_filename", "VARCHAR(180)"),
             ("resume_uploaded_at", "TIMESTAMP"),
+            ("whatsapp_opt_in", f"BOOLEAN NOT NULL DEFAULT {'1' if IS_SQLITE else 'TRUE'}"),
+            ("whatsapp_last_reminder_at", "TIMESTAMP"),
+            ("whatsapp_opted_out_at", "TIMESTAMP"),
             ("deleted_at", "TIMESTAMP"),
         ],
         "shifts": [

@@ -764,7 +764,8 @@ export function sanitizeGeminiChatMessages(raw: unknown): GeminiChatMessage[] {
 }
 
 export async function runPocketShiftGeminiChat(
-  messagesInput: unknown
+  messagesInput: unknown,
+  systemInstruction?: string
 ): Promise<{ text: string; provider: string; model: string }> {
   const ai = getGeminiClient();
   if (!ai) {
@@ -794,7 +795,7 @@ export async function runPocketShiftGeminiChat(
     const interaction = await ai.interactions.create({
       model: MODEL_FAST,
       input: interactionInput,
-      system_instruction: POCKETSHIFT_GEMINI_CHAT_SYSTEM_PROMPT,
+      system_instruction: (systemInstruction || POCKETSHIFT_GEMINI_CHAT_SYSTEM_PROMPT).trim(),
       store: false,
     });
 

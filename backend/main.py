@@ -47,7 +47,7 @@ from backend.config import (  # noqa: E402
     is_production,
     validate_production_config,
 )
-from backend.database import get_db, init_db  # noqa: E402
+from backend.database import SessionLocal, get_db, init_db  # noqa: E402
 from backend.helpers import (  # noqa: E402
     ai_rate_limiter,
     enforce_ai_daily_quota,
@@ -65,6 +65,8 @@ from backend.routes.reports import router as reports_router  # noqa: E402
 from backend.routes.rtc import router as rtc_router  # noqa: E402
 from backend.routes.safety import router as safety_router  # noqa: E402
 from backend.routes.shifts import router as shifts_router  # noqa: E402
+from backend.routes.whatsapp import router as whatsapp_router  # noqa: E402
+from backend.whatsapp_service import process_weekly_whatsapp_reminders  # noqa: E402
 
 SERVER_START_TIME = time.monotonic()
 
@@ -86,6 +88,11 @@ async def _hourly_renewal_loop() -> None:
         await asyncio.sleep(3600)
         try:
             run_scheduled_student_auto_renewals()
+        except Exception:
+            pass
+        try:
+            with SessionLocal() as db:
+                process_weekly_whatsapp_reminders(db)
         except Exception:
             pass
 
@@ -166,6 +173,7 @@ app.include_router(rtc_router)
 app.include_router(reports_router)
 app.include_router(admin_router)
 app.include_router(cloud_router)
+app.include_router(whatsapp_router)
 
 
 def _resolve_safe_origin(request: Request) -> str:

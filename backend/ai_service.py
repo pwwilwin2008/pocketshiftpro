@@ -640,7 +640,11 @@ def sanitize_chat_messages(raw: Any) -> list[dict[str, str]]:
 sanitize_anthropic_chat_messages = sanitize_chat_messages
 
 
-def run_pocketshift_gemini_chat(messages_input: Any) -> dict[str, str]:
+def run_pocketshift_gemini_chat(
+    messages_input: Any,
+    system_instruction: str | None = None,
+) -> dict[str, str]:
+    prompt_instruction = (system_instruction or POCKETSHIFT_AI_SYSTEM_PROMPT).strip()
     api_key = resolve_gemini_api_key()
     if not api_key:
         raise LookupError(
@@ -672,7 +676,7 @@ def run_pocketshift_gemini_chat(messages_input: Any) -> dict[str, str]:
             interaction = client.interactions.create(
                 model=MODEL_FAST,
                 input=interaction_input,
-                system_instruction=POCKETSHIFT_AI_SYSTEM_PROMPT,
+                system_instruction=prompt_instruction,
                 store=False,
             )
             text = str(getattr(interaction, "output_text", None) or "").strip()
@@ -690,7 +694,7 @@ def run_pocketshift_gemini_chat(messages_input: Any) -> dict[str, str]:
             model=MODEL_FAST,
             contents=contents,
             config=types.GenerateContentConfig(
-                system_instruction=POCKETSHIFT_AI_SYSTEM_PROMPT,
+                system_instruction=prompt_instruction,
                 thinking_config=types.ThinkingConfig(thinking_level="LOW"),
             ),
         )

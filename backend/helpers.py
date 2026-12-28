@@ -395,6 +395,8 @@ def serialize_user(user: User) -> dict[str, Any]:
         "suspension_public_notice": user.suspension_public_notice,
         "rating_average": round(float(user.rating_average if user.rating_average is not None else 5.0), 1),
         "rating_count": max(0, int(user.rating_count or 0)),
+        "whatsapp_opt_in": bool(getattr(user, "whatsapp_opt_in", True)),
+        "whatsapp_last_reminder_at": to_iso_z(getattr(user, "whatsapp_last_reminder_at", None)),
     }
 
 

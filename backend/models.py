@@ -106,6 +106,9 @@ class User(Base):
     suspension_public_notice: Mapped[str | None] = mapped_column(Text, nullable=True)
     rating_average: Mapped[float] = mapped_column(Float, default=5.0, nullable=False)
     rating_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    whatsapp_last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    whatsapp_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -413,4 +416,20 @@ class RtcSignal(Base):
     channel_code: Mapped[str] = mapped_column(String(64), nullable=False)
     virtual_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="BRIDGE_CONNECTED", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class WhatsAppMessageLog(Base):
+    """Audit log and webhook deduplication ledger for weekly reminders and AI replies."""
+
+    __tablename__ = "whatsapp_message_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    phone: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    direction: Mapped[str] = mapped_column(String(32), nullable=False, index=True)  # outbound_reminder | inbound | outbound_ai | opt_event
+    message_type: Mapped[str] = mapped_column(String(24), default="text", nullable=False)
+    body_preview: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    meta_message_id: Mapped[str | None] = mapped_column(String(160), nullable=True, unique=True, index=True)
+    status: Mapped[str] = mapped_column(String(32), default="sent", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

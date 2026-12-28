@@ -36,6 +36,8 @@ import { rtcRouter } from "./src/routes/rtc.ts";
 import { reportsRouter } from "./src/routes/reports.ts";
 import { adminRouter } from "./src/routes/admin.ts";
 import { cloudRouter } from "./src/routes/cloud.ts";
+import { whatsappRouter } from "./src/routes/whatsapp.ts";
+import { processWeeklyWhatsAppReminders } from "./src/whatsapp.ts";
 
 dotenv.config();
 loadStoreFromDisk();
@@ -66,6 +68,15 @@ app.use("/api/ai/extract-vacancy-poster", express.json({ limit: "6mb" }));
 app.use("/api/ai/extract-student-resume", express.json({ limit: "22mb" }));
 app.use("/api/auth/student-resume", express.json({ limit: "22mb" }));
 app.use("/api/shifts/create", express.json({ limit: "1.5mb" }));
+app.use(
+  "/api/whatsapp/webhook",
+  express.json({
+    limit: "1mb",
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+    },
+  })
+);
 app.use(express.json({ limit: "256kb" }));
 app.use(securityHeadersMiddleware);
 
@@ -94,6 +105,7 @@ app.use("/api/rtc", rtcRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/cloud", cloudRouter);
+app.use("/api/whatsapp", whatsappRouter);
 
 app.get("/api/health", (_req: Request, res: Response) => {
   res.json({
@@ -657,6 +669,7 @@ const httpServer = app.listen(PORT, HOST, () => {
   runScheduledStudentAutoRenewals();
   setInterval(() => {
     runScheduledStudentAutoRenewals();
+    void processWeeklyWhatsAppReminders().catch(() => {});
   }, 60 * 60 * 1000).unref();
 });
 

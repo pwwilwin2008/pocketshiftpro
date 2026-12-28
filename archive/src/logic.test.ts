@@ -1,8 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config.ts";
+import {
+  buildWeeklyReminderMessage,
+  extractInboundWhatsAppMessages,
+  getWhatsAppConfig,
+  isOptInCommand,
+  isOptOutCommand,
+  isUserDueForWeeklyReminder,
+  normalizeWhatsAppE164,
+  verifyWhatsAppChallenge,
+  verifyWhatsAppSignature,
+} from "./whatsapp.ts";
 import {
   build30DayCompletionTrend,
   buildUpiPaymentUri,
@@ -1210,6 +1222,105 @@ test("getDataDir falls back to a writable directory when DATA_DIR is not writabl
     if (prev === undefined) delete process.env.DATA_DIR;
     else process.env.DATA_DIR = prev;
   }
+});
+
+test("WhatsApp weekly reminder helpers normalize numbers, verify webhook HMAC, handle STOP/START, and check 7-day interval", () => {
+  assert.equal(normalizeWhatsAppE164("9847001122"), "919847001122");
+  assert.equal(normalizeWhatsAppE164("+91 98470-01122"), "919847001122");
+  assert.equal(normalizeWhatsAppE164("09847001122"), "919847001122");
+  assert.equal(normalizeWhatsAppE164("12345"), "");
+
+  assert.equal(
+    verifyWhatsAppChallenge({
+      mode: "subscribe",
+      verifyToken: "my-secret-token",
+      challenge: "123456",
+      expectedToken: "my-secret-token",
+    }),
+    "123456"
+  );
+  assert.equal(
+    verifyWhatsAppChallenge({
+      mode: "subscribe",
+      verifyToken: "wrong-token",
+      challenge: "123456",
+      expectedToken: "my-secret-token",
+    }),
+    null
+  );
+
+  const raw = Buffer.from(JSON.stringify({ object: "whatsapp_business_account" }), "utf8");
+  const secret = "test-app-secret-123";
+  const goodSig = `sha256=${crypto.createHmac("sha256", secret).update(raw).digest("hex")}`;
+  assert.equal(verifyWhatsAppSignature(raw, goodSig, secret), true);
+  assert.equal(verifyWhatsAppSignature(raw, "sha256=" + "0".repeat(64), secret), false);
+  assert.equal(verifyWhatsAppSignature(raw, goodSig, ""), false);
+
+  assert.equal(isOptOutCommand("STOP"), true);
+  assert.equal(isOptOutCommand("unsubscribe!"), true);
+  assert.equal(isOptOutCommand("how do I apply"), false);
+  assert.equal(isOptInCommand("START"), true);
+
+  const parsed = extractInboundWhatsAppMessages({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  id: "wamid.abc123",
+                  from: "919847001122",
+                  type: "text",
+                  text: { body: "How do I upload my resume?" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].from_phone, "919847001122");
+  assert.equal(parsed[0].text, "How do I upload my resume?");
+
+  assert.match(buildWeeklyReminderMessage("Aarav Kumar", "student"), /Student Portal/);
+  assert.match(buildWeeklyReminderMessage("Meera Nair", "shopkeeper"), /Merchant Console/);
+
+  const now = Date.UTC(2026, 11, 26, 12, 0, 0);
+  const baseUser = {
+    registration_completed: true,
+    account_suspended: false,
+    permanently_banned: false,
+    whatsapp_opt_in: true,
+    phone: "9847001122",
+    whatsapp_last_reminder_at: null,
+  } as Parameters<typeof isUserDueForWeeklyReminder>[0];
+  assert.equal(isUserDueForWeeklyReminder(baseUser, now, 7), true);
+  assert.equal(
+    isUserDueForWeeklyReminder(
+      { ...baseUser, whatsapp_last_reminder_at: new Date(now - 3 * 86400_000).toISOString() },
+      now,
+      7
+    ),
+    false
+  );
+  assert.equal(
+    isUserDueForWeeklyReminder(
+      { ...baseUser, whatsapp_last_reminder_at: new Date(now - 8 * 86400_000).toISOString() },
+      now,
+      7
+    ),
+    true
+  );
+  assert.equal(isUserDueForWeeklyReminder({ ...baseUser, whatsapp_opt_in: false }, now, 7), false);
+
+  const defaultCfg = getWhatsAppConfig({});
+  assert.equal(defaultCfg.senderNumber, "918078836082");
+  assert.equal(defaultCfg.chatUrl, "https://wa.me/918078836082");
+  const overrideCfg = getWhatsAppConfig({ WHATSAPP_SENDER_NUMBER: "8078836082" });
+  assert.equal(overrideCfg.senderNumber, "918078836082");
 });
 
 

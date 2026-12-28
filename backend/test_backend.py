@@ -316,6 +316,35 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
         self.assertIn('id="merchantResumeModal"', shop_html)
         self.assertIn("view-student-resume-btn", shop_js)
 
+    def test_whatsapp_weekly_reminders_and_ai_webhook_security(self):
+        wa_service = _read("backend/whatsapp_service.py")
+        wa_routes = _read("backend/routes/whatsapp.py")
+        main_src = _read("backend/main.py")
+        env_ex = _read(".env.example")
+
+        self.assertIn("hmac.compare_digest", wa_service)
+        self.assertIn("verify_webhook_signature", wa_routes)
+        self.assertIn("verify_webhook_challenge", wa_routes)
+        self.assertIn("is_opt_out_command", wa_routes)
+        self.assertIn("is_opt_in_command", wa_routes)
+        self.assertIn("get_current_admin", wa_routes)
+        self.assertIn("require_primary_owner", wa_routes)
+        self.assertIn("run_pocketshift_gemini_chat", wa_service)
+        self.assertIn("graph.facebook.com", wa_service)
+        self.assertIn("whatsapp_router", main_src)
+        self.assertIn("process_weekly_whatsapp_reminders", main_src)
+        for var in (
+            "WHATSAPP_SENDER_NUMBER=918078836082",
+            "WHATSAPP_ACCESS_TOKEN=",
+            "WHATSAPP_PHONE_NUMBER_ID=",
+            "WHATSAPP_VERIFY_TOKEN=",
+            "WHATSAPP_APP_SECRET=",
+            "WHATSAPP_WEEKLY_INTERVAL_DAYS=",
+        ):
+            self.assertIn(var, env_ex)
+        self.assertIn("get_whatsapp_sender_number", wa_routes)
+        self.assertIn("get_whatsapp_chat_url", wa_routes)
+
 
 # ==============================================================================
 # PART 2: FULL FASTAPI HTTP ENDPOINT INTEGRATION TESTS (RUN WHEN FASTAPI PRESENT)

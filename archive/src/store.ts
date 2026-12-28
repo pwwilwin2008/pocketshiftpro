@@ -119,6 +119,21 @@ export interface UserRecord {
   suspension_public_notice?: string | null;
   rating_average?: number;
   rating_count?: number;
+  whatsapp_opt_in?: boolean;
+  whatsapp_last_reminder_at?: string | null;
+  whatsapp_opted_out_at?: string | null;
+  created_at: Date;
+}
+
+export interface WhatsAppMessageLogRecord {
+  id: number;
+  user_id: number | null;
+  phone: string;
+  direction: "outbound_reminder" | "inbound" | "outbound_ai" | "opt_event";
+  message_type: string;
+  body_preview: string;
+  meta_message_id: string | null;
+  status: string;
   created_at: Date;
 }
 
@@ -320,6 +335,7 @@ export const store = {
   freePasses: new Map<number, FreeRegistrationPassRecord>(),
   shopReviews: new Map<number, ShopReviewRecord>(),
   referrals: new Map<number, ReferralRecord>(),
+  whatsappLogs: [] as WhatsAppMessageLogRecord[],
   referralStats: {
     total_platform_referrals: 0,
     global_cycle_count: 0,
@@ -345,6 +361,7 @@ export const store = {
     freePass: 1,
     shopReview: 1,
     referral: 1,
+    whatsappLog: 1,
   },
 };
 
@@ -432,6 +449,7 @@ function serializeStoreSnapshot() {
     freePasses: Array.from(store.freePasses.values()),
     shopReviews: Array.from(store.shopReviews.values()),
     referrals: Array.from(store.referrals.values()),
+    whatsappLogs: store.whatsappLogs.slice(-500),
     referralStats: store.referralStats,
   };
 }
@@ -463,6 +481,7 @@ function hydrateStoreFromSnapshot(rawJson: string): boolean {
     freePasses?: Array<FreeRegistrationPassRecord & { created_at: string }>;
     shopReviews?: Array<ShopReviewRecord & { created_at: string }>;
     referrals?: Array<ReferralRecord & { created_at: string }>;
+    whatsappLogs?: Array<WhatsAppMessageLogRecord & { created_at: string }>;
     referralStats?: {
       total_platform_referrals?: number;
       global_cycle_count?: number;
@@ -542,6 +561,7 @@ function hydrateStoreFromSnapshot(rawJson: string): boolean {
       freePass: parsed.nextIds.freePass || 1,
       shopReview: parsed.nextIds.shopReview || 1,
       referral: parsed.nextIds.referral || 1,
+      whatsappLog: parsed.nextIds.whatsappLog || 1,
     };
   }
 
@@ -622,6 +642,9 @@ function hydrateStoreFromSnapshot(rawJson: string): boolean {
       suspension_public_notice: u.suspension_public_notice ?? null,
       rating_average: typeof u.rating_average === "number" ? u.rating_average : 5.0,
       rating_count: Math.max(0, Number(u.rating_count) || 0),
+      whatsapp_opt_in: u.whatsapp_opt_in !== false,
+      whatsapp_last_reminder_at: u.whatsapp_last_reminder_at ?? null,
+      whatsapp_opted_out_at: u.whatsapp_opted_out_at ?? null,
       kyc_documents: u.kyc_documents || createEmptyKycDocuments(),
       created_at: createdAtDate,
     });
@@ -698,6 +721,14 @@ function hydrateStoreFromSnapshot(rawJson: string): boolean {
       created_at: new Date(fp.created_at || Date.now()),
     });
   }
+  store.whatsappLogs = Array.isArray(parsed.whatsappLogs)
+    ? parsed.whatsappLogs.slice(-500).map((log) => ({
+        ...log,
+        user_id: log.user_id ?? null,
+        meta_message_id: log.meta_message_id ?? null,
+        created_at: new Date(log.created_at || Date.now()),
+      }))
+    : [];
   for (const sr of parsed.shopReviews || []) {
     store.shopReviews.set(sr.id, {
       ...sr,
@@ -1030,6 +1061,8 @@ export function serializeUser(user: UserRecord) {
     suspension_public_notice: user.suspension_public_notice || null,
     rating_average: typeof user.rating_average === "number" ? Math.round(user.rating_average * 10) / 10 : 5.0,
     rating_count: Math.max(0, Number(user.rating_count) || 0),
+    whatsapp_opt_in: user.whatsapp_opt_in !== false,
+    whatsapp_last_reminder_at: user.whatsapp_last_reminder_at || null,
   };
 }
 

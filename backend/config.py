@@ -231,3 +231,55 @@ from backend.domain import (  # noqa: E402, F401
     evaluate_subscription,
     is_valid_utr_number as is_valid_utr,
 )
+
+
+def get_whatsapp_access_token() -> str:
+    return os.environ.get("WHATSAPP_ACCESS_TOKEN", "").strip()
+
+
+def get_whatsapp_phone_number_id() -> str:
+    raw = os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "").strip()
+    return raw if re.fullmatch(r"\d{5,30}", raw) else ""
+
+
+def get_whatsapp_verify_token() -> str:
+    return os.environ.get("WHATSAPP_VERIFY_TOKEN", "").strip()
+
+
+def get_whatsapp_app_secret() -> str:
+    return os.environ.get("WHATSAPP_APP_SECRET", "").strip()
+
+
+def get_whatsapp_api_version() -> str:
+    raw = os.environ.get("WHATSAPP_API_VERSION", "v21.0").strip()
+    return raw if re.fullmatch(r"v\d+\.\d+", raw) else "v21.0"
+
+
+def get_whatsapp_reminder_template() -> str:
+    raw = os.environ.get("WHATSAPP_REMINDER_TEMPLATE", "").strip()
+    return raw if re.fullmatch(r"[a-z0-9_]{2,128}", raw) else ""
+
+
+def get_whatsapp_weekly_interval_days() -> int:
+    try:
+        return max(1, min(30, int(os.environ.get("WHATSAPP_WEEKLY_INTERVAL_DAYS", "7").strip() or "7")))
+    except ValueError:
+        return 7
+
+
+def get_whatsapp_sender_number() -> str:
+    raw = os.environ.get("WHATSAPP_SENDER_NUMBER", "918078836082").strip()
+    digits = re.sub(r"\D", "", raw)
+    if len(digits) == 10 and re.fullmatch(r"[6-9]\d{9}", digits):
+        return f"91{digits}"
+    if 11 <= len(digits) <= 15:
+        return digits
+    return "918078836082"
+
+
+def get_whatsapp_chat_url() -> str:
+    return f"https://wa.me/{get_whatsapp_sender_number()}"
+
+
+def is_whatsapp_configured() -> bool:
+    return bool(get_whatsapp_access_token() and get_whatsapp_phone_number_id())
