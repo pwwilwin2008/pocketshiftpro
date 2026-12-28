@@ -306,7 +306,9 @@ def _serialize_pending_payment(o: PaymentOrder, user: User | None) -> dict[str, 
         "user_name": (user.business_name or user.name) if user else f"User #{o.user_id}",
         "student_name": user.name if user else f"User #{o.user_id}",
         "phone": user.phone if user else "",
+        "user_phone": user.phone if user else "",
         "role": user.role if user else "student",
+        "user_role": user.role if user else "student",
         "purpose": o.purpose,
         "amount": round(float(o.amount or 0.0), 2),
         "utr_number": o.utr_number or "",
@@ -1258,6 +1260,20 @@ async def admin_2fa_enable(
     return {"enabled": True, "message": "Owner Authenticator (TOTP) 2FA is now enabled!"}
 
 
+def _format_audit_details(raw_json: str | None) -> str:
+    if not raw_json:
+        return ""
+    try:
+        parsed = json.loads(raw_json)
+        if isinstance(parsed, dict):
+            if "summary" in parsed and len(parsed) == 1:
+                return str(parsed["summary"])
+            return ", ".join(f"{k}={v}" for k, v in parsed.items() if v not in (None, ""))
+        return str(parsed)
+    except Exception:
+        return str(raw_json)
+
+
 @router.get("/audit-logs")
 def admin_audit_logs(
     _admin: dict[str, str] = Depends(require_primary_owner),
@@ -1269,12 +1285,14 @@ def admin_audit_logs(
             {
                 "id": r.id,
                 "actor_email": r.actor_email,
+                "admin_email": r.actor_email,
                 "actor_role": r.actor_role,
+                "admin_role": r.actor_role,
                 "action": r.action,
                 "target_user_id": r.target_user_id,
                 "target_label": r.target_label,
                 "ip_address": r.ip_address,
-                "details": r.details,
+                "details": _format_audit_details(r.details_json),
                 "created_at": format_date_time(r.created_at),
             }
             for r in rows
@@ -1298,7 +1316,7 @@ def admin_list_pending_payments(
         .order_by(desc(PaymentOrder.created_at))
     ).all()
     items = [_serialize_pending_payment(o, db.get(User, o.user_id)) for o in orders]
-    return {"pending_payments": items}
+    return {"pending_payments": items, "orders": items}
 
 
 @router.post("/payments/{order_id}/approve")
@@ -1439,6 +1457,7 @@ def admin_list_safety_reports(
                 "reporter_phone": rep.phone if rep else "",
                 "target_user_id": sr.target_user_id,
                 "target_name": (tgt.business_name or tgt.name) if tgt else f"User #{sr.target_user_id}",
+                "target_phone": tgt.phone if tgt else "",
                 "target_role": tgt.role if tgt else "unknown",
                 "target_suspended": bool(tgt and tgt.account_suspended),
                 "shift_id": sr.shift_id,
@@ -1450,7 +1469,7 @@ def admin_list_safety_reports(
                 "created_at": format_date_time(sr.created_at),
             }
         )
-    return {"safety_reports": items}
+    return {"safety_reports": items, "reports": items}
 
 
 @router.post("/safety-reports/{report_id}/resolve")

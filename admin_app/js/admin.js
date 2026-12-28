@@ -1138,7 +1138,7 @@
     if (!listEl || !adminToken) return;
     try {
       const data = await apiFetch("/api/admin/payments/pending", { headers: authHeaders() });
-      const items = data.orders || [];
+      const items = data.pending_payments || data.orders || [];
       const sideBadge = document.getElementById("sidebarPendingPayments");
       if (sideBadge) sideBadge.textContent = String(items.length);
       if (!items.length) {
@@ -1148,17 +1148,19 @@
       listEl.innerHTML = items
         .map((p) => {
           const submittedAt = String(p.submitted_at || p.created_at || "").replace("T", " ").slice(0, 19);
+          const roleVal = p.user_role || p.role || "student";
+          const phoneVal = p.user_phone || p.phone || "—";
           return `
           <article class="item-card">
             <div class="item-header">
               <div>
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                   <h4 style="font-size:1.05rem;">${window.escapeHtml(p.user_name || "User")}</h4>
-                  <span class="status-label brand">${p.user_role === "shopkeeper" ? "Merchant" : "Student"}</span>
+                  <span class="status-label brand">${roleVal === "shopkeeper" ? "Merchant" : "Student"}</span>
                   <span class="status-label pending">pending_review</span>
                 </div>
                 <div style="font-size:0.83rem; color:var(--text-secondary); margin-top:4px;">
-                  Phone: <strong class="mono">${window.escapeHtml(p.user_phone || "—")}</strong>
+                  Phone: <strong class="mono">${window.escapeHtml(phoneVal)}</strong>
                   · Purpose: <strong>${window.escapeHtml(p.purpose || "subscription")}</strong>
                   · Submitted: <span class="mono">${window.escapeHtml(submittedAt)} UTC</span>
                 </div>
@@ -1231,7 +1233,9 @@
           }
         });
       });
-    } catch {}
+    } catch (err) {
+      listEl.innerHTML = `<div class="panel"><p style="color:var(--danger);">Could not load pending UTR payments: ${window.escapeHtml(err?.message || "Server error")}</p></div>`;
+    }
   }
 
   // --- SAFETY & WAGE NOT RECEIVED REPORTS ---
@@ -1240,7 +1244,7 @@
     if (!listEl || !adminToken) return;
     try {
       const data = await apiFetch("/api/admin/safety-reports", { headers: authHeaders() });
-      const reports = data.reports || [];
+      const reports = data.safety_reports || data.reports || [];
       const openCount = reports.filter((r) => r.status === "open").length;
       const sideBadge = document.getElementById("sidebarOpenSafety");
       if (sideBadge) sideBadge.textContent = String(openCount);
@@ -1340,7 +1344,7 @@
           (l) => `
           <tr>
             <td class="mono">${window.escapeHtml(String(l.created_at || "").replace("T", " ").slice(0, 19))}</td>
-            <td class="mono">${window.escapeHtml(l.admin_email)} (${window.escapeHtml(l.admin_role)})</td>
+            <td class="mono">${window.escapeHtml(l.actor_email || l.admin_email || "—")} (${window.escapeHtml(l.actor_role || l.admin_role || "admin")})</td>
             <td><strong>${window.escapeHtml(l.action)}</strong></td>
             <td class="mono">${window.escapeHtml(l.target_label || (l.target_user_id ? `User #${l.target_user_id}` : "—"))}</td>
             <td class="mono">${window.escapeHtml(l.ip_address || "—")}</td>
