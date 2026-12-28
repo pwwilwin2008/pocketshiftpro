@@ -397,6 +397,55 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
         admin_src = _read("backend/routes/admin.py")
         self.assertIn("raw_bytes, proof_mime = loaded", admin_src)
 
+    def test_all_internal_backend_kwargs_match(self):
+        root = ROOT_DIR / "backend"
+        funcs: dict[str, tuple[set[str], bool, str]] = {}
+        models: dict[str, set[str]] = {}
+        for f in sorted(root.rglob("*.py")):
+            if f.name == "test_backend.py":
+                continue
+            rel = f.relative_to(ROOT_DIR)
+            tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    args = [a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
+                    funcs[node.name] = (set(args), node.args.kwarg is not None, f"{rel}:{node.lineno}")
+                elif isinstance(node, ast.ClassDef) and f.name == "models.py":
+                    cols: set[str] = set()
+                    for item in node.body:
+                        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                            cols.add(item.target.id)
+                        elif isinstance(item, ast.Assign):
+                            for t in item.targets:
+                                if isinstance(t, ast.Name):
+                                    cols.add(t.id)
+                    models[node.name] = cols
+
+        mismatches: list[str] = []
+        for f in sorted(root.rglob("*.py")):
+            if f.name == "test_backend.py":
+                continue
+            rel = f.relative_to(ROOT_DIR)
+            tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    name = node.func.id
+                    kws = [k.arg for k in node.keywords if k.arg is not None]
+                    if name in models:
+                        bad = [k for k in kws if k not in models[name]]
+                        if bad:
+                            mismatches.append(f"MODEL {rel}:{node.lineno} {name}: {bad}")
+                    elif name in funcs:
+                        allowed, has_kw, defloc = funcs[name]
+                        if not has_kw:
+                            bad = [k for k in kws if k not in allowed]
+                            if bad:
+                                mismatches.append(f"FUNC {rel}:{node.lineno} {name}: {bad} (def {defloc})")
+        self.assertEqual(mismatches, [], f"Backend keyword argument mismatches: {mismatches}")
+
+        admin_src = _read("backend/routes/admin.py")
+        self.assertNotIn("last_failed_at", admin_src)
+
 
 # ==============================================================================
 # PART 2: FULL FASTAPI HTTP ENDPOINT INTEGRATION TESTS (RUN WHEN FASTAPI PRESENT)

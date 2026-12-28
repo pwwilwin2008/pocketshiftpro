@@ -139,16 +139,28 @@ def log_admin_audit(
     request: Request | None = None,
     target_user_id: int | None = None,
     target_label: str | None = None,
-    details: dict[str, Any] | None = None,
+    details: dict[str, Any] | str | None = None,
+    ip_address: str | None = None,
 ) -> AdminAuditLog:
+    resolved_ip = (
+        str(ip_address).strip()[:80]
+        if ip_address is not None and str(ip_address).strip()
+        else (client_ip(request) if request is not None else None)
+    )
+    if isinstance(details, str):
+        details_payload: dict[str, Any] = {"summary": details}
+    elif isinstance(details, dict):
+        details_payload = details
+    else:
+        details_payload = {}
     entry = AdminAuditLog(
         actor_email=str(actor_email or "").strip().lower(),
         actor_role=str(actor_role or "unknown").strip(),
         action=str(action or "unknown").strip(),
         target_user_id=target_user_id,
         target_label=(str(target_label)[:200] if target_label else None),
-        ip_address=(client_ip(request) if request is not None else None),
-        details_json=json.dumps(details or {}, ensure_ascii=False),
+        ip_address=resolved_ip,
+        details_json=json.dumps(details_payload, ensure_ascii=False),
     )
     db.add(entry)
     return entry

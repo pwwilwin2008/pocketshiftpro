@@ -208,7 +208,7 @@ def _record_admin_login_failure(db: Session, email: str, ip: str) -> None:
         row = AdminLoginLockout(
             identifier=key,
             failed_attempts=1,
-            last_failed_at=now_dt,
+            last_attempt_at=now_dt,
             last_ip=ip[:64],
             locked_until=None,
         )
@@ -220,7 +220,7 @@ def _record_admin_login_failure(db: Session, email: str, ip: str) -> None:
             row.locked_until = None
         else:
             row.failed_attempts = int(row.failed_attempts or 0) + 1
-        row.last_failed_at = now_dt
+        row.last_attempt_at = now_dt
         row.last_ip = ip[:64]
 
     if int(row.failed_attempts or 0) >= ADMIN_LOCKOUT_MAX_ATTEMPTS:

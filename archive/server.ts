@@ -328,7 +328,9 @@ app.post("/api/ai/match-shifts", requireAuth, async (req: AuthenticatedRequest, 
 });
 
 // Serve jsQR & D3.js libraries directly to frontend (and Capacitor iOS/Android bundles)
-const jsQrFile = path.join(BASE_DIR, "node_modules", "jsqr", "dist", "jsQR.js");
+const jsQrFile = fs.existsSync(path.join(BASE_DIR, "shared", "vendor", "jsQR.js"))
+  ? path.join(BASE_DIR, "shared", "vendor", "jsQR.js")
+  : path.join(BASE_DIR, "node_modules", "jsqr", "dist", "jsQR.js");
 app.get("/vendor/jsQR.js", (_req: Request, res: Response) => {
   if (fs.existsSync(jsQrFile)) {
     res.sendFile(jsQrFile);
@@ -337,7 +339,9 @@ app.get("/vendor/jsQR.js", (_req: Request, res: Response) => {
   }
 });
 
-const d3File = path.join(BASE_DIR, "node_modules", "d3", "dist", "d3.min.js");
+const d3File = fs.existsSync(path.join(BASE_DIR, "shared", "vendor", "d3.min.js"))
+  ? path.join(BASE_DIR, "shared", "vendor", "d3.min.js")
+  : path.join(BASE_DIR, "node_modules", "d3", "dist", "d3.min.js");
 app.get("/vendor/d3.min.js", (_req: Request, res: Response) => {
   if (fs.existsSync(d3File)) {
     res.sendFile(d3File);

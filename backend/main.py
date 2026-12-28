@@ -476,17 +476,23 @@ def favicon() -> Response:
 
 @app.get("/vendor/jsQR.js")
 def vendor_jsqr() -> Response:
-    p = BASE_DIR / "node_modules" / "jsqr" / "dist" / "jsQR.js"
-    if p.exists():
-        return FileResponse(str(p), media_type="application/javascript; charset=utf-8")
+    for candidate in (
+        SHARED_DIR / "vendor" / "jsQR.js",
+        BASE_DIR / "node_modules" / "jsqr" / "dist" / "jsQR.js",
+    ):
+        if candidate.exists():
+            return FileResponse(str(candidate), media_type="application/javascript; charset=utf-8")
     return PlainTextResponse("// jsQR not found", status_code=404)
 
 
 @app.get("/vendor/d3.min.js")
 def vendor_d3() -> Response:
-    p = BASE_DIR / "node_modules" / "d3" / "dist" / "d3.min.js"
-    if p.exists():
-        return FileResponse(str(p), media_type="application/javascript; charset=utf-8")
+    for candidate in (
+        SHARED_DIR / "vendor" / "d3.min.js",
+        BASE_DIR / "node_modules" / "d3" / "dist" / "d3.min.js",
+    ):
+        if candidate.exists():
+            return FileResponse(str(candidate), media_type="application/javascript; charset=utf-8")
     return PlainTextResponse("// d3 not found", status_code=404)
 
 
