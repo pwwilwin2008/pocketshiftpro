@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-manifest-role="__PS_MANIFEST_ROLE__" data-standalone-redirect="__PS_STANDALONE_REDIRECT__">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -19,24 +19,7 @@
   <link rel="apple-touch-icon" href="/shared/icons/apple-touch-icon.png?v=6" />
   __PS_MANIFEST_TAG__
   <link rel="stylesheet" href="/shared/theme.css" />
-  <script>
-    window.__psLandingManifestRole = "__PS_MANIFEST_ROLE__";
-    window.__psStandaloneRedirect = "__PS_STANDALONE_REDIRECT__";
-    (function () {
-      var target = window.__psStandaloneRedirect;
-      var isStandalone =
-        (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
-        window.navigator.standalone === true;
-      if (isStandalone && target && target.charAt(0) === "/") {
-        window.location.replace(target);
-      }
-    })();
-    window.__psDeferredInstallPrompt = null;
-    window.addEventListener("beforeinstallprompt", function (e) {
-      e.preventDefault();
-      window.__psDeferredInstallPrompt = e;
-    });
-  </script>
+  <script src="/shared/pwa_boot.js"></script>
   <style>
     /* Royal Cobalt & Electric Sapphire Blue Theme matched to Reference */
     body.ps-landing-cobalt {
@@ -472,7 +455,6 @@
               src="/assets/images/hero_real_campus_storefront_1795861425636.jpg"
               alt="Students working with a local merchant through PocketShift"
               referrerpolicy="no-referrer"
-              onerror="this.style.background='#1e293b'"
             />
             <div class="visual-caption-bar">
               <span><strong>Verified Local Shifts</strong> · Shops, Cafes &amp; Remote Work</span>
@@ -508,64 +490,6 @@
   <script src="/shared/pwa_install.js?v=8"></script>
   <script src="/shared/ui.js"></script>
   <script src="/shared/i18n.js"></script>
-  <script>
-    (async function () {
-      const activeRole = window.__psLandingManifestRole;
-      if (activeRole === "merchant") {
-        document.getElementById("cardMerchantApp")?.classList.add("is-active");
-      } else if (activeRole === "student") {
-        document.getElementById("cardStudentApp")?.classList.add("is-active");
-      }
-
-      if (window.psI18n && typeof window.psI18n.initLanguageSelector === "function") {
-        await window.psI18n.initLanguageSelector("landingLangSelect", "ps_landing_lang");
-      }
-
-      async function refreshLiveOpenVacancies() {
-        try {
-          const feedRes = await fetch("/api/shifts/live-feed?t=" + Date.now(), { cache: "no-store" });
-          const feed = await feedRes.json();
-          const wrap = document.getElementById("liveOpenWrap");
-          const el = document.getElementById("liveOpenCount");
-          const count =
-            typeof feed.open_count === "number"
-              ? feed.open_count
-              : Array.isArray(feed.shifts)
-              ? feed.shifts.length
-              : 0;
-          if (wrap && el && count > 0) {
-            el.textContent = count + " Open Shifts";
-            wrap.hidden = false;
-          }
-        } catch {}
-      }
-
-      await refreshLiveOpenVacancies();
-
-      // Hidden owner-only entry trigger: tap "PocketShift" in footer 5 times within 3 seconds or press Ctrl+Shift+A
-      let hiddenTapCount = 0;
-      let hiddenTapTimer = null;
-      document.getElementById("psFooterBrand")?.addEventListener("click", () => {
-        hiddenTapCount += 1;
-        if (hiddenTapTimer) clearTimeout(hiddenTapTimer);
-        if (hiddenTapCount >= 5) {
-          hiddenTapCount = 0;
-          window.location.href = "/admin-vault/";
-          return;
-        }
-        hiddenTapTimer = setTimeout(() => {
-          hiddenTapCount = 0;
-        }, 3000);
-      });
-      document.addEventListener("keydown", (ev) => {
-        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && String(ev.key || "").toLowerCase() === "a") {
-          const tag = (document.activeElement?.tagName || "").toLowerCase();
-          if (tag === "input" || tag === "textarea") return;
-          ev.preventDefault();
-          window.location.href = "/admin-vault/";
-        }
-      });
-    })();
-  </script>
+  <script src="/shared/landing.js"></script>
 </body>
 </html>

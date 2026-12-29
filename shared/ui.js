@@ -218,6 +218,37 @@
     } catch {}
   }
 
+  const loadedExternalScripts = new Map();
+  window.psLoadExternalScript = function (src) {
+    if (!src || typeof src !== "string") {
+      return Promise.reject(new Error("Invalid script URL"));
+    }
+    if (loadedExternalScripts.has(src)) {
+      return loadedExternalScripts.get(src);
+    }
+    const existing = document.querySelector(`script[src="${src}"]`);
+    if (existing) {
+      const resolved = Promise.resolve();
+      loadedExternalScripts.set(src, resolved);
+      return resolved;
+    }
+    const promise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.async = true;
+      s.defer = true;
+      s.referrerPolicy = "no-referrer-when-downgrade";
+      s.addEventListener("load", () => resolve());
+      s.addEventListener("error", () => {
+        loadedExternalScripts.delete(src);
+        reject(new Error("Could not load required external script."));
+      });
+      document.head.appendChild(s);
+    });
+    loadedExternalScripts.set(src, promise);
+    return promise;
+  };
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", mountEssentialStorageNotice);
   } else {

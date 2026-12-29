@@ -127,12 +127,12 @@ function sanitizeObjectInPlace(obj: unknown, depth = 0): void {
 function buildContentSecurityPolicy(): string {
   const directives = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' https://accounts.google.com https://checkout.razorpay.com https://apis.google.com https://www.gstatic.com",
+    "script-src 'self' https://accounts.google.com https://checkout.razorpay.com https://apis.google.com https://www.gstatic.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: blob: https:",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://*.razorpay.com https://www.gstatic.com",
     "connect-src 'self' https://accounts.google.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://firebase.googleapis.com https://firebaseinstallations.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://translate.googleapis.com https://api.mymemory.translated.net",
-    "frame-src 'self' https://accounts.google.com https://api.razorpay.com https://checkout.razorpay.com https://*.firebaseapp.com https://*.google.com blob: data:",
+    "frame-src 'self' https://accounts.google.com https://api.razorpay.com https://checkout.razorpay.com https://*.firebaseapp.com blob: data:",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self' https://api.razorpay.com",

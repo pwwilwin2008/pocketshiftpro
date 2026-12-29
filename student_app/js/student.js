@@ -1904,6 +1904,11 @@
       });
       activeOrder = order;
 
+      if (order.mode === "live_razorpay") {
+        if (typeof window.Razorpay !== "function" && window.psLoadExternalScript) {
+          await window.psLoadExternalScript("https://checkout.razorpay.com/v1/checkout.js");
+        }
+      }
       if (order.mode === "live_razorpay" && typeof window.Razorpay === "function") {
         const rzp = new window.Razorpay({
           key: order.key_id,
@@ -2352,7 +2357,13 @@
     });
 
     // Strict Google Sign-In (Requires verified Google Identity token)
-    document.getElementById("googleStudentBtn").addEventListener("click", () => {
+    let googleClientIdCache = "";
+    document.getElementById("googleStudentBtn").addEventListener("click", async () => {
+      if (googleClientIdCache && !window.google?.accounts?.id && window.psLoadExternalScript) {
+        try {
+          await window.psLoadExternalScript("https://accounts.google.com/gsi/client");
+        } catch {}
+      }
       if (window.google?.accounts?.id) {
         window.google.accounts.id.prompt();
         window.psToast("Complete verification in the Google Sign-In popup.", "info");
@@ -2364,9 +2375,15 @@
       }
     });
 
-    // Google GSI Button if GOOGLE_CLIENT_ID configured
+    // Google GSI Button loaded only if GOOGLE_CLIENT_ID is configured
     try {
       const gCfg = await apiFetch("/api/auth/google-config");
+      if (gCfg.google_client_id) {
+        googleClientIdCache = gCfg.google_client_id;
+        if (!window.google?.accounts?.id && window.psLoadExternalScript) {
+          await window.psLoadExternalScript("https://accounts.google.com/gsi/client");
+        }
+      }
       if (gCfg.google_client_id && window.google?.accounts?.id) {
         window.google.accounts.id.initialize({
           client_id: gCfg.google_client_id,

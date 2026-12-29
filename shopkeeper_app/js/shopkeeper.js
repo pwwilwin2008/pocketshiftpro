@@ -992,6 +992,11 @@
       });
       activeMerchantOrder = order;
 
+      if (order.mode === "live_razorpay") {
+        if (typeof window.Razorpay !== "function" && window.psLoadExternalScript) {
+          await window.psLoadExternalScript("https://checkout.razorpay.com/v1/checkout.js");
+        }
+      }
       if (order.mode === "live_razorpay" && typeof window.Razorpay === "function") {
         const rzp = new window.Razorpay({
           key: order.key_id,
@@ -1458,8 +1463,41 @@
       }
     });
 
-    // Strict Google Sign-In (Requires verified Google Identity token)
-    document.getElementById("googleMerchantBtn").addEventListener("click", () => {
+    // Strict Google Sign-In (Requires verified Google Identity token, lazy-loaded when configured)
+    document.getElementById("googleMerchantBtn").addEventListener("click", async () => {
+      try {
+        if (!window.google?.accounts?.id && window.psLoadExternalScript) {
+          const gCfg = await apiFetch("/api/auth/google-config");
+          if (gCfg?.google_client_id) {
+            await window.psLoadExternalScript("https://accounts.google.com/gsi/client");
+            if (window.google?.accounts?.id) {
+              window.google.accounts.id.initialize({
+                client_id: gCfg.google_client_id,
+                callback: async (resp) => {
+                  try {
+                    const data = await apiFetch("/api/auth/google-signin", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        role: "shopkeeper",
+                        id_token: resp.credential,
+                        preferred_lang: window.psI18n.getCurrentLang(),
+                      }),
+                    });
+                    token = data.access_token;
+                    localStorage.setItem(TOKEN_KEY, token);
+                    currentUser = data.user;
+                    window.psToast("Google Sign-In verified!", "success");
+                    showDashboard();
+                  } catch (err) {
+                    window.psToast(err.message, "error");
+                  }
+                },
+              });
+            }
+          }
+        }
+      } catch {}
       if (window.google?.accounts?.id) {
         window.google.accounts.id.prompt();
         window.psToast("Complete verification in the Google Sign-In popup.", "info");

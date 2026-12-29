@@ -521,6 +521,27 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
         self.assertIn("at least 18 years old", stu_html)
         self.assertIn("at least 18 years old", mer_html)
 
+        # Strict CSP: no 'unsafe-inline' in script-src, no inline <script> blocks, no eager third-party scripts
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", main_src)
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", sec_ts)
+        for rel in (
+            "web_landing/index.html",
+            "student_app/index.html",
+            "shopkeeper_app/index.html",
+            "admin_app/index.html",
+            "chat_app/index.html",
+        ):
+            html_doc = _read(rel)
+            for m in re.finditer(r"<script([^>]*)>(.*?)</script>", html_doc, re.S | re.I):
+                attrs, body = m.group(1), m.group(2).strip()
+                if "src=" not in attrs:
+                    self.assertEqual(body, "", f"Inline <script> found in {rel}")
+            self.assertNotRegex(html_doc, r'\bon(click|change|submit|error|load)\s*=', f"Inline handler found in {rel}")
+            self.assertNotIn('src="https://checkout.razorpay.com', html_doc)
+            self.assertNotIn('src="https://accounts.google.com/gsi/client', html_doc)
+        for ext_js in ("shared/pwa_boot.js", "shared/landing.js", "chat_app/chat.js"):
+            self.assertTrue((ROOT_DIR / ext_js).exists(), f"Missing {ext_js}")
+
 
 # ==============================================================================
 # PART 2: FULL FASTAPI HTTP ENDPOINT INTEGRATION TESTS (RUN WHEN FASTAPI PRESENT)
