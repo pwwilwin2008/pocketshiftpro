@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("pocketshift")
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -140,6 +143,28 @@ else:
     )
 
 
+def _build_content_security_policy() -> str:
+    directives = [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' https://accounts.google.com https://checkout.razorpay.com https://apis.google.com https://www.gstatic.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
+        "font-src 'self' https://fonts.gstatic.com data:",
+        "img-src 'self' data: blob: https:",
+        "connect-src 'self' https://accounts.google.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://firebase.googleapis.com https://firebaseinstallations.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://translate.googleapis.com https://api.mymemory.translated.net",
+        "frame-src 'self' https://accounts.google.com https://api.razorpay.com https://checkout.razorpay.com https://*.firebaseapp.com https://*.google.com blob: data:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self' https://api.razorpay.com",
+    ]
+    if is_production():
+        directives.append("frame-ancestors 'self'")
+        directives.append("upgrade-insecure-requests")
+    return "; ".join(directives)
+
+
+CONTENT_SECURITY_POLICY = _build_content_security_policy()
+
+
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
     origin = request.headers.get("origin")
@@ -148,11 +173,13 @@ async def security_headers_middleware(request: Request, call_next):
         response.headers.setdefault("Access-Control-Allow-Origin", origin)
         response.headers.setdefault("Access-Control-Allow-Credentials", "true")
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    if is_production():
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
-    if is_production():
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
+    response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
     if request.url.path.startswith("/admin-vault"):
         response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
         response.headers["Cache-Control"] = "no-store"
@@ -719,4 +746,19 @@ async def custom_404_handler(request: Request, exc: Any) -> Response:
   </main>
 </body>
 </html>""",
+    )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Return a safe generic error response without leaking stack traces or internals."""
+    logger.error(
+        "Unhandled server error on %s %s (%s)",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error. Please try again shortly."},
     )

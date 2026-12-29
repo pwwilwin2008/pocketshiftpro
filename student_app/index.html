@@ -148,13 +148,13 @@
           <!-- Registration Auto-Pay Setup (₹100 / Month) -->
           <div class="autopay-card" style="margin-bottom:12px;">
             <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-size:0.84rem; font-weight:700; color:var(--text-primary);">
-              <input id="regAutopayCheck" type="checkbox" checked style="width:17px; height:17px; margin-top:2px; accent-color:var(--brand-primary);" />
-              <span>Enable Auto-Pay for ₹100/Month Registration &amp; Monthly Renewal (Recommended)</span>
+              <input id="regAutopayCheck" type="checkbox" style="width:17px; height:17px; margin-top:2px; accent-color:var(--brand-primary);" />
+              <span>Optional: Enable Auto-Pay for ₹100/Month Renewal</span>
             </label>
             <p style="font-size:0.77rem; color:var(--text-secondary); margin:4px 0 0 27px;">
               Link your UPI ID once so your ₹100/month (30-day) student pass activates seamlessly and renews automatically (using your referral wallet first, then UPI Auto-Pay for any remaining balance). You can pause anytime.
             </p>
-            <div id="regAutopayFields" class="grid-2" style="margin-top:10px;">
+            <div id="regAutopayFields" class="grid-2 hidden" style="margin-top:10px;">
               <div class="form-group" style="margin-bottom:0;">
                 <label for="regAutopayUpi">Auto-Pay UPI ID *</label>
                 <input id="regAutopayUpi" type="text" placeholder="yourname@okaxis" />
@@ -175,10 +175,11 @@
           <div class="tc-box" style="margin-bottom:14px;">
             <input id="regTermsCheck" type="checkbox" />
             <label for="regTermsCheck" style="cursor:pointer;">
-              I have read and agree to the PocketShift
+              I confirm that I am <strong>at least 18 years old</strong> and have read and agree to the PocketShift
               <button id="openStudentTermsBtn" type="button" class="tc-link-btn">Terms &amp; Conditions</button>
               (<a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms</a> ·
               <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a> ·
+              <a href="/legal/cookies.html" target="_blank" rel="noopener noreferrer">Cookies</a> ·
               <a href="/legal/refund.html" target="_blank" rel="noopener noreferrer">Refund Policy</a> ·
               <a href="/legal/contact.html" target="_blank" rel="noopener noreferrer">Contact</a>),
               including that the ₹100/month fee is non-refundable and shifts are posted by independent merchants and not guaranteed.
@@ -963,8 +964,8 @@
               <input id="checkoutSenderUpi" type="text" placeholder="yourname@okaxis" />
             </div>
             <label id="gwAutopayWrap" style="display:flex; align-items:center; gap:8px; margin-bottom:12px; font-size:0.82rem; font-weight:600; color:var(--text-primary); cursor:pointer;">
-              <input id="gwEnableAutopayCheck" type="checkbox" checked style="width:16px; height:16px; accent-color:var(--brand-primary);" />
-              <span>Keep ₹100/month UPI Auto-Pay Mandate active for seamless monthly renewal</span>
+              <input id="gwEnableAutopayCheck" type="checkbox" style="width:16px; height:16px; accent-color:var(--brand-primary);" />
+              <span>Optional: Enable ₹100/month UPI Auto-Pay Mandate for automatic monthly renewal</span>
             </label>
             <button id="verifyUtrPaymentBtn" type="button" class="btn btn-emerald btn-lg" style="width:100%;">
               Submit 12-Digit UTR for Admin Approval
@@ -975,6 +976,7 @@
               <a href="/legal/refund.html" target="_blank" rel="noopener noreferrer">Refund Policy</a> ·
               <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms</a> ·
               <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Privacy</a> ·
+              <a href="/legal/cookies.html" target="_blank" rel="noopener noreferrer">Cookies</a> ·
               <a href="/legal/contact.html" target="_blank" rel="noopener noreferrer">Contact</a>
             </p>
           </div>

@@ -124,15 +124,42 @@ function sanitizeObjectInPlace(obj: unknown, depth = 0): void {
   }
 }
 
+function buildContentSecurityPolicy(): string {
+  const directives = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' https://accounts.google.com https://checkout.razorpay.com https://apis.google.com https://www.gstatic.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' https://accounts.google.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://firebase.googleapis.com https://firebaseinstallations.googleapis.com https://api.razorpay.com https://lumberjack.razorpay.com https://translate.googleapis.com https://api.mymemory.translated.net",
+    "frame-src 'self' https://accounts.google.com https://api.razorpay.com https://checkout.razorpay.com https://*.firebaseapp.com https://*.google.com blob: data:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self' https://api.razorpay.com",
+  ];
+  if (process.env.NODE_ENV === "production") {
+    directives.push("frame-ancestors 'self'");
+    directives.push("upgrade-insecure-requests");
+  }
+  return directives.join("; ");
+}
+
+const CONTENT_SECURITY_POLICY = buildContentSecurityPolicy();
+
 export function securityHeadersMiddleware(
   req: Request,
   res: Response,
   next: NextFunction
 ): void {
   res.setHeader("X-Content-Type-Options", "nosniff");
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
   res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
+  res.setHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY);
   res.removeHeader("X-Powered-By");
 
   if (req.body && typeof req.body === "object") {

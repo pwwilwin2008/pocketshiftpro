@@ -1001,7 +1001,7 @@
         const dailyText =
           pt.daily_avg !== null ? `${pt.daily_avg}% (${pt.report_count} report${pt.report_count === 1 ? "" : "s"})` : "No new report";
         tooltip.innerHTML = `<div style="font-weight:700; margin-bottom:2px;">${window.escapeHtml(pt.label)} (${window.escapeHtml(pt.date)})</div>
-          <div>Rolling Avg: <strong class="mono" style="color:#34D399;">${pt.rolling_avg}%</strong></div>
+          <div>Rolling Avg: <strong class="mono" style="color:#34D399;">${Number.isFinite(Number(pt.rolling_avg)) ? Number(pt.rolling_avg) : 0}%</strong></div>
           <div>Daily Avg: <strong class="mono" style="color:#FBBF24;">${window.escapeHtml(dailyText)}</strong></div>`;
         const leftPx = Math.min(totalWidth - 195, Math.max(8, margin.left + cx - 70));
         const topPx = Math.max(4, margin.top + cy - 72);

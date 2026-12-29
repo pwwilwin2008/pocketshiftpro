@@ -446,6 +446,81 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
         admin_src = _read("backend/routes/admin.py")
         self.assertNotIn("last_failed_at", admin_src)
 
+    def test_enterprise_security_hardening_controls(self):
+        import re
+        from unittest.mock import patch
+        from backend.kyc import validate_external_kyc_url
+        from backend.ai_service import redact_pii_for_ai
+
+        # Outbound KYC URL validation blocks SSRF targets and non-HTTPS schemes
+        for bad_url in (
+            "http://kyc.example.com",
+            "http://169.254.169.254/latest/meta-data",
+            "https://169.254.169.254",
+            "https://127.0.0.1:8443",
+            "https://localhost/verify",
+            "https://10.0.0.5/verify",
+            "https://192.168.1.10/verify",
+            "https://user:pass@kyc.example.com",
+            "https://[::1]/verify",
+        ):
+            self.assertIsNone(validate_external_kyc_url(bad_url), f"Should reject unsafe URL: {bad_url}")
+
+        with patch("backend.kyc.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            self.assertEqual(
+                validate_external_kyc_url("https://kyc.example.com/v1/"),
+                "https://kyc.example.com/v1",
+            )
+
+        # AI PII redaction strips Aadhaar, PAN, and Indian mobile patterns
+        redacted = redact_pii_for_ai("My Aadhaar is 1234 5678 9012, PAN ABCDE1234F, call 9876543210")
+        self.assertNotIn("1234 5678 9012", redacted)
+        self.assertNotIn("ABCDE1234F", redacted)
+        self.assertNotIn("9876543210", redacted)
+        self.assertIn("[REDACTED-ID]", redacted)
+        self.assertIn("[REDACTED-PAN]", redacted)
+        self.assertIn("[REDACTED-PHONE]", redacted)
+
+        # CSP and global safe 500 handler present
+        main_src = _read("backend/main.py")
+        self.assertIn("Content-Security-Policy", main_src)
+        self.assertIn("@app.exception_handler(Exception)", main_src)
+        self.assertIn("X-Permitted-Cross-Domain-Policies", main_src)
+        sec_ts = _read("archive/src/security.ts")
+        self.assertIn("Content-Security-Policy", sec_ts)
+
+        # Prompt-injection framing present in WhatsApp and AI services
+        wa_src = _read("backend/whatsapp_service.py")
+        self.assertIn("<untrusted_user_message>", wa_src)
+        ai_src = _read("backend/ai_service.py")
+        self.assertIn("UNTRUSTED_DATA_GUARDRAIL", ai_src)
+
+        # Privacy policy discloses DPDP rights, PDF resumes, WhatsApp opt-out, AI & CERT-In
+        privacy_html = _read("web_landing/legal/privacy.html")
+        for phrase in ("15 MB", "+91 8078836082", "STOP", "DPDP Act, 2023", "CERT-In", "Cloudflare R2"):
+            self.assertIn(phrase, privacy_html)
+
+        # Dependabot & security spec updated
+        self.assertTrue((ROOT_DIR / ".github" / "dependabot.yml").exists())
+        self.assertTrue((ROOT_DIR / "SECURITY_BLUEPRINT.md").exists())
+        spec_src = _read("security_spec.md")
+        self.assertNotIn("wilwin2008pw@gmail.com", spec_src)
+
+        # Reel checklist: Cookie Policy, opt-in Auto-Pay (no pre-checked recurring boxes), explicit 18+ consent
+        self.assertTrue((ROOT_DIR / "web_landing" / "legal" / "cookies.html").exists())
+        stu_html = _read("student_app/index.html")
+        mer_html = _read("shopkeeper_app/index.html")
+        for cid in ("regAutopayCheck", "gwEnableAutopayCheck"):
+            m = re.search(rf'<input[^>]*id="{cid}"[^>]*>', stu_html)
+            self.assertIsNotNone(m, f"Missing checkbox {cid}")
+            self.assertNotIn("checked", m.group(0), f"{cid} must not be pre-checked")
+        for cid in ("shopAutopayCheck", "mGwEnableAutopayCheck"):
+            m = re.search(rf'<input[^>]*id="{cid}"[^>]*>', mer_html)
+            self.assertIsNotNone(m, f"Missing checkbox {cid}")
+            self.assertNotIn("checked", m.group(0), f"{cid} must not be pre-checked")
+        self.assertIn("at least 18 years old", stu_html)
+        self.assertIn("at least 18 years old", mer_html)
+
 
 # ==============================================================================
 # PART 2: FULL FASTAPI HTTP ENDPOINT INTEGRATION TESTS (RUN WHEN FASTAPI PRESENT)

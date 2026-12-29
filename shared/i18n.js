@@ -304,12 +304,20 @@
       const res = await fetch(`${apiBase()}/api/languages`);
       const data = await res.json();
       const langs = data.languages || { en: "English" };
-      sel.innerHTML = Object.entries(langs)
-        .map(([code, label]) => `<option value="${code}">${label}</option>`)
-        .join("");
+      sel.textContent = "";
+      Object.entries(langs).forEach(([code, label]) => {
+        const opt = document.createElement("option");
+        opt.value = String(code);
+        opt.textContent = String(label);
+        sel.appendChild(opt);
+      });
       sel.value = langs[saved] ? saved : "en";
     } catch {
-      sel.innerHTML = `<option value="en">English</option>`;
+      sel.textContent = "";
+      const opt = document.createElement("option");
+      opt.value = "en";
+      opt.textContent = "English";
+      sel.appendChild(opt);
       sel.value = "en";
     }
 

@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 import time
 import urllib.parse
 import urllib.request
@@ -585,12 +587,75 @@ def validate_driving_license(raw: str) -> dict[str, Any]:
     return {"valid": True, "cleaned": cleaned, "stateCode": state_code}
 
 
+def validate_external_kyc_url(raw_url: str) -> str | None:
+    """Validate an external KYC provider URL against SSRF risks.
+
+    Enforces HTTPS, forbids embedded credentials, and rejects loopback, private,
+    link-local (including cloud metadata 169.254.169.254), multicast, or reserved IPs.
+    """
+    clean = str(raw_url or "").strip().rstrip("/")
+    if not clean:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(clean)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in ("localhost", "ip6-localhost") or host.endswith((".localhost", ".local", ".internal")):
+        return None
+
+    def _is_disallowed_ip(ip_str: str) -> bool:
+        try:
+            addr = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return True
+        return bool(
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        )
+
+    try:
+        # If hostname is a literal IP, validate directly without DNS lookup.
+        ipaddress.ip_address(host)
+        if _is_disallowed_ip(host):
+            return None
+    except ValueError:
+        try:
+            resolved = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+        except OSError:
+            return None
+        if not resolved:
+            return None
+        for entry in resolved:
+            sockaddr = entry[4]
+            if sockaddr and _is_disallowed_ip(str(sockaddr[0])):
+                return None
+
+    return clean
+
+
 def _call_external_kyc_provider(doc_type: str, doc_number: str, holder_name: str) -> dict[str, str]:
     api_url = os.environ.get("KYC_API_URL", "").strip().rstrip("/")
     api_key = os.environ.get("KYC_API_KEY", "").strip()
     ref_prefix = "UIDAI" if doc_type == "aadhaar" else ("NSDL" if doc_type == "pan" else "SARATHI")
 
     if api_url and api_key:
+        safe_url = validate_external_kyc_url(api_url)
+        if not safe_url:
+            return {
+                "status": "pending",
+                "provider_ref": f"{ref_prefix}-{secrets.token_hex(4).upper()}",
+                "message": "External KYC provider URL rejected by security policy (HTTPS public endpoint required). Queued for admin review.",
+                "mode": "admin_and_provider_approval",
+            }
         try:
             payload = json.dumps(
                 {
@@ -600,7 +665,7 @@ def _call_external_kyc_provider(doc_type: str, doc_number: str, holder_name: str
                 }
             ).encode("utf-8")
             req = urllib.request.Request(
-                f"{api_url}/verify",
+                f"{safe_url}/verify",
                 data=payload,
                 headers={
                     "Content-Type": "application/json",

@@ -172,5 +172,56 @@
       if (e.target === modal) close();
     });
   };
+
+  function mountEssentialStorageNotice() {
+    try {
+      if (window.location.pathname.startsWith("/admin-vault")) return;
+      if (window.localStorage.getItem("ps_storage_notice_ok") === "1") return;
+      if (document.getElementById("psStorageNoticeBar")) return;
+      const bar = document.createElement("aside");
+      bar.id = "psStorageNoticeBar";
+      bar.setAttribute("role", "status");
+      bar.setAttribute("aria-label", "Essential browser storage notice");
+      bar.style.cssText =
+        "position:fixed; left:12px; right:12px; bottom:12px; z-index:9990; max-width:720px; margin:0 auto; " +
+        "display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; " +
+        "background:rgba(15,23,42,0.96); color:#f1f5f9; border:1px solid rgba(148,163,184,0.35); " +
+        "border-radius:12px; padding:10px 14px; font-size:0.8rem; line-height:1.4; box-shadow:0 12px 28px rgba(2,6,23,0.45);";
+
+      const text = document.createElement("span");
+      text.style.flex = "1 1 260px";
+      text.append(
+        "PocketShift uses only essential browser storage for sign-in and language preferences (no ad-tracking cookies). "
+      );
+      const link = document.createElement("a");
+      link.href = "/legal/cookies.html";
+      link.textContent = "Cookie Policy";
+      link.style.cssText = "color:#67e8f9; text-decoration:underline; font-weight:600;";
+      text.appendChild(link);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "Got it";
+      btn.style.cssText =
+        "background:#10b981; color:#052e16; border:none; border-radius:8px; padding:6px 14px; " +
+        "font-weight:700; font-size:0.78rem; cursor:pointer; white-space:nowrap;";
+      btn.addEventListener("click", () => {
+        try {
+          window.localStorage.setItem("ps_storage_notice_ok", "1");
+        } catch {}
+        bar.remove();
+      });
+
+      bar.appendChild(text);
+      bar.appendChild(btn);
+      document.body.appendChild(bar);
+    } catch {}
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", mountEssentialStorageNotice);
+  } else {
+    mountEssentialStorageNotice();
+  }
 })();
 

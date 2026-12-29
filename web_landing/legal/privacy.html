@@ -29,6 +29,7 @@
     <nav class="nav-links" aria-label="Legal Navigation">
       <a href="/legal/terms.html">Terms</a>
       <a href="/legal/privacy.html">Privacy</a>
+      <a href="/legal/cookies.html">Cookies</a>
       <a href="/legal/refund.html">Refunds</a>
       <a href="/legal/contact.html">Contact</a>
     </nav>
@@ -53,49 +54,64 @@
       <ul>
         <li><strong>Account &amp; Contact Details:</strong> Your name, mobile phone number, email address, password (stored securely hashed — never in plain text), college or shop name, and skills.</li>
         <li><strong>Location:</strong> Your town or city (and optional shop area) so we can match students with nearby local shifts.</li>
-        <li><strong>KYC Identity Information:</strong> Document type (Aadhaar, PAN, or Driving Licence), <strong>only the masked last 4 characters</strong> of your ID number, a verification status flag, and the ID photo proof you upload for admin review. <strong>We do not store your full Aadhaar, PAN, or Driving Licence number in our database.</strong></li>
+        <li><strong>Student PDF Resume:</strong> Registered students upload a mandatory PDF resume (<strong>.pdf only, maximum 15 MB</strong>) so merchants evaluating your shift applications can review your qualifications.</li>
+        <li><strong>KYC Identity Information:</strong> Document type (Aadhaar, PAN, or Driving Licence), <strong>only the masked last 4 characters</strong> of your ID number, a verification status flag, and the ID photo proof you upload for admin review. <strong>We do not store your full Aadhaar, PAN, or Driving Licence number in plain text.</strong></li>
         <li><strong>Payment &amp; UPI Details:</strong> Your personal UPI ID (so merchants can pay your shift wages directly), your subscription status, and 12-digit UPI UTR references submitted for membership approval.</li>
         <li><strong>Shift, Progress &amp; Safety Records:</strong> Shifts posted or applied to, work progress reports, shop ratings, safety or wage-dispute reports, and blocked user lists.</li>
+        <li><strong>WhatsApp Messaging Preferences:</strong> If enabled, your opt-in/opt-out status for weekly WhatsApp reminders from our business number (<strong>+91 8078836082</strong>) and message logs needed to deliver automated replies and honor <strong>STOP / START</strong> requests.</li>
       </ul>
 
-      <h2>2. Why We Use Your Data</h2>
+      <h2>2. Why We Use Your Data &amp; Consent</h2>
       <ul>
         <li>To create your account, sign you in securely, and connect students with local merchants.</li>
         <li>To verify real student and merchant identities and reduce fraud or workplace misuse.</li>
         <li>To verify ₹100 membership payments and prevent duplicate or fraudulent UTR submissions.</li>
+        <li>To share your uploaded PDF resume exclusively with merchants whose shifts you apply for (or are assigned to).</li>
+        <li>To send weekly WhatsApp shift reminders when opted in — you can withdraw consent anytime by replying <strong>STOP</strong> (and re-enable with <strong>START</strong>) or toggling reminders in your portal settings.</li>
         <li>To investigate safety reports, unpaid-wage complaints, and enforce account bans.</li>
       </ul>
 
-      <h2>3. Who Can See Your Data</h2>
+      <h2>3. AI-Assisted Features &amp; Automated Processing</h2>
       <ul>
-        <li>We <strong>never sell your personal data</strong> to advertisers or data brokers.</li>
-        <li>When a student applies for a shift, the merchant who posted that shift can see the student's name, college, skills, phone number (to coordinate the shift), and personal UPI ID (to pay shift wages).</li>
-        <li>Your KYC photo proof is restricted strictly to authorized PocketShift verification administrators.</li>
-        <li>Confidential 0-star safety complaints are never shown to the reported merchant.</li>
-        <li>We use trusted cloud infrastructure providers (database hosting, encrypted object storage, and optional payment/AI processors) solely to operate the service.</li>
+        <li>PocketShift may use trusted server-side AI services (Google Gemini or optional Anthropic) for chat help, multilingual translation, shift drafting/matching, poster OCR, progress summaries, WhatsApp auto-replies, and confidential complaint triage.</li>
+        <li>We <strong>never send your password, session tokens, payment secrets, or KYC ID photo proofs to AI chat models</strong>, and we automatically redact common Aadhaar, PAN, and mobile-number patterns from free-form progress and complaint text before AI processing.</li>
+        <li>AI outputs are advisory only. Payment approvals, KYC decisions, and permanent account bans require backend validation and/or human administrator review.</li>
       </ul>
 
-      <h2>4. How Long We Keep Your Data</h2>
+      <h2>4. Who Can See Your Data (Sub-Processors)</h2>
+      <ul>
+        <li>We <strong>never sell your personal data</strong> to advertisers or data brokers.</li>
+        <li>When a student applies for a shift, the merchant who posted that shift can see the student's name, college, skills, phone number (to coordinate the shift), personal UPI ID (to pay shift wages), and uploaded <strong>PDF resume</strong>.</li>
+        <li>Your KYC photo proof is restricted strictly to authorized PocketShift verification administrators.</li>
+        <li>Confidential 0-star safety complaints are never shown to the reported merchant.</li>
+        <li>We use trusted cloud infrastructure and service providers solely to operate PocketShift, including: database hosting (<strong>Neon PostgreSQL</strong>), encrypted object storage (<strong>Cloudflare R2</strong>), application hosting (<strong>Render / Microsoft Azure</strong>), authentication (<strong>Firebase / Google Sign-In</strong>), WhatsApp messaging (<strong>Meta WhatsApp Cloud API</strong>), optional payment gateway (<strong>Razorpay</strong>), and optional AI providers (<strong>Google Gemini / Anthropic</strong>). Some providers may process data on servers outside India under appropriate security safeguards.</li>
+      </ul>
+
+      <h2>5. How Long We Keep Your Data</h2>
       <ul>
         <li><strong>Active Accounts:</strong> Kept while your account remains active.</li>
-        <li><strong>KYC Photo Proofs:</strong> Kept only for identity verification and safety dispute resolution, and permanently deleted when you delete your account (or within 90 days after account closure).</li>
+        <li><strong>KYC Photo Proofs &amp; PDF Resumes:</strong> Kept only for identity verification, shift applications, and safety dispute resolution, and permanently deleted when you delete your account (or within 90 days after account closure).</li>
         <li><strong>Payment &amp; Accounting Records:</strong> Basic order IDs, amounts, and UTR audit records may be kept in anonymized form for up to 5 years where required by Indian tax and accounting laws.</li>
       </ul>
 
-      <h2>5. How to Delete Your Account &amp; Personal Data</h2>
+      <h2>6. Your Rights (India DPDP Act, 2023) &amp; Deleting Your Account</h2>
       <p>
-        You have full control over your personal data. To delete your account immediately:
+        Under India's Digital Personal Data Protection Act, 2023 (and applicable rules in force), you may request:
       </p>
       <ul>
-        <li>Log in to the <strong>Student Portal</strong> or <strong>Merchant Console</strong>.</li>
-        <li>Click <strong>Edit Profile</strong> in the top bar.</li>
-        <li>Scroll to <strong>Delete My Account</strong>, enter your password, and confirm.</li>
+        <li><strong>Access &amp; Summary:</strong> A summary of the personal data we process about you.</li>
+        <li><strong>Correction &amp; Updating:</strong> Edit your profile, phone, UPI ID, or replace your PDF resume inside your portal.</li>
+        <li><strong>Consent Withdrawal:</strong> Reply <strong>STOP</strong> on WhatsApp to pause weekly reminders, or turn off optional features in settings.</li>
+        <li><strong>Erasure / Account Deletion:</strong> Log in to the <strong>Student Portal</strong> or <strong>Merchant Console</strong>, click <strong>Edit Profile → Delete My Account</strong>, enter your password, and confirm. This permanently erases your name, phone number, email, location, UPI ID, masked KYC details, uploaded KYC proof photo, and PDF resume, and signs you out immediately. You can also request deletion or exercise your rights by emailing <span class="legal-placeholder">[YOUR SUPPORT EMAIL]</span>.</li>
+        <li><strong>Grievance Redressal:</strong> Complaints are acknowledged and handled by our Grievance Officer below (target resolution within 7–30 days as applicable under law).</li>
       </ul>
+
+      <h2>7. Security Safeguards &amp; Incident Reporting (CERT-In)</h2>
       <p>
-        Deleting your account permanently erases your name, phone number, email, location, UPI ID, masked KYC details, and uploaded KYC proof photo, and signs you out immediately. You can also request deletion by emailing <span class="legal-placeholder">[YOUR SUPPORT EMAIL]</span>.
+        We protect your data using HTTPS encryption, hashed passwords, masked KYC storage, strict role-based access control, rate limiting, and audit logging. In the event of a reportable cybersecurity incident or personal data breach, we follow our incident-response process, preserve logs, take containment action, and issue notifications to affected users and applicable authorities (including CERT-In / the Data Protection Board of India) as required by Indian law.
       </p>
 
-      <h2>6. Privacy Contact / Grievance Officer</h2>
+      <h2>8. Privacy Contact / Grievance Officer</h2>
       <p>
         Name: <span class="legal-placeholder">[YOUR NAME / GRIEVANCE OFFICER NAME]</span><br />
         Email: <span class="legal-placeholder">[YOUR SUPPORT EMAIL]</span><br />
@@ -106,6 +122,7 @@
       <nav class="legal-nav" aria-label="Related Legal Pages">
         <a href="/legal/terms.html">Terms &amp; Conditions</a>
         <a href="/legal/privacy.html">Privacy Policy</a>
+        <a href="/legal/cookies.html">Cookie Policy</a>
         <a href="/legal/refund.html">Refund Policy</a>
         <a href="/legal/contact.html">Contact &amp; Grievance</a>
         <a href="/student/">Student Portal</a>

@@ -120,6 +120,33 @@ function settleOrderForUser(
   return msg;
 }
 
+// List the signed-in user's own payment orders (mirrors FastAPI GET /api/payments/orders)
+paymentsRouter.get("/orders", requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const user = req.currentUser!;
+  const orders = Array.from(store.paymentOrders.values())
+    .filter((o) => o.user_id === user.id)
+    .sort((a, b) => (b.created_at?.getTime?.() || 0) - (a.created_at?.getTime?.() || 0))
+    .slice(0, 30)
+    .map((o) => ({
+      order_id: o.order_id,
+      user_id: o.user_id,
+      purpose: o.purpose,
+      amount: Math.round(Number(o.amount || 0) * 100) / 100,
+      mode: o.mode,
+      status: o.status,
+      utr_number: o.utr_number || null,
+      razorpay_payment_id: o.razorpay_payment_id || null,
+      review_note: null,
+      reviewed_at: null,
+      paid_at: o.paid_at ? o.paid_at.toISOString() : null,
+      created_at: formatDateTime(o.created_at),
+    }));
+  const manualMode = !(
+    (process.env.RAZORPAY_KEY_ID || "").trim() && (process.env.RAZORPAY_KEY_SECRET || "").trim()
+  );
+  res.json({ manual_payment_mode: manualMode, orders });
+});
+
 // RBI-Compliant Direct Bank UPI Receive QR (Merchant pays straight into student's own bank account at ₹0 fee)
 paymentsRouter.get(
   "/wallet/receive-qr",
