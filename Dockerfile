@@ -1,5 +1,5 @@
 # PocketShift Pro — Host-Neutral Production Dockerfile (Python FastAPI + Gunicorn/Uvicorn)
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
