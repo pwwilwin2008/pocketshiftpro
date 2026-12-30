@@ -35,6 +35,7 @@ from backend.kyc import load_user_kyc_documents
 from backend.models import (
     AdminAuditLog,
     AdminSettings,
+    AdminSupportSession,
     AdminTeamMember,
     AiDailyUsage,
     User,
@@ -415,6 +416,8 @@ def serialize_user(user: User) -> dict[str, Any]:
         "rating_count": max(0, int(user.rating_count or 0)),
         "whatsapp_opt_in": bool(getattr(user, "whatsapp_opt_in", True)),
         "whatsapp_last_reminder_at": to_iso_z(getattr(user, "whatsapp_last_reminder_at", None)),
+        "last_login_at": to_iso_z(getattr(user, "last_login_at", None)),
+        "created_at": to_iso_z(getattr(user, "created_at", None)),
     }
 
 
@@ -520,6 +523,38 @@ def _extract_bearer(request: Request) -> str | None:
     return token or None
 
 
+def _validate_support_session_claim(
+    db: Session, payload: dict[str, Any], user_id: int
+) -> dict[str, Any] | None:
+    sid = str(payload.get("sid") or "").strip()
+    if not sid:
+        return None
+    sess = db.get(AdminSupportSession, sid)
+    if not sess or not sess.is_active or sess.ended_at is not None:
+        return None
+    if int(sess.target_user_id) != int(user_id):
+        return None
+    exp = sess.expires_at
+    if exp is not None and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp is None or exp <= datetime.now(timezone.utc):
+        sess.is_active = False
+        sess.ended_at = datetime.now(timezone.utc)
+        db.commit()
+        return None
+    return {
+        "id": sess.id,
+        "target_user_id": sess.target_user_id,
+        "target_role": sess.target_role,
+        "admin_email": sess.admin_email,
+        "admin_role": sess.admin_role,
+        "reason": sess.reason,
+        "read_only": bool(sess.read_only),
+        "started_at": to_iso_z(sess.started_at),
+        "expires_at": to_iso_z(exp),
+    }
+
+
 def get_optional_current_user(request: Request, db: Session = Depends(get_db)) -> User | None:
     token = _extract_bearer(request)
     if not token:
@@ -532,8 +567,19 @@ def get_optional_current_user(request: Request, db: Session = Depends(get_db)) -
     except (TypeError, ValueError):
         return None
     user = db.get(User, user_id)
-    if not user or user.deleted_at is not None or user.permanently_banned or user.account_suspended:
+    if not user or user.deleted_at is not None:
         return None
+    if payload.get("scope") == "admin_support_session":
+        sess_info = _validate_support_session_claim(db, payload, user_id)
+        if not sess_info:
+            return None
+        request.state.is_support_session = True
+        request.state.support_session = sess_info
+        return user
+    if user.permanently_banned or user.account_suspended:
+        return None
+    request.state.is_support_session = False
+    request.state.support_session = None
     return user
 
 
@@ -551,6 +597,16 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user = db.get(User, user_id)
     if not user or user.deleted_at is not None:
         raise HTTPException(status_code=401, detail="User not found")
+    if payload.get("scope") == "admin_support_session":
+        sess_info = _validate_support_session_claim(db, payload, user_id)
+        if not sess_info:
+            raise HTTPException(
+                status_code=401,
+                detail="Admin support session has expired or ended. Return to the Admin Panel to start a new session.",
+            )
+        request.state.is_support_session = True
+        request.state.support_session = sess_info
+        return user
     if user.permanently_banned or user.account_suspended:
         raise HTTPException(
             status_code=403,
@@ -560,6 +616,8 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
                 else "This account has been suspended by the administrator. Please contact support."
             ),
         )
+    request.state.is_support_session = False
+    request.state.support_session = None
     return user
 
 

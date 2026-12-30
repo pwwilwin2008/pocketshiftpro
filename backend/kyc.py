@@ -206,6 +206,51 @@ def save_user_kyc_documents(user: Any, docs: dict[str, dict[str, Any]]) -> None:
     user.kyc_documents_json = json.dumps(docs, ensure_ascii=False)
 
 
+_FORBIDDEN_HISTORY_KEYS = frozenset({"password", "password_hash", "otp", "token", "access_token", "secret", "passcode"})
+
+
+def load_user_kyc_history(user: Any) -> list[dict[str, Any]]:
+    raw = getattr(user, "kyc_history_json", None)
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+def append_user_kyc_history(
+    user: Any,
+    event: str,
+    actor: str = "user",
+    note: str = "",
+    status: str | None = None,
+    doc_type: str | None = None,
+    masked_number: str | None = None,
+    at_iso: str | None = None,
+) -> list[dict[str, Any]]:
+    """Append a sanitized event to the user's KYC verification/resubmission history (max 50 entries)."""
+    history = load_user_kyc_history(user)
+    clean_note = str(note or "").strip()[:300]
+    ts = at_iso or datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    entry: dict[str, Any] = {
+        "event": str(event or "updated").strip()[:48],
+        "status": str(status or getattr(user, "kyc_status", "") or "").strip()[:32],
+        "actor": str(actor or "system").strip()[:160],
+        "doc_type": (str(doc_type)[:32] if doc_type else None),
+        "masked_number": (str(masked_number)[:64] if masked_number else None),
+        "note": clean_note,
+        "at": ts,
+    }
+    sanitized = {k: v for k, v in entry.items() if k.lower() not in _FORBIDDEN_HISTORY_KEYS}
+    history.append(sanitized)
+    if len(history) > 50:
+        history = history[-50:]
+    user.kyc_history_json = json.dumps(history, ensure_ascii=False)
+    return history
+
+
 def mask_aadhaar(aadhaar: str | None) -> str | None:
     if not aadhaar:
         return None
@@ -934,6 +979,23 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
                 )
 
     save_user_kyc_documents(user, kyc_docs)
+    prior_status = str(getattr(user, "kyc_status", "not_submitted") or "not_submitted")
+    is_resubmission = prior_status in ("rejected", "resubmission_requested", "pending", "verified")
+    append_user_kyc_history(
+        user,
+        event="resubmitted" if is_resubmission else "submitted",
+        actor=getattr(user, "email", None) or getattr(user, "phone", None) or "user",
+        status="pending",
+        doc_type=user.kyc_selected_doc_type,
+        masked_number=user.kyc_masked_number,
+        note=(
+            f"Resubmitted {str(user.kyc_selected_doc_type or 'ID').upper()} proof "
+            f"(front{' + back' if saved_back_proof else ''}{' + business proof' if saved_biz_proof else ''})."
+            if is_resubmission
+            else f"Submitted {str(user.kyc_selected_doc_type or 'ID').upper()} proof for verification."
+        ),
+        at_iso=now_iso,
+    )
     user.kyc_status = "pending"
     user.kyc_verified = False
     user.kyc_verified_at = None
@@ -951,12 +1013,12 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
 def apply_admin_kyc_decision(user: Any, decision: str, admin_email: str, note: str = "") -> None:
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    clean_note = str(note or "").strip()
+    clean_note = str(note or "").strip()[:300]
     kyc_docs = load_user_kyc_documents(user)
 
     if decision == "approved":
         for k in ("aadhaar", "pan", "driving_license"):
-            if kyc_docs[k]["status"] in ("pending", "rejected") or user.kyc_selected_doc_type == k:
+            if kyc_docs[k]["status"] in ("pending", "rejected", "resubmission_requested") or user.kyc_selected_doc_type == k:
                 if kyc_docs[k]["masked_number"] or user.kyc_selected_doc_type == k:
                     kyc_docs[k]["status"] = "verified"
                     kyc_docs[k]["message"] = clean_note or "Verified & approved by PocketShift Admin."
@@ -970,9 +1032,26 @@ def apply_admin_kyc_decision(user: Any, decision: str, admin_email: str, note: s
         user.kyc_provider_message = (
             clean_note or "KYC Approved & Verified! Your Verified Shield Badge is now active."
         )
+        history_event = "approved"
+    elif decision == "resubmission_requested":
+        for k in ("aadhaar", "pan", "driving_license"):
+            if kyc_docs[k]["status"] in ("pending", "rejected", "verified") or user.kyc_selected_doc_type == k:
+                if kyc_docs[k]["masked_number"] or user.kyc_selected_doc_type == k:
+                    kyc_docs[k]["status"] = "resubmission_requested"
+                    kyc_docs[k]["message"] = clean_note or "Please re-upload clearer ID proof photos for verification."
+                    kyc_docs[k]["checked_at"] = now_iso
+        user.kyc_status = "resubmission_requested"
+        user.kyc_verified = False
+        user.kyc_verified_at = None
+        user.kyc_reviewed_by = admin_email
+        user.kyc_review_note = clean_note or "Clearer ID document photo requested by Admin."
+        user.kyc_provider_message = (
+            f"Resubmission Requested: {user.kyc_review_note}. Please re-upload clear photos of your ID proof."
+        )
+        history_event = "resubmission_requested"
     else:
         for k in ("aadhaar", "pan", "driving_license"):
-            if kyc_docs[k]["status"] == "pending" or user.kyc_selected_doc_type == k:
+            if kyc_docs[k]["status"] in ("pending", "resubmission_requested") or user.kyc_selected_doc_type == k:
                 kyc_docs[k]["status"] = "rejected"
                 kyc_docs[k]["message"] = clean_note or "Rejected by admin. Re-submit valid document."
                 kyc_docs[k]["checked_at"] = now_iso
@@ -982,7 +1061,18 @@ def apply_admin_kyc_decision(user: Any, decision: str, admin_email: str, note: s
         user.kyc_reviewed_by = admin_email
         user.kyc_review_note = clean_note or "Document details could not be verified."
         user.kyc_provider_message = f"KYC Rejected: {user.kyc_review_note}. Please re-submit a valid ID."
+        history_event = "rejected"
 
+    append_user_kyc_history(
+        user,
+        event=history_event,
+        actor=admin_email,
+        status=user.kyc_status,
+        doc_type=user.kyc_selected_doc_type,
+        masked_number=user.kyc_masked_number,
+        note=user.kyc_review_note or "",
+        at_iso=now_iso,
+    )
     save_user_kyc_documents(user, kyc_docs)
 
 
@@ -992,6 +1082,17 @@ def check_or_confirm_kyc_provider_status(user: Any) -> dict[str, Any]:
             "ok": True,
             "httpStatus": 200,
             "message": "Your KYC is VERIFIED by the PocketShift Admin Team! All features are unlocked.",
+        }
+    if user.kyc_status == "resubmission_requested":
+        note = user.kyc_review_note
+        return {
+            "ok": False,
+            "httpStatus": 400,
+            "detail": (
+                f"Resubmission Requested: {note}. Please upload clearer ID proof photos."
+                if note
+                else "Admin requested KYC resubmission. Please upload clearer ID proof photos."
+            ),
         }
     if user.kyc_status == "rejected":
         note = user.kyc_review_note

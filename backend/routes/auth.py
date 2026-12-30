@@ -32,10 +32,12 @@ from backend.helpers import (
     enforce_rate_limit,
     get_current_user,
     get_or_init_admin_settings,
+    log_admin_audit,
     process_due_student_monthly_renewal,
     read_json_body,
     record_transaction,
     serialize_user,
+    to_iso_z,
 )
 from backend.kyc import (
     check_or_confirm_kyc_provider_status,
@@ -48,6 +50,7 @@ from backend.kyc import (
     validate_and_save_student_resume_pdf,
 )
 from backend.models import (
+    AdminSupportSession,
     FreeRegistrationPass,
     PasswordResetToken,
     ReferralReward,
@@ -58,6 +61,7 @@ from backend.models import (
 from backend.security import (
     consume_admin_handoff_code,
     create_jwt_token,
+    decode_jwt_token,
     hash_password,
     validate_password_strength,
     verify_firebase_id_token_via_rest,
@@ -227,6 +231,7 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
         user.google_sub = verified_sub
     if preferred_lang:
         user.preferred_lang = preferred_lang
+    user.last_login_at = datetime.now(timezone.utc)
     if user.role == "student":
         process_due_student_monthly_renewal(db, user)
     db.commit()
@@ -536,7 +541,8 @@ async def student_login(request: Request, db: Session = Depends(get_db)) -> dict
     preferred_lang = str(body.get("preferred_lang") or "").strip()[:10]
     if preferred_lang:
         user.preferred_lang = preferred_lang
-        db.commit()
+    user.last_login_at = datetime.now(timezone.utc)
+    db.commit()
     process_due_student_monthly_renewal(db, user)
     db.refresh(user)
 
@@ -725,8 +731,9 @@ async def merchant_login(request: Request, db: Session = Depends(get_db)) -> dic
     preferred_lang = str(body.get("preferred_lang") or "").strip()[:10]
     if preferred_lang:
         user.preferred_lang = preferred_lang
-        db.commit()
-        db.refresh(user)
+    user.last_login_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
 
     token = create_jwt_token({"sub": str(user.id), "role": "shopkeeper"})
     return {"access_token": token, "token_type": "bearer", "user": serialize_user(user)}
@@ -761,6 +768,9 @@ async def merchant_entry(request: Request, db: Session = Depends(get_db)) -> dic
             )
         if not existing.password_hash or not verify_password(password, existing.password_hash):
             raise HTTPException(status_code=401, detail="Invalid password for this merchant account.")
+        existing.last_login_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(existing)
         token = create_jwt_token({"sub": str(existing.id), "role": "shopkeeper"})
         return {"access_token": token, "token_type": "bearer", "user": serialize_user(existing)}
     raise HTTPException(
@@ -875,41 +885,151 @@ async def delete_my_account(
     }
 
 
-@router.post("/admin-handoff-exchange")
-async def admin_handoff_exchange(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
-    enforce_rate_limit(auth_rate_limiter, request, "authentication")
-    body = await read_json_body(request)
-
-    code = str(body.get("code") or "").strip()
-    raw_expected = str(body.get("expected_role") or "").strip().lower()
-    expected_role = raw_expected if raw_expected in ("student", "shopkeeper") else None
-
+def _exchange_support_session_code(
+    code: str,
+    expected_role: str | None,
+    request: Request,
+    db: Session,
+) -> dict[str, Any]:
     if not code or len(code) < 16:
-        raise HTTPException(status_code=400, detail="Invalid or missing admin entry handoff code.")
+        raise HTTPException(status_code=400, detail="Invalid or missing admin support session code.")
 
     handoff = consume_admin_handoff_code(code, expected_role)
     if not handoff:
         raise HTTPException(
             status_code=401,
-            detail="This admin entry link has expired or has already been used. Launch portal entry again from the Admin Panel.",
+            detail="This admin support link has expired or has already been used. Launch View as Customer again from the Admin Panel.",
         )
 
     user = db.get(User, int(handoff["user_id"]))
     if not user or user.deleted_at is not None:
-        raise HTTPException(status_code=404, detail="Target account no longer exists.")
+        raise HTTPException(status_code=404, detail="Target customer account no longer exists.")
 
-    if user.role == "student":
-        process_due_student_monthly_renewal(db, user)
-        db.refresh(user)
+    sid = handoff.get("support_session_id")
+    sess: AdminSupportSession | None = db.get(AdminSupportSession, sid) if sid else None
+    now_dt = datetime.now(timezone.utc)
+    if not sess or not sess.is_active or sess.ended_at is not None or int(sess.target_user_id) != user.id:
+        raise HTTPException(
+            status_code=401,
+            detail="Admin support session is no longer active. Please start a new session from the Admin Panel.",
+        )
+    exp_dt = sess.expires_at
+    if exp_dt.tzinfo is None:
+        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+    if exp_dt <= now_dt:
+        sess.is_active = False
+        sess.ended_at = now_dt
+        db.commit()
+        raise HTTPException(status_code=401, detail="Admin support session has expired.")
 
-    token = create_jwt_token({"sub": str(user.id), "role": user.role})
+    remaining_seconds = max(1, int((exp_dt - now_dt).total_seconds()))
+    token = create_jwt_token(
+        {
+            "sub": str(user.id),
+            "role": user.role,
+            "scope": "admin_support_session",
+            "sid": sess.id,
+            "admin_email": sess.admin_email,
+            "read_only": True,
+        },
+        expires_seconds=remaining_seconds,
+    )
+    log_admin_audit(
+        db,
+        actor_email=sess.admin_email,
+        actor_role=sess.admin_role,
+        action="support_session_opened",
+        request=request,
+        target_user_id=user.id,
+        target_label=f"{user.role}:{user.business_name or user.name}",
+        details={"session_id": sess.id, "read_only": True},
+    )
+    db.commit()
+
     return {
         "access_token": token,
         "token_type": "bearer",
         "admin_entry": True,
-        "admin_email": handoff["admin_email"],
+        "admin_support_session": True,
+        "read_only": True,
+        "admin_email": sess.admin_email,
+        "support_session": {
+            "id": sess.id,
+            "target_user_id": user.id,
+            "target_role": user.role,
+            "target_name": user.business_name or user.name,
+            "admin_email": sess.admin_email,
+            "reason": sess.reason,
+            "read_only": True,
+            "started_at": to_iso_z(sess.started_at),
+            "expires_at": to_iso_z(exp_dt),
+        },
         "user": serialize_user(user),
     }
+
+
+@router.post("/admin-handoff-exchange")
+async def admin_handoff_exchange(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    enforce_rate_limit(auth_rate_limiter, request, "authentication")
+    body = await read_json_body(request)
+    code = str(body.get("code") or "").strip()
+    raw_expected = str(body.get("expected_role") or "").strip().lower()
+    expected_role = raw_expected if raw_expected in ("student", "shopkeeper") else None
+    return _exchange_support_session_code(code, expected_role, request, db)
+
+
+@router.post("/support-session/exchange")
+async def support_session_exchange(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    enforce_rate_limit(auth_rate_limiter, request, "authentication")
+    body = await read_json_body(request)
+    code = str(body.get("code") or "").strip()
+    raw_expected = str(body.get("expected_role") or "").strip().lower()
+    expected_role = raw_expected if raw_expected in ("student", "shopkeeper") else None
+    return _exchange_support_session_code(code, expected_role, request, db)
+
+
+@router.get("/support-session/status")
+def support_session_status(
+    request: Request,
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    is_support = bool(getattr(request.state, "is_support_session", False))
+    info = getattr(request.state, "support_session", None)
+    return {
+        "active": is_support,
+        "read_only": is_support,
+        "support_session": info,
+        "target_name": (user.business_name or user.name) if is_support else None,
+        "target_role": user.role if is_support else None,
+    }
+
+
+@router.post("/support-session/exit")
+def support_session_exit(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    auth_hdr = request.headers.get("authorization", "")
+    if not auth_hdr.lower().startswith("bearer "):
+        return {"ended": True, "message": "No active support session."}
+    payload = decode_jwt_token(auth_hdr[7:].strip())
+    if not payload or payload.get("scope") != "admin_support_session":
+        return {"ended": True, "message": "Session is not an admin support session."}
+    sid = str(payload.get("sid") or "").strip()
+    if sid:
+        sess = db.get(AdminSupportSession, sid)
+        if sess and sess.is_active:
+            sess.is_active = False
+            sess.ended_at = datetime.now(timezone.utc)
+            log_admin_audit(
+                db,
+                actor_email=sess.admin_email,
+                actor_role=sess.admin_role,
+                action="support_session_end",
+                request=request,
+                target_user_id=sess.target_user_id,
+                target_label=f"{sess.target_role}:user#{sess.target_user_id}",
+                details={"session_id": sess.id},
+            )
+            db.commit()
+    return {"ended": True, "return_url": "/admin-vault/", "message": "Exited customer support view."}
 
 
 @router.post("/update-profile")

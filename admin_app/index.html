@@ -294,14 +294,34 @@
           <div id="pendingPaymentsList" style="display:flex; flex-direction:column; gap:14px;"></div>
         </section>
 
-        <!-- VIEW 2: KYC APPROVAL QUEUE -->
+        <!-- VIEW 2: KYC APPROVAL QUEUE & MANAGEMENT -->
         <section id="viewKycQueue" class="admin-view hidden">
           <div class="panel" style="margin-bottom:18px;">
-            <span class="eyebrow eyebrow-emerald">Identity Verification Control</span>
-            <h2 style="font-size:1.22rem; margin-top:4px;">KYC Verification Approvals (Students &amp; Merchants)</h2>
-            <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:4px;">
-              Review masked ID numbers (last 4 digits) and uploaded photo proofs submitted through the KYC flowchart. Approving immediately activates the user's Verified Shield Badge.
-            </p>
+            <div class="item-header" style="margin-bottom:12px;">
+              <div>
+                <span class="eyebrow eyebrow-emerald">Dedicated KYC Management</span>
+                <h2 style="font-size:1.22rem; margin-top:4px;">KYC Verification Approvals (Students &amp; Merchants)</h2>
+                <p style="font-size:0.85rem; color:var(--text-secondary); margin-top:4px;">
+                  Search, filter, inspect full authorised details, open private ID proofs via short-lived signed links, record internal notes, approve, reject, or request resubmission. Every view and action is audit-logged.
+                </p>
+              </div>
+              <button id="refreshKycQueueBtn" type="button" class="btn btn-outline btn-sm">Refresh KYC</button>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input id="kycSearchInput" type="search" placeholder="Search name, business, email, phone, ID last 4..." style="flex:1; min-width:220px;" />
+              <select id="kycRoleFilter" class="input" style="width:auto; min-width:140px;">
+                <option value="all">All Roles</option>
+                <option value="student">Students</option>
+                <option value="shopkeeper">Merchants</option>
+              </select>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">
+              <button type="button" class="preset-btn selected kyc-status-filter-btn" data-status="all">All Statuses</button>
+              <button type="button" class="preset-btn kyc-status-filter-btn" data-status="pending">Pending</button>
+              <button type="button" class="preset-btn kyc-status-filter-btn" data-status="resubmission_requested">Resubmission Requested</button>
+              <button type="button" class="preset-btn kyc-status-filter-btn" data-status="verified">Approved</button>
+              <button type="button" class="preset-btn kyc-status-filter-btn" data-status="rejected">Rejected</button>
+            </div>
           </div>
           <div id="kycQueueList" style="display:flex; flex-direction:column; gap:14px;"></div>
         </section>
@@ -477,14 +497,14 @@
 
         <!-- VIEW 4: CONTROL STUDENTS & MERCHANTS -->
         <section id="viewUsersControl" class="admin-view hidden">
-          <!-- Admin Direct Passwordless Portal Entry (Owner Only · Audited) -->
+          <!-- Admin Read-Only Support Access (Owner Only · Re-Authenticated · Audited) -->
           <div id="ownerQuickImpersonateCard" class="panel owner-only-el" style="margin-bottom:18px; border-color:rgba(37, 99, 235, 0.35);">
             <div class="item-header" style="margin-bottom:10px;">
               <div>
-                <span class="eyebrow eyebrow-emerald">Admin Support Access · No User Password Required</span>
-                <h2 style="font-size:1.2rem; margin-top:4px;">Quick Enter Student or Merchant Portal by Name / Shop Name</h2>
+                <span class="eyebrow eyebrow-emerald">Read-Only Support Mode · Owner Re-Authentication Required</span>
+                <h2 style="font-size:1.2rem; margin-top:4px;">Quick View Customer Account (Student or Merchant)</h2>
                 <p style="font-size:0.84rem; color:var(--text-secondary); margin-top:4px;">
-                  Enter any registered <strong>Student Name</strong> or <strong>Merchant Shop Name</strong> below (or tap the button on any account card) to open their portal directly without needing their password.
+                  Search any registered <strong>Student Name</strong> or <strong>Merchant Shop Name</strong> (or click <strong>VIEW AS CUSTOMER</strong> on any row below) to launch a temporary 20-minute read-only support session. Sensitive mutations stay blocked server-side and every session is logged.
                 </p>
               </div>
             </div>
@@ -498,12 +518,12 @@
                 </select>
               </div>
               <div class="form-group" style="margin-bottom:0;">
-                <label for="adminQuickEnterQuery">Student Name or Shop Name *</label>
+                <label for="adminQuickEnterQuery">Student Name, Email, Phone or Shop Name *</label>
                 <input id="adminQuickEnterQuery" type="text" placeholder="e.g., Arjun Nair or Metro Electronics" />
               </div>
               <div>
                 <button id="adminQuickEnterBtn" type="button" class="btn btn-indigo" style="width:100%;">
-                  Enter Portal (No Password)
+                  VIEW AS CUSTOMER
                 </button>
               </div>
             </div>
@@ -511,17 +531,21 @@
           </div>
 
           <div class="panel" style="margin-bottom:18px;">
-            <div class="item-header">
+            <div class="item-header" style="margin-bottom:10px;">
               <div>
-                <span class="eyebrow">Full Account Governance</span>
+                <span class="eyebrow">Customer Management Directory</span>
                 <h2 style="font-size:1.22rem; margin-top:4px;">Manage Student &amp; Merchant Accounts</h2>
               </div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-                <button type="button" class="preset-btn selected user-filter-btn" data-role="all">All</button>
-                <button type="button" class="preset-btn user-filter-btn" data-role="student">Students</button>
-                <button type="button" class="preset-btn user-filter-btn" data-role="shopkeeper">Merchants</button>
-                <input id="userControlSearch" type="search" placeholder="Filter by name, shop or phone..." style="width:220px;" />
-              </div>
+              <input id="userControlSearch" type="search" placeholder="Search ID, name, shop, email or phone..." style="width:280px; max-width:100%;" />
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              <button type="button" class="preset-btn selected user-filter-btn" data-filter="all">All</button>
+              <button type="button" class="preset-btn user-filter-btn" data-filter="student">Students</button>
+              <button type="button" class="preset-btn user-filter-btn" data-filter="shopkeeper">Merchants</button>
+              <button type="button" class="preset-btn user-filter-btn" data-filter="verified">Verified Users</button>
+              <button type="button" class="preset-btn user-filter-btn" data-filter="pending_kyc">Pending KYC</button>
+              <button type="button" class="preset-btn user-filter-btn" data-filter="rejected_kyc">Rejected KYC</button>
+              <button type="button" class="preset-btn user-filter-btn" data-filter="suspended">Suspended Accounts</button>
             </div>
           </div>
           <div id="usersControlList" style="display:flex; flex-direction:column; gap:12px;"></div>
@@ -621,11 +645,11 @@
           </div>
 
           <!-- OWNER-ONLY AUDIT LOGS -->
-          <div id="ownerAuditLogCard" class="panel owner-only-el">
+          <div id="ownerAuditLogCard" class="panel owner-only-el" style="margin-bottom:18px;">
             <div class="item-header" style="margin-bottom:10px;">
               <div>
                 <span class="eyebrow">Security Audit Trail</span>
-                <h3 style="font-size:1.06rem; margin-top:2px;">Recent Admin Audit Logs (Impersonation, Payments, Suspensions)</h3>
+                <h3 style="font-size:1.06rem; margin-top:2px;">Recent Admin Audit Logs (KYC Views, Downloads, Reveals, Support Sessions)</h3>
               </div>
               <button id="refreshAuditLogsBtn" type="button" class="btn btn-outline btn-sm">Refresh Logs</button>
             </div>
@@ -645,8 +669,88 @@
               </table>
             </div>
           </div>
+
+          <!-- OWNER-ONLY SUPPORT SESSIONS HISTORY -->
+          <div id="ownerSupportSessionsCard" class="panel owner-only-el">
+            <div class="item-header" style="margin-bottom:10px;">
+              <div>
+                <span class="eyebrow eyebrow-amber">Read-Only Support History</span>
+                <h3 style="font-size:1.06rem; margin-top:2px;">Recent "View as Customer" Support Sessions</h3>
+              </div>
+              <button id="refreshSupportSessionsBtn" type="button" class="btn btn-outline btn-sm">Refresh Sessions</button>
+            </div>
+            <div class="sheet-table-wrap" style="max-height:240px; overflow-y:auto;">
+              <table class="sheet-table">
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th>Role</th>
+                    <th>Admin</th>
+                    <th>Reason</th>
+                    <th>Started (UTC)</th>
+                    <th>Ended / Expires</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="adminSupportSessionsBody"></tbody>
+              </table>
+            </div>
+          </div>
         </section>
       </main>
+    </div>
+  </div>
+
+  <!-- COMPLETE KYC DETAILS MODAL -->
+  <div id="kycDetailsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="kycDetailsTitle">
+    <div class="modal-card" style="max-width:920px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow eyebrow-emerald">Authorized Admin View · Audit-Logged</span>
+          <h3 id="kycDetailsTitle" style="font-size:1.25rem; margin-top:3px;">Complete KYC Details</h3>
+          <p id="kycDetailsSub" style="font-size:0.82rem; color:var(--text-secondary); margin-top:2px;"></p>
+        </div>
+        <button id="closeKycDetailsBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close KYC details">✕</button>
+      </div>
+      <div id="kycDetailsBody" style="display:flex; flex-direction:column; gap:16px;">
+        <p style="color:var(--text-secondary);">Loading KYC details...</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- OWNER RE-AUTHENTICATION MODAL FOR VIEW AS CUSTOMER -->
+  <div id="supportReauthModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="supportReauthTitle">
+    <div class="modal-card" style="max-width:480px;">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow eyebrow-amber">Security Check · Read-Only Support Mode</span>
+          <h3 id="supportReauthTitle" style="font-size:1.18rem; margin-top:3px;">Confirm Admin Identity</h3>
+          <p id="supportReauthMeta" style="font-size:0.82rem; color:var(--text-secondary); margin-top:2px;"></p>
+        </div>
+        <button id="closeSupportReauthBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Cancel support session">✕</button>
+      </div>
+      <div class="notice notice-amber" style="font-size:0.8rem; margin-bottom:14px;">
+        Opens a temporary <strong>20-minute read-only</strong> view of the customer's dashboard. All payments, withdrawals, bank/UPI changes, KYC edits, password resets, and deletions remain blocked server-side.
+      </div>
+      <div class="form-group">
+        <label for="supportReasonInput">Support Reason (logged in audit trail)</label>
+        <input id="supportReasonInput" type="text" placeholder="e.g., Troubleshoot KYC status / shift application" maxlength="240" />
+      </div>
+      <div class="form-group">
+        <label for="supportAdminPasswordInput">Re-enter Admin Password *</label>
+        <div class="password-wrap">
+          <input id="supportAdminPasswordInput" type="password" placeholder="Enter primary owner password" autocomplete="current-password" />
+          <button type="button" class="password-toggle-btn" data-target="supportAdminPasswordInput">Show</button>
+        </div>
+      </div>
+      <div class="form-group hidden" id="supportAdminTotpGroup">
+        <label for="supportAdminTotpInput">6-Digit Authenticator Code (2FA) *</label>
+        <input id="supportAdminTotpInput" type="text" inputmode="numeric" maxlength="6" class="mono" placeholder="000000" autocomplete="one-time-code" />
+      </div>
+      <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:16px;">
+        <button id="cancelSupportReauthBtn" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="confirmSupportReauthBtn" type="button" class="btn btn-indigo">Start Read-Only Support Session</button>
+      </div>
     </div>
   </div>
 
@@ -670,6 +774,6 @@
   <script src="/shared/ui.js"></script>
   <script src="/shared/ai_fx.js"></script>
   <script src="/shared/firebase-bundle.js"></script>
-  <script src="js/admin.js?v=3"></script>
+  <script src="js/admin.js?v=4"></script>
 </body>
 </html>

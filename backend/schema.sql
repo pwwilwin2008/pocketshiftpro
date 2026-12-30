@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS users (
     kyc_submitted_at TIMESTAMP,
     kyc_verified_at TIMESTAMP,
     kyc_documents_json TEXT,
+    kyc_history_json TEXT,
     account_suspended BOOLEAN NOT NULL DEFAULT 0,
     permanently_banned BOOLEAN NOT NULL DEFAULT 0,
     violation_strike_count INTEGER NOT NULL DEFAULT 0,
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS users (
     suspension_public_notice TEXT,
     rating_average REAL NOT NULL DEFAULT 5.0,
     rating_count INTEGER NOT NULL DEFAULT 0,
+    last_login_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (phone, role)
 );
@@ -290,4 +292,22 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens (user_id);
+
+CREATE TABLE IF NOT EXISTS admin_support_sessions (
+    id VARCHAR(64) PRIMARY KEY,
+    target_user_id INTEGER NOT NULL REFERENCES users(id),
+    target_role VARCHAR(24) NOT NULL,
+    admin_email VARCHAR(160) NOT NULL,
+    admin_role VARCHAR(24) NOT NULL DEFAULT 'owner',
+    reason VARCHAR(300) NOT NULL DEFAULT '',
+    read_only BOOLEAN NOT NULL DEFAULT 1,
+    started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP NOT NULL,
+    ended_at TIMESTAMP,
+    is_active BOOLEAN NOT NULL DEFAULT 1,
+    ip_address VARCHAR(80)
+);
+CREATE INDEX IF NOT EXISTS idx_admin_support_sessions_target ON admin_support_sessions (target_user_id);
+CREATE INDEX IF NOT EXISTS idx_admin_support_sessions_active ON admin_support_sessions (is_active);
+
 

@@ -171,6 +171,31 @@ CONTENT_SECURITY_POLICY = _build_content_security_policy()
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
     origin = request.headers.get("origin")
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+        allowed_support_post_paths = (
+            "/api/auth/support-session/exit",
+            "/api/auth/support-session/exchange",
+            "/api/auth/admin-handoff-exchange",
+        )
+        if request.url.path not in allowed_support_post_paths:
+            auth_hdr = request.headers.get("authorization", "")
+            if auth_hdr.lower().startswith("bearer "):
+                from backend.security import decode_jwt_token
+
+                claims = decode_jwt_token(auth_hdr[7:].strip())
+                if claims and claims.get("scope") == "admin_support_session":
+                    blocked = JSONResponse(
+                        status_code=403,
+                        content={
+                            "detail": "Read-only Admin Support Session: modifying customer account, KYC, password, or financial data is disabled."
+                        },
+                    )
+                    if origin and is_origin_allowed(origin):
+                        blocked.headers.setdefault("Access-Control-Allow-Origin", origin)
+                        blocked.headers.setdefault("Access-Control-Allow-Credentials", "true")
+                    blocked.headers["X-Content-Type-Options"] = "nosniff"
+                    return blocked
+
     response = await call_next(request)
     if origin and is_origin_allowed(origin):
         response.headers.setdefault("Access-Control-Allow-Origin", origin)

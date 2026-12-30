@@ -101,6 +101,7 @@ class User(Base):
     kyc_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     kyc_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     kyc_documents_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    kyc_history_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Mandatory student resume PDF (uploaded after registration & payment; shared with merchants on application)
     resume_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -118,6 +119,7 @@ class User(Base):
     whatsapp_last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     whatsapp_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -456,4 +458,24 @@ class PasswordResetToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AdminSupportSession(Base):
+    """Persistent, audited, temporary read-only admin 'View as Customer' support sessions."""
+
+    __tablename__ = "admin_support_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    target_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    target_role: Mapped[str] = mapped_column(String(24), nullable=False)  # student | shopkeeper
+    admin_email: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    admin_role: Mapped[str] = mapped_column(String(24), nullable=False, default="owner")
+    reason: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    read_only: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    ip_address: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
 

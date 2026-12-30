@@ -8,10 +8,14 @@
   let overviewData = null;
   let activeSheet = "all";
   let activeRoleFilter = "all";
+  let activeKycStatusFilter = "all";
+  let activeKycRoleFilter = "all";
   let activeDateFrom = "";
   let activeDateTo = "";
   let currentAdminRole = "owner";
   let currentAdminEmail = "";
+  let ownerTotpEnabled = false;
+  let pendingSupportPayload = null;
   let canClaimFirstRunPasscode = false;
   let proofBlobUrls = [];
   let lastOverviewLoadedAt = 0;
@@ -90,31 +94,352 @@
     }
   }
 
-  async function impersonateUser(payload) {
+  async function downloadSignedKycDoc(downloadUrl, fallbackName) {
+    try {
+      const res = await fetch(downloadUrl, { credentials: "same-origin" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Signed download link expired. Re-open KYC details to refresh.");
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get("Content-Disposition") || "";
+      const m = disp.match(/filename="?([^";]+)"?/i);
+      const filename = m?.[1] || fallbackName || "kyc-document";
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+      window.psToast("Authorised document download logged & started.", "success");
+    } catch (err) {
+      window.psToast(err.message || "Unable to download KYC document.", "error");
+    }
+  }
+
+  function renderKycHistoryTimeline(history) {
+    const items = Array.isArray(history) ? history : [];
+    if (!items.length) {
+      return `<p style="font-size:0.81rem; color:var(--text-muted);">No KYC history entries recorded yet.</p>`;
+    }
+    return `<div class="kyc-timeline">${items
+      .map((h) => {
+        const ev = String(h.event || h.status || "update").toLowerCase();
+        const ts = String(h.at || "").replace("T", " ").slice(0, 19);
+        const evLabel = ev.replace(/_/g, " ").toUpperCase();
+        return `
+        <div class="kyc-timeline-item ${window.escapeHtml(ev)}">
+          <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <strong>${window.escapeHtml(evLabel)}${h.status ? ` · ${window.escapeHtml(h.status)}` : ""}</strong>
+            <span class="mono" style="font-size:0.73rem; color:var(--text-muted);">${window.escapeHtml(ts)} UTC</span>
+          </div>
+          <div style="font-size:0.77rem; color:var(--text-secondary); margin-top:2px;">
+            Actor: <span class="mono">${window.escapeHtml(h.actor || "system")}</span>
+            ${h.doc_type ? ` · Doc: <span class="mono">${window.escapeHtml(String(h.doc_type).toUpperCase())}</span>` : ""}
+            ${h.masked_number ? ` · ID: <span class="mono">${window.escapeHtml(h.masked_number)}</span>` : ""}
+          </div>
+          ${h.note ? `<div style="margin-top:4px; color:var(--text-primary);">${window.escapeHtml(h.note)}</div>` : ""}
+        </div>`;
+      })
+      .join("")}</div>`;
+  }
+
+  async function openKycDetailsModal(userId) {
+    const modal = document.getElementById("kycDetailsModal");
+    const body = document.getElementById("kycDetailsBody");
+    const titleEl = document.getElementById("kycDetailsTitle");
+    const subEl = document.getElementById("kycDetailsSub");
+    if (!modal || !body) return;
+    if (titleEl) titleEl.textContent = "Complete KYC Details";
+    if (subEl) subEl.textContent = `Loading record for User #${userId}...`;
+    body.innerHTML = `<p style="color:var(--text-secondary);">Fetching authorised KYC details and generating short-lived signed viewing links...</p>`;
+    modal.classList.remove("hidden");
+
+    try {
+      const d = await apiFetch(`/api/admin/kyc/${userId}/details`, { headers: authHeaders() });
+      const roleLabel = d.role === "shopkeeper" ? "Merchant" : "Student";
+      const displayName = d.business_name ? `${d.business_name} (${d.full_name})` : d.full_name;
+      const statusCls =
+        d.status === "verified"
+          ? "verified"
+          : d.status === "pending"
+            ? "pending"
+            : d.status === "resubmission_requested"
+              ? "resubmission_requested"
+              : "rejected";
+      if (titleEl) titleEl.textContent = displayName || `User #${d.user_id}`;
+      if (subEl) {
+        subEl.textContent = `User #${d.user_id} · ${roleLabel} · Signed document links expire in ${d.signed_link_ttl_seconds || 120}s · View audit-logged`;
+      }
+
+      const isOwner = currentAdminRole === "owner";
+      const fmtTs = (v) => (v ? `${String(v).replace("T", " ").slice(0, 19)} UTC` : "—");
+      const docCardHtml = (label, hasDoc, links, fname) => {
+        if (!hasDoc || !links) {
+          return `<div class="kyc-doc-card">
+            <div class="kyc-detail-label">${window.escapeHtml(label)}</div>
+            <div style="height:150px; display:flex; align-items:center; justify-content:center; border:1px dashed var(--border-subtle); border-radius:8px; color:var(--text-muted); font-size:0.8rem;">Not submitted</div>
+          </div>`;
+        }
+        return `<div class="kyc-doc-card">
+          <div class="kyc-detail-label">${window.escapeHtml(label)}</div>
+          <img class="kyc-doc-preview kyc-modal-img" src="${window.escapeHtml(links.view_url)}" data-view-url="${window.escapeHtml(links.view_url)}" data-title="${window.escapeHtml(displayName + " · " + label)}" data-meta="${window.escapeHtml("Doc: " + String(d.doc_type || "").toUpperCase() + " · Masked: " + (d.masked_number || "N/A"))}" alt="${window.escapeHtml(label)}" />
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm kyc-modal-zoom-btn" data-view-url="${window.escapeHtml(links.view_url)}" data-title="${window.escapeHtml(displayName + " · " + label)}" data-meta="${window.escapeHtml("Masked ID: " + (d.masked_number || "N/A"))}">View Full</button>
+            <button type="button" class="btn btn-indigo btn-sm kyc-modal-dl-btn" data-dl-url="${window.escapeHtml(links.download_url)}" data-dl-name="${window.escapeHtml(fname)}">Download (Audited)</button>
+          </div>
+        </div>`;
+      };
+
+      const merchantFields =
+        d.role === "shopkeeper"
+          ? `<div class="kyc-detail-field"><div class="kyc-detail-label">Business Name</div><div class="kyc-detail-val">${window.escapeHtml(d.business_name || "—")}</div></div>
+             <div class="kyc-detail-field"><div class="kyc-detail-label">Business Reg Type</div><div class="kyc-detail-val mono">${window.escapeHtml((d.business_reg_type || "—").toUpperCase())}</div></div>
+             <div class="kyc-detail-field"><div class="kyc-detail-label">Business Reg Number</div><div class="kyc-detail-val mono">${window.escapeHtml(d.business_reg_number || "—")}</div></div>`
+          : `<div class="kyc-detail-field"><div class="kyc-detail-label">Date of Birth</div><div class="kyc-detail-val mono">${window.escapeHtml(d.dob || "Not collected")}</div></div>`;
+
+      body.innerHTML = `
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <span class="status-label brand">${window.escapeHtml(roleLabel)}</span>
+          <span class="status-label ${statusCls}">${window.escapeHtml(String(d.status || "").replace(/_/g, " "))}</span>
+          ${d.kyc_verified ? `<span class="status-label verified">Verified Shield Active</span>` : ""}
+          ${isOwner ? `<button type="button" class="btn btn-indigo btn-sm" id="kycModalViewAsCustomerBtn" style="margin-left:auto;">VIEW AS CUSTOMER</button>` : ""}
+        </div>
+
+        <div class="kyc-detail-grid">
+          <div class="kyc-detail-field"><div class="kyc-detail-label">${d.role === "shopkeeper" ? "Owner Full Name" : "Full Legal Name"}</div><div class="kyc-detail-val">${window.escapeHtml(d.full_name || "—")}</div></div>
+          <div class="kyc-detail-field"><div class="kyc-detail-label">Registered Email</div><div class="kyc-detail-val mono">${window.escapeHtml(d.email || "—")}</div></div>
+          <div class="kyc-detail-field"><div class="kyc-detail-label">Registered Mobile</div><div class="kyc-detail-val mono">${window.escapeHtml(d.phone || "—")}</div></div>
+          <div class="kyc-detail-field"><div class="kyc-detail-label">Address / Location</div><div class="kyc-detail-val">${window.escapeHtml(d.address || "—")}</div></div>
+          ${merchantFields}
+          <div class="kyc-detail-field"><div class="kyc-detail-label">Profile Photo</div><div class="kyc-detail-val" style="color:var(--text-muted);">Not submitted</div></div>
+          <div class="kyc-detail-field"><div class="kyc-detail-label">ID Document Type</div><div class="kyc-detail-val mono">${window.escapeHtml(String(d.doc_type || "not_submitted").replace(/_/g, " ").toUpperCase())}</div></div>
+          <div class="kyc-detail-field">
+            <div class="kyc-detail-label">ID Number (Masked by Default)</div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span id="kycModalIdNumberVal" class="kyc-detail-val mono" style="color:var(--emerald);">${window.escapeHtml(d.masked_number || "N/A")}</span>
+              ${isOwner ? `<button type="button" class="btn btn-outline btn-sm" id="kycModalRevealIdBtn" style="padding:3px 8px; font-size:0.72rem;">Reveal Full ID (Audited)</button>` : ""}
+            </div>
+          </div>
+          <div class="kyc-detail-field"><div class="kyc-detail-label">Provider Reference</div><div class="kyc-detail-val mono">${window.escapeHtml(d.provider_ref || "N/A")}</div></div>
+          <div class="kyc-detail-field"><div class="kyc-detail-label">Submitted At</div><div class="kyc-detail-val mono">${window.escapeHtml(fmtTs(d.submitted_at))}</div></div>
+          <div class="kyc-detail-field"><div class="kyc-detail-label">Verified At</div><div class="kyc-detail-val mono">${window.escapeHtml(fmtTs(d.verified_at))}</div></div>
+          <div class="kyc-detail-field"><div class="kyc-detail-label">Last Reviewed By</div><div class="kyc-detail-val mono">${window.escapeHtml(d.reviewed_by || "—")}</div></div>
+        </div>
+
+        <div id="kycModalRevealNotice" class="notice notice-amber hidden" style="font-size:0.8rem;"></div>
+
+        ${d.review_note ? `<div class="notice"><strong>Latest Review / Rejection Note (${window.escapeHtml(d.reviewed_by || "Admin")}):</strong> ${window.escapeHtml(d.review_note)}</div>` : ""}
+
+        <div>
+          <h4 style="font-size:0.95rem; margin-bottom:8px;">Private Identity &amp; Business Documents (Short-Lived Signed Links)</h4>
+          <div class="kyc-docs-grid">
+            ${docCardHtml("Front-Side ID Photo", d.has_front_photo, d.front_photo, `kyc_${d.user_id}_front.jpg`)}
+            ${docCardHtml("Back-Side ID Photo", d.has_back_photo, d.back_photo, `kyc_${d.user_id}_back.jpg`)}
+            ${docCardHtml("Business Proof Document", d.has_business_proof, d.business_proof, `kyc_${d.user_id}_business.jpg`)}
+          </div>
+        </div>
+
+        <div>
+          <h4 style="font-size:0.95rem; margin-bottom:8px;">Verification &amp; Resubmission History</h4>
+          <div id="kycModalHistoryWrap">${renderKycHistoryTimeline(d.history)}</div>
+        </div>
+
+        <div style="border-top:1px solid var(--border-subtle); padding-top:14px; display:flex; flex-direction:column; gap:10px;">
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="kycModalNoteInput">Internal Review Note / Rejection or Resubmission Reason</label>
+            <input id="kycModalNoteInput" type="text" placeholder="Enter note (saved to history &amp; audit log)..." maxlength="300" />
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="btn btn-outline btn-sm" id="kycModalSaveNoteBtn">Save Internal Note</button>
+            <button type="button" class="btn btn-emerald btn-sm kyc-modal-decision-btn" data-decision="approved">Approve KYC</button>
+            <button type="button" class="btn btn-call btn-sm kyc-modal-decision-btn" data-decision="resubmission_requested">Request Resubmission</button>
+            <button type="button" class="btn btn-danger btn-sm kyc-modal-decision-btn" data-decision="rejected">Reject KYC</button>
+          </div>
+        </div>
+      `;
+
+      body.querySelectorAll(".kyc-modal-img, .kyc-modal-zoom-btn").forEach((el) => {
+        el.addEventListener("click", () => {
+          const url = el.dataset.viewUrl;
+          if (!url) return;
+          const lb = document.getElementById("proofLightboxModal");
+          const img = document.getElementById("proofLightboxImg");
+          const t = document.getElementById("proofLightboxTitle");
+          const m = document.getElementById("proofLightboxMeta");
+          if (t) t.textContent = el.dataset.title || "KYC Photo Proof";
+          if (m) m.textContent = el.dataset.meta || "";
+          if (img) img.src = url;
+          lb?.classList.remove("hidden");
+        });
+      });
+
+      body.querySelectorAll(".kyc-modal-dl-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          downloadSignedKycDoc(btn.dataset.dlUrl, btn.dataset.dlName);
+        });
+      });
+
+      document.getElementById("kycModalViewAsCustomerBtn")?.addEventListener("click", () => {
+        modal.classList.add("hidden");
+        openSupportReauthModal({ user_id: d.user_id }, displayName);
+      });
+
+      document.getElementById("kycModalRevealIdBtn")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        const reason = (document.getElementById("kycModalNoteInput")?.value || "").trim() || "Authorized KYC compliance review";
+        btn.disabled = true;
+        try {
+          const resp = await apiFetch(`/api/admin/kyc/${d.user_id}/reveal-id`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ reason }),
+          });
+          const valEl = document.getElementById("kycModalIdNumberVal");
+          const noticeEl = document.getElementById("kycModalRevealNotice");
+          if (resp.available && resp.full_number && valEl) {
+            valEl.textContent = resp.full_number;
+          }
+          if (noticeEl) {
+            noticeEl.textContent = resp.message || "Reveal request audit-logged.";
+            noticeEl.classList.remove("hidden");
+          }
+          window.psToast(resp.message || "ID reveal logged.", resp.available ? "warning" : "info");
+        } catch (err) {
+          window.psToast(err.message, "error");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById("kycModalSaveNoteBtn")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        const note = (document.getElementById("kycModalNoteInput")?.value || "").trim();
+        if (!note) {
+          window.psToast("Enter an internal review note first.", "warning");
+          return;
+        }
+        btn.disabled = true;
+        try {
+          const resp = await apiFetch(`/api/admin/kyc/${d.user_id}/note`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ note }),
+          });
+          document.getElementById("kycModalNoteInput").value = "";
+          const wrap = document.getElementById("kycModalHistoryWrap");
+          if (wrap) wrap.innerHTML = renderKycHistoryTimeline(resp.history);
+          window.psToast(resp.message || "Internal review note saved.", "success");
+          await loadOverview();
+        } catch (err) {
+          window.psToast(err.message, "error");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      body.querySelectorAll(".kyc-modal-decision-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const decision = btn.dataset.decision;
+          const note = (document.getElementById("kycModalNoteInput")?.value || "").trim();
+          btn.disabled = true;
+          try {
+            const resp = await apiFetch(`/api/admin/kyc/${d.user_id}/decision`, {
+              method: "POST",
+              headers: authHeaders(),
+              body: JSON.stringify({ decision, note }),
+            });
+            window.psToast(resp.message, decision === "approved" ? "success" : "warning");
+            modal.classList.add("hidden");
+            await loadOverview();
+          } catch (err) {
+            window.psToast(err.message, "error");
+            btn.disabled = false;
+          }
+        });
+      });
+    } catch (err) {
+      body.innerHTML = `<div class="notice notice-danger">${window.escapeHtml(err.message || "Unable to load KYC details.")}</div>`;
+    }
+  }
+
+  function openSupportReauthModal(payload, label) {
+    pendingSupportPayload = payload;
+    const modal = document.getElementById("supportReauthModal");
+    const meta = document.getElementById("supportReauthMeta");
+    const pwdEl = document.getElementById("supportAdminPasswordInput");
+    const totpGroup = document.getElementById("supportAdminTotpGroup");
+    const totpEl = document.getElementById("supportAdminTotpInput");
+    const reasonEl = document.getElementById("supportReasonInput");
+    if (!modal) return;
+    if (meta) {
+      meta.textContent = label
+        ? `Target customer: ${label}`
+        : `Target query: ${payload?.query || "Selected account"}`;
+    }
+    if (pwdEl) pwdEl.value = "";
+    if (totpEl) totpEl.value = "";
+    if (reasonEl && !reasonEl.value) reasonEl.value = "Customer support troubleshooting";
+    if (totpGroup) totpGroup.classList.toggle("hidden", !ownerTotpEnabled);
+    modal.classList.remove("hidden");
+    setTimeout(() => pwdEl?.focus(), 60);
+  }
+
+  function closeSupportReauthModal() {
+    document.getElementById("supportReauthModal")?.classList.add("hidden");
+    const pwdEl = document.getElementById("supportAdminPasswordInput");
+    if (pwdEl) pwdEl.value = "";
+    pendingSupportPayload = null;
+  }
+
+  async function impersonateUser(payload, label) {
+    openSupportReauthModal(payload, label);
+  }
+
+  async function submitSupportSessionStart() {
+    if (!pendingSupportPayload) return;
+    const admin_password = document.getElementById("supportAdminPasswordInput")?.value || "";
+    const totp_code = (document.getElementById("supportAdminTotpInput")?.value || "").trim();
+    const reason = (document.getElementById("supportReasonInput")?.value || "").trim() || "Customer support troubleshooting";
+    if (!admin_password) {
+      window.psToast("Re-enter your primary owner password to start a support session.", "warning");
+      return;
+    }
+    const confirmBtn = document.getElementById("confirmSupportReauthBtn");
     const matchesBox = document.getElementById("adminQuickEnterMatches");
     if (matchesBox) {
       matchesBox.classList.add("hidden");
       matchesBox.innerHTML = "";
     }
+    if (confirmBtn) confirmBtn.disabled = true;
     try {
-      const resp = await apiFetch("/api/admin/impersonate", {
+      const resp = await apiFetch("/api/admin/support-sessions/start", {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          ...pendingSupportPayload,
+          admin_password,
+          totp_code,
+          reason,
+        }),
       });
+      closeSupportReauthModal();
       const label =
         resp.role === "shopkeeper"
           ? resp.user?.business_name || resp.user?.name || "Merchant"
           : resp.user?.name || "Student";
-      window.psToast(`Entering ${resp.role === "shopkeeper" ? "Merchant" : "Student"} portal as ${label}...`, "success");
+      window.psToast(`Opening read-only ${resp.role === "shopkeeper" ? "Merchant" : "Student"} view for ${label}...`, "success");
       if (resp.portal_url) {
         window.location.assign(resp.portal_url);
       }
     } catch (err) {
       if (err.status === 409 && Array.isArray(err.data?.matches) && err.data.matches.length && matchesBox) {
+        closeSupportReauthModal();
         matchesBox.classList.remove("hidden");
         matchesBox.innerHTML =
-          `<div style="font-size:0.82rem; font-weight:700; color:var(--amber);">Multiple accounts matched. Tap the exact account to enter:</div>` +
+          `<div style="font-size:0.82rem; font-weight:700; color:var(--amber);">Multiple accounts matched. Tap the exact account to view:</div>` +
           err.data.matches
             .map(
               (m) => `
@@ -122,23 +447,25 @@
                 <div>
                   <strong>${window.escapeHtml(m.role === "shopkeeper" && m.business_name ? `${m.business_name} (${m.name})` : m.name)}</strong>
                   <span class="status-label brand" style="margin-left:6px;">${m.role === "shopkeeper" ? "Merchant" : "Student"}</span>
-                  <div class="mono" style="font-size:0.76rem; color:var(--text-secondary); margin-top:2px;">${window.escapeHtml(m.phone)} · ${window.escapeHtml(m.location || "")}</div>
+                  <div class="mono" style="font-size:0.76rem; color:var(--text-secondary); margin-top:2px;">ID #${m.id} · ${window.escapeHtml(m.phone)} · ${window.escapeHtml(m.location || "")}</div>
                 </div>
-                <button type="button" class="btn btn-indigo btn-sm pick-impersonate-match-btn" data-user-id="${m.id}">
-                  Enter ${m.role === "shopkeeper" ? "Merchant" : "Student"} Portal
+                <button type="button" class="btn btn-indigo btn-sm pick-impersonate-match-btn" data-user-id="${m.id}" data-label="${window.escapeHtml(m.business_name || m.name)}">
+                  VIEW AS CUSTOMER
                 </button>
               </div>`
             )
             .join("");
         matchesBox.querySelectorAll(".pick-impersonate-match-btn").forEach((btn) => {
           btn.addEventListener("click", () => {
-            impersonateUser({ user_id: Number(btn.dataset.userId) });
+            openSupportReauthModal({ user_id: Number(btn.dataset.userId) }, btn.dataset.label);
           });
         });
         window.psToast(err.message, "warning");
         return;
       }
-      window.psToast(err.message || "Unable to open user portal.", "error");
+      window.psToast(err.message || "Unable to start support session.", "error");
+    } finally {
+      if (confirmBtn) confirmBtn.disabled = false;
     }
   }
 
@@ -750,21 +1077,44 @@
     });
   }
 
-  // --- KYC APPROVAL QUEUE RENDERER (with Authenticated Photo Proof Preview) ---
+  // --- KYC APPROVAL QUEUE RENDERER (Search + Filter + Full Details Modal) ---
   function renderKycQueue() {
     if (!overviewData) return;
     clearProofBlobUrls();
     const listEl = document.getElementById("kycQueueList");
-    const items = overviewData.kyc_queue || [];
+    const q = (document.getElementById("kycSearchInput")?.value || "").trim().toLowerCase();
+    const roleFilter = activeKycRoleFilter || "all";
+    const statusFilter = activeKycStatusFilter || "all";
+
+    const items = (overviewData.kyc_queue || []).filter((k) => {
+      if (roleFilter !== "all" && k.role !== roleFilter) return false;
+      if (statusFilter !== "all" && k.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        String(k.user_id || "").includes(q) ||
+        String(k.user_name || "").toLowerCase().includes(q) ||
+        String(k.business_name || "").toLowerCase().includes(q) ||
+        String(k.phone || "").toLowerCase().includes(q) ||
+        String(k.email || "").toLowerCase().includes(q) ||
+        String(k.masked_number || "").toLowerCase().includes(q)
+      );
+    });
+
     if (!items.length) {
-      listEl.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No KYC submissions yet. When students or merchants submit Aadhaar, PAN, or Driving Licence with photo proof, they will appear here for approval.</p></div>`;
+      listEl.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No matching KYC submissions for the selected filter.</p></div>`;
       return;
     }
 
     listEl.innerHTML = items
       .map((k) => {
         const statusCls =
-          k.status === "verified" ? "verified" : k.status === "pending" ? "pending" : "rejected";
+          k.status === "verified"
+            ? "verified"
+            : k.status === "pending"
+              ? "pending"
+              : k.status === "resubmission_requested"
+                ? "resubmission_requested"
+                : "rejected";
         const contactHtml = window.psCallWhatsappButtonsHtml(
           k.phone,
           "",
@@ -779,7 +1129,7 @@
               k.back_photo_proof_url
             )}" data-proof-title="${window.escapeHtml(proofTitle + " (Back Side)")}" data-proof-meta="${window.escapeHtml(
               proofMeta
-            )}">Inspect Back Photo</button>`
+            )}">Back Photo</button>`
           );
         }
         if (k.has_business_proof && k.business_proof_url) {
@@ -788,7 +1138,7 @@
               k.business_proof_url
             )}" data-proof-title="${window.escapeHtml(proofTitle + " (Business Proof)")}" data-proof-meta="${window.escapeHtml(
               (k.business_reg_type ? k.business_reg_type.toUpperCase() + " " : "") + (k.business_reg_number || proofMeta)
-            )}">Inspect Business Proof</button>`
+            )}">Business Proof</button>`
           );
         }
         const photoProofBlock =
@@ -806,7 +1156,7 @@
                       k.photo_proof_url
                     )}" data-proof-title="${window.escapeHtml(proofTitle + " (Front Side)")}" data-proof-meta="${window.escapeHtml(
                 proofMeta
-              )}">Inspect Front Photo</button>
+              )}">Front Photo</button>
                     ${extraDocsBtns.join("")}
                   </div>
                 </div>
@@ -822,14 +1172,19 @@
             <div>
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 <h4 style="font-size:1.06rem;">${window.escapeHtml(k.user_name)}</h4>
+                <span class="mono" style="font-size:0.75rem; color:var(--text-muted);">#${k.user_id}</span>
                 <span class="status-label brand">${k.role === "shopkeeper" ? "Merchant" : "Student"}</span>
-                <span class="status-label ${statusCls}">${window.escapeHtml(k.status)}</span>
+                <span class="status-label ${statusCls}">${window.escapeHtml(String(k.status || "").replace(/_/g, " "))}</span>
+                ${k.kyc_history_count ? `<span class="mono" style="font-size:0.72rem; color:var(--text-muted);">${k.kyc_history_count} events</span>` : ""}
               </div>
               <div style="font-size:0.82rem; color:var(--text-secondary); margin-top:4px;">
                 ${k.business_name ? `${window.escapeHtml(k.business_name)} · ` : ""}${k.dob ? `DOB: <span class="mono">${window.escapeHtml(k.dob)}</span> · ` : ""}${k.business_reg_number ? `Biz Reg: <span class="mono">${window.escapeHtml((k.business_reg_type || "REG").toUpperCase())} ${window.escapeHtml(k.business_reg_number)}</span> · ` : ""}Phone: <strong class="mono">${window.escapeHtml(k.phone)}</strong>${k.email ? ` · ${window.escapeHtml(k.email)}` : ""}
               </div>
             </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">${contactHtml}</div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <button type="button" class="btn btn-indigo btn-sm kyc-open-details-btn" data-user-id="${k.user_id}">View Full KYC</button>
+              ${contactHtml}
+            </div>
           </div>
 
           <div class="grid-4" style="background:var(--bg-canvas-alt); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px; align-items:center;">
@@ -846,8 +1201,9 @@
               )}</div>
             </div>
             <div>
-              <div class="kpi-label">Provider Reference</div>
-              <div class="mono" style="font-size:0.84rem;">${window.escapeHtml(k.provider_ref || "N/A")}</div>
+              <div class="kpi-label">Submitted / Ref</div>
+              <div class="mono" style="font-size:0.78rem;">${window.escapeHtml(k.submitted_at ? String(k.submitted_at).replace("T", " ").slice(0, 16) : "—")}</div>
+              <div class="mono" style="font-size:0.74rem; color:var(--text-muted);">${window.escapeHtml(k.provider_ref || "N/A")}</div>
             </div>
             ${photoProofBlock}
           </div>
@@ -860,10 +1216,13 @@
               : ""
           }
 
-          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; border-top:1px solid var(--border-subtle); padding-top:12px;">
-            <input type="text" id="kycNote_${k.user_id}" placeholder="Optional review note (e.g., ID & photo verified)" style="flex:1; min-width:220px;" />
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; border-top:1px solid var(--border-subtle); padding-top:12px;">
+            <input type="text" id="kycNote_${k.user_id}" placeholder="Optional review note or resubmission reason..." style="flex:1; min-width:200px;" />
             <button type="button" class="btn btn-emerald btn-sm kyc-decision-btn" data-user-id="${k.user_id}" data-decision="approved">
-              Approve &amp; Issue Verified Shield
+              Approve KYC
+            </button>
+            <button type="button" class="btn btn-call btn-sm kyc-decision-btn" data-user-id="${k.user_id}" data-decision="resubmission_requested">
+              Request Resubmission
             </button>
             <button type="button" class="btn btn-danger btn-sm kyc-decision-btn" data-user-id="${k.user_id}" data-decision="rejected">
               Reject KYC
@@ -872,6 +1231,10 @@
         </article>`;
       })
       .join("");
+
+    listEl.querySelectorAll(".kyc-open-details-btn").forEach((btn) => {
+      btn.addEventListener("click", () => openKycDetailsModal(Number(btn.dataset.userId)));
+    });
 
     listEl.querySelectorAll(".kyc-proof-thumb-el").forEach(async (imgEl) => {
       const url = imgEl.dataset.proofUrl;
@@ -914,15 +1277,21 @@
     });
   }
 
-  // --- USERS CONTROL RENDERER ---
+  // --- USERS CONTROL RENDERER (7 Filter Modes + Last Login + View as Customer) ---
   function renderUsersControl() {
     if (!overviewData) return;
     const listEl = document.getElementById("usersControlList");
     const q = (document.getElementById("userControlSearch")?.value || "").trim().toLowerCase();
     const users = (overviewData.users || []).filter((u) => {
-      if (activeRoleFilter !== "all" && u.role !== activeRoleFilter) return false;
+      if (activeRoleFilter === "student" && u.role !== "student") return false;
+      if (activeRoleFilter === "shopkeeper" && u.role !== "shopkeeper") return false;
+      if (activeRoleFilter === "verified" && !(u.kyc_verified && u.kyc_status === "verified")) return false;
+      if (activeRoleFilter === "pending_kyc" && u.kyc_status !== "pending") return false;
+      if (activeRoleFilter === "rejected_kyc" && !["rejected", "resubmission_requested"].includes(u.kyc_status)) return false;
+      if (activeRoleFilter === "suspended" && !u.account_suspended && !u.permanently_banned) return false;
       if (!q) return true;
       return (
+        String(u.id || "").includes(q) ||
         String(u.name || "").toLowerCase().includes(q) ||
         String(u.business_name || "").toLowerCase().includes(q) ||
         String(u.phone || "").toLowerCase().includes(q) ||
@@ -931,7 +1300,7 @@
     });
 
     if (!users.length) {
-      listEl.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No matching accounts.</p></div>`;
+      listEl.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No matching accounts for this filter.</p></div>`;
       return;
     }
 
@@ -944,34 +1313,51 @@
           `Hello ${u.name}, this is PocketShift Support.`
         );
         const isOwner = currentAdminRole === "owner";
+        const displayName = u.business_name ? `${u.business_name} (${u.name})` : u.name;
+        const regDate = u.created_at_iso ? String(u.created_at_iso).slice(0, 10) : String(u.created_at || "").slice(0, 10) || "—";
+        const lastLogin = u.last_login_at ? String(u.last_login_at).replace("T", " ").slice(0, 16) + " UTC" : "Never / Pre-tracking";
         const grantFreeBtn = isOwner
-          ? `<button type="button" class="btn btn-primary btn-sm grant-free-btn" data-user-id="${u.id}">Grant Free 365d Pass (₹0)</button>`
+          ? `<button type="button" class="btn btn-primary btn-sm grant-free-btn" data-user-id="${u.id}">Grant Free 365d Pass</button>`
           : "";
         const impersonateBtn = isOwner
-          ? `<button type="button" class="btn btn-indigo btn-sm impersonate-user-btn" data-user-id="${u.id}">Enter ${u.role === "shopkeeper" ? "Merchant" : "Student"} Portal</button>`
+          ? `<button type="button" class="btn btn-indigo btn-sm impersonate-user-btn" data-user-id="${u.id}" data-label="${window.escapeHtml(displayName)}">VIEW AS CUSTOMER</button>`
           : "";
+        const kycStatusCls =
+          u.kyc_status === "verified"
+            ? "verified"
+            : u.kyc_status === "pending"
+              ? "pending"
+              : u.kyc_status === "resubmission_requested"
+                ? "resubmission_requested"
+                : u.kyc_status === "rejected"
+                  ? "rejected"
+                  : "";
         return `
         <article class="item-card">
           <div class="item-header">
             <div>
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span class="mono" style="font-size:0.78rem; color:var(--text-muted);">#${u.id}</span>
                 <strong>${window.escapeHtml(u.name)}</strong>
                 ${u.business_name ? `<span style="color:var(--text-secondary); font-size:0.84rem;">(${window.escapeHtml(u.business_name)})</span>` : ""}
                 <span class="status-label brand">${u.role === "shopkeeper" ? "Merchant" : "Student"}</span>
                 ${vBadge}
+                <span class="status-label ${kycStatusCls}">KYC: ${window.escapeHtml(String(u.kyc_status || "not_submitted").replace(/_/g, " "))}</span>
                 ${u.subscription_waived_by_admin ? `<span class="status-label verified">Admin ₹0 Free Pass</span>` : ""}
-                ${u.account_suspended ? `<span class="status-label blocked">Suspended</span>` : ""}
+                ${u.account_suspended ? `<span class="status-label blocked">Suspended</span>` : `<span class="status-label active">Active</span>`}
               </div>
-              <div class="item-meta-line" style="margin-top:4px;">
+              <div class="item-meta-line" style="margin-top:6px;">
+                <span class="mono">${window.escapeHtml(u.email || "No email")}</span>
                 <span class="mono">${window.escapeHtml(u.phone)}</span>
-                <span>${window.escapeHtml(u.location || "")}</span>
+                <span>Joined: <strong class="mono">${window.escapeHtml(regDate)}</strong></span>
+                <span>Last login: <strong class="mono">${window.escapeHtml(lastLogin)}</strong></span>
                 <span>Wallet: <strong class="mono">₹${Number(u.wallet_balance || 0).toFixed(0)}</strong></span>
                 <span>Plan: <strong>${window.escapeHtml(u.subscription_status)}</strong></span>
-                <span>KYC: <strong>${window.escapeHtml(u.kyc_status)}</strong></span>
               </div>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
               ${impersonateBtn}
+              <button type="button" class="btn btn-outline btn-sm user-view-kyc-btn" data-user-id="${u.id}">View KYC</button>
               ${contactHtml}
               ${grantFreeBtn}
               <button type="button" class="btn ${u.account_suspended ? "btn-emerald" : "btn-danger"} btn-sm toggle-suspend-btn" data-user-id="${u.id}">
@@ -984,10 +1370,14 @@
       .join("");
 
     listEl.querySelectorAll(".impersonate-user-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        await impersonateUser({ user_id: Number(btn.dataset.userId) });
-        btn.disabled = false;
+      btn.addEventListener("click", () => {
+        openSupportReauthModal({ user_id: Number(btn.dataset.userId) }, btn.dataset.label);
+      });
+    });
+
+    listEl.querySelectorAll(".user-view-kyc-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openKycDetailsModal(Number(btn.dataset.userId));
       });
     });
 
@@ -1101,10 +1491,10 @@
       const badgeOpenSafety = document.getElementById("sidebarOpenSafety");
       if (badgeOpenSafety) badgeOpenSafety.textContent = String(s.open_safety_reports || 0);
       const totpBadge = document.getElementById("ownerTotpStatusBadge");
+      ownerTotpEnabled = Boolean(data.owner_totp_enabled);
       if (totpBadge) {
-        const enabled = Boolean(data.owner_totp_enabled);
-        totpBadge.textContent = enabled ? "2FA ENABLED" : "Not Enabled";
-        totpBadge.className = `status-label ${enabled ? "verified" : "pending"}`;
+        totpBadge.textContent = ownerTotpEnabled ? "2FA ENABLED" : "Not Enabled";
+        totpBadge.className = `status-label ${ownerTotpEnabled ? "verified" : "pending"}`;
       }
       applyRoleVisibility();
       updateDateRangeBadge();
@@ -1118,6 +1508,7 @@
         loadPendingPayments(),
         loadSafetyReports(),
         currentAdminRole === "owner" ? loadAuditLogs() : Promise.resolve(),
+        currentAdminRole === "owner" ? loadSupportSessions() : Promise.resolve(),
       ]);
       updateCloudStatusBanner();
       if (autoSync) {
@@ -1377,6 +1768,36 @@
     } catch {}
   }
 
+  // --- OWNER-ONLY SUPPORT SESSIONS HISTORY ---
+  async function loadSupportSessions() {
+    const tbody = document.getElementById("adminSupportSessionsBody");
+    if (!tbody || !adminToken || currentAdminRole !== "owner") return;
+    try {
+      const data = await apiFetch("/api/admin/support-sessions", { headers: authHeaders() });
+      const sessions = data.sessions || [];
+      if (!sessions.length) {
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:14px; color:var(--text-muted);">No read-only support sessions recorded yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = sessions
+        .map((s) => {
+          const stLabel = s.is_active ? "ACTIVE" : s.ended_at ? "ENDED" : "EXPIRED";
+          const stCls = s.is_active ? "pending" : "verified";
+          return `
+          <tr>
+            <td><strong>${window.escapeHtml(s.target_name || `User #${s.target_user_id}`)}</strong> <span class="mono" style="color:var(--text-muted);">#${s.target_user_id}</span></td>
+            <td><span class="status-label brand">${s.target_role === "shopkeeper" ? "Merchant" : "Student"}</span></td>
+            <td class="mono">${window.escapeHtml(s.admin_email || "—")}</td>
+            <td>${window.escapeHtml(s.reason || "—")}</td>
+            <td class="mono">${window.escapeHtml(String(s.started_at || "").replace("T", " ").slice(0, 19))}</td>
+            <td class="mono">${window.escapeHtml(String(s.ended_at || s.expires_at || "").replace("T", " ").slice(0, 19))}</td>
+            <td><span class="status-label ${stCls}">${stLabel}</span></td>
+          </tr>`;
+        })
+        .join("");
+    } catch {}
+  }
+
   async function updateCloudStatusBanner() {
     const metaEl = document.getElementById("cloudSyncMeta");
     if (!metaEl || !window.psFirebase) return;
@@ -1507,6 +1928,44 @@
     document.getElementById("refreshPendingPaymentsBtn")?.addEventListener("click", loadPendingPayments);
     document.getElementById("refreshSafetyReportsBtn")?.addEventListener("click", loadSafetyReports);
     document.getElementById("refreshAuditLogsBtn")?.addEventListener("click", loadAuditLogs);
+    document.getElementById("refreshSupportSessionsBtn")?.addEventListener("click", loadSupportSessions);
+    document.getElementById("refreshKycQueueBtn")?.addEventListener("click", loadOverview);
+
+    // KYC Management Search & Filters
+    document.getElementById("kycSearchInput")?.addEventListener("input", renderKycQueue);
+    document.getElementById("kycRoleFilter")?.addEventListener("change", (e) => {
+      activeKycRoleFilter = e.target.value || "all";
+      renderKycQueue();
+    });
+    document.querySelectorAll(".kyc-status-filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeKycStatusFilter = btn.dataset.status || "all";
+        document.querySelectorAll(".kyc-status-filter-btn").forEach((b) => {
+          b.classList.toggle("selected", b.dataset.status === activeKycStatusFilter);
+        });
+        renderKycQueue();
+      });
+    });
+
+    // Modals: KYC Details & Support Re-Auth
+    document.getElementById("closeKycDetailsBtn")?.addEventListener("click", () => {
+      document.getElementById("kycDetailsModal")?.classList.add("hidden");
+    });
+    document.getElementById("closeSupportReauthBtn")?.addEventListener("click", closeSupportReauthModal);
+    document.getElementById("cancelSupportReauthBtn")?.addEventListener("click", closeSupportReauthModal);
+    document.getElementById("confirmSupportReauthBtn")?.addEventListener("click", submitSupportSessionStart);
+    document.getElementById("supportAdminPasswordInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitSupportSessionStart();
+      }
+    });
+    document.getElementById("supportAdminTotpInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitSupportSessionStart();
+      }
+    });
 
     document.getElementById("setupOwnerTotpBtn")?.addEventListener("click", async () => {
       try {
@@ -1830,12 +2289,12 @@
       }
     });
 
-    // Users Control Filters & Quick Passwordless Portal Entry
+    // Users Control Filters (7 Modes) & Re-Authenticated View as Customer
     document.querySelectorAll(".user-filter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        activeRoleFilter = btn.dataset.role;
+        activeRoleFilter = btn.dataset.filter || btn.dataset.role || "all";
         document.querySelectorAll(".user-filter-btn").forEach((b) => {
-          b.classList.toggle("selected", b.dataset.role === activeRoleFilter);
+          b.classList.toggle("selected", (b.dataset.filter || b.dataset.role) === activeRoleFilter);
         });
         renderUsersControl();
       });
@@ -1850,13 +2309,10 @@
       const role = document.getElementById("adminQuickEnterRole")?.value || "any";
       const query = (document.getElementById("adminQuickEnterQuery")?.value || "").trim();
       if (!query) {
-        window.psToast("Enter a Student Name or Merchant Shop Name first.", "warning");
+        window.psToast("Enter a Student Name, Email, Phone, or Merchant Shop Name first.", "warning");
         return;
       }
-      const btn = document.getElementById("adminQuickEnterBtn");
-      if (btn) btn.disabled = true;
-      await impersonateUser({ query, role });
-      if (btn) btn.disabled = false;
+      openSupportReauthModal({ query, role }, query);
     }
 
     document.getElementById("adminQuickEnterBtn")?.addEventListener("click", handleQuickPortalEntry);

@@ -156,8 +156,12 @@
   function syncMerchantAdminBackLink() {
     const link = document.getElementById("merchantAdminBackToVaultLink");
     if (!link) return;
-    const active = sessionStorage.getItem("ps_admin_entry_active") === "1" && Boolean(token && currentUser);
+    const active = Boolean(window.psSupportSession?.isActive?.()) && Boolean(token && currentUser);
     link.classList.toggle("hidden", !active);
+    if (active) {
+      window.psSupportSession.mountBanner();
+      window.psSupportSession.disableMutationsUi();
+    }
   }
 
   const KYC_DOC_META = {
@@ -185,9 +189,12 @@
   };
 
   function authHeaders() {
+    const activeTok = window.psSupportSession?.isActive?.()
+      ? window.psSupportSession.getToken()
+      : token;
     return {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${activeTok}`,
     };
   }
 
@@ -372,6 +379,10 @@
     loadMerchantReports();
     loadMerchantWallet();
     loadKycStatus();
+    if (window.psSupportSession?.isActive?.()) {
+      window.psSupportSession.mountBanner();
+      setTimeout(() => window.psSupportSession?.disableMutationsUi?.(), 350);
+    }
   }
 
   function showAuth() {
@@ -385,36 +396,38 @@
   }
 
   async function restoreSession() {
-    // Check single-use Admin passwordless portal handoff code first
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const adminEntryCode = (params.get("admin_entry") || "").trim();
-      if (adminEntryCode) {
-        params.delete("admin_entry");
-        const cleanQuery = params.toString();
-        const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ""}${window.location.hash || ""}`;
-        window.history.replaceState({}, document.title, cleanUrl);
-        try {
-          const data = await apiFetch("/api/auth/admin-handoff-exchange", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ code: adminEntryCode, expected_role: "shopkeeper" }),
-          });
-          token = data.access_token;
-          localStorage.setItem(TOKEN_KEY, token);
-          sessionStorage.setItem("ps_admin_entry_active", "1");
-          currentUser = data.user;
+    // Check single-use read-only Admin Support Session code first (isolated in sessionStorage)
+    if (window.psSupportSession) {
+      try {
+        const exchanged = await window.psSupportSession.exchangeFromUrl("shopkeeper");
+        if (exchanged && exchanged.token) {
+          token = exchanged.token;
+          currentUser = exchanged.user;
           showDashboard();
           window.psToast(
-            `Admin entry active: signed in as ${currentUser.business_name || currentUser.name}`,
-            "success"
+            `Read-only Admin Support Session: viewing ${currentUser.business_name || currentUser.name}`,
+            "warning"
           );
           return;
-        } catch (err) {
-          window.psToast(err.message || "Admin entry link expired. Launch again from Admin Panel.", "error");
         }
+      } catch (err) {
+        window.psToast(err.message || "Support session link expired. Launch again from Admin Panel.", "error");
       }
-    } catch {}
+
+      if (window.psSupportSession.isActive()) {
+        token = window.psSupportSession.getToken();
+        try {
+          const data = await apiFetch("/api/auth/me", { headers: authHeaders() });
+          if (data.user?.role === "shopkeeper") {
+            currentUser = data.user;
+            showDashboard();
+            return;
+          }
+        } catch {}
+        window.psSupportSession.clear();
+        token = localStorage.getItem(TOKEN_KEY) || "";
+      }
+    }
 
     if (!token) {
       showAuth();
@@ -1316,13 +1329,14 @@
 
       const rejectedBox = document.getElementById("kycRejectedBox");
       if (rejectedBox) {
-        if (data.kyc_status === "rejected") {
+        if (data.kyc_status === "rejected" || data.kyc_status === "resubmission_requested") {
           rejectedBox.classList.remove("hidden");
           const rHint = document.getElementById("kycRejectedHint");
           if (rHint) {
             const note = chosenDoc?.review_note || data.user?.kyc_review_note || "";
+            const prefix = data.kyc_status === "resubmission_requested" ? "Resubmission requested" : "Reason";
             rHint.textContent = note
-              ? `Reason: ${note}. Please upload a clear, unedited photo of your valid ID above to resubmit.`
+              ? `${prefix}: ${note}. Please upload a clear, unedited photo of your valid ID above to resubmit.`
               : "Please upload a clear, unedited photo of your valid ID above to resubmit for admin review.";
           }
         } else {
@@ -1538,6 +1552,10 @@
 
     // Navigation & Drawer
     document.getElementById("logoutBtn").addEventListener("click", () => {
+      if (window.psSupportSession?.isActive?.()) {
+        window.psSupportSession.exitSession();
+        return;
+      }
       localStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem("ps_admin_entry_active");
       token = "";

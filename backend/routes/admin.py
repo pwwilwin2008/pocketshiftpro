@@ -69,9 +69,11 @@ from backend.helpers import (
     to_iso_z,
 )
 from backend.kyc import (
+    append_user_kyc_history,
     apply_admin_kyc_decision,
     create_empty_kyc_documents,
     has_kyc_photo_proof,
+    load_user_kyc_history,
     mask_aadhaar,
     mask_driving_license,
     mask_pan,
@@ -82,6 +84,7 @@ from backend.models import (
     AdminLoginLockout,
     AdminSettings,
     AdminSnapshotArchive,
+    AdminSupportSession,
     AdminTeamMember,
     FreeRegistrationPass,
     PaymentOrder,
@@ -94,9 +97,13 @@ from backend.models import (
 )
 from backend.routes.payments import _settle_order_for_user
 from backend.security import (
+    KYC_SIGNED_LINK_TTL_SECONDS,
+    SUPPORT_SESSION_TTL_SECONDS,
     build_totp_uri,
     create_admin_handoff_code,
     create_jwt_token,
+    create_signed_doc_token,
+    decode_jwt_token,
     decrypt_sensitive_value,
     encrypt_sensitive_value,
     generate_totp_secret,
@@ -105,6 +112,7 @@ from backend.security import (
     validate_password_strength,
     verify_firebase_id_token_via_rest,
     verify_password,
+    verify_signed_doc_token,
     verify_totp_code,
 )
 
@@ -460,8 +468,12 @@ def _build_admin_overview_payload(
                     float(u.upi_outgoing_monthly_volume or 0.0), 2
                 ),
                 "account_suspended": bool(u.account_suspended),
+                "permanently_banned": bool(u.permanently_banned),
+                "last_login_at": to_iso_z(getattr(u, "last_login_at", None)),
+                "kyc_history_count": len(load_user_kyc_history(u)),
                 "deleted_at": to_iso_z(u.deleted_at),
                 "created_at": format_date_time(u.created_at),
+                "created_at_iso": to_iso_z(u.created_at),
             }
         )
 
@@ -470,9 +482,11 @@ def _build_admin_overview_payload(
     def _kyc_rank(status: str) -> int:
         if status == "pending":
             return 0
-        if status == "rejected":
+        if status == "resubmission_requested":
             return 1
-        return 2
+        if status == "rejected":
+            return 2
+        return 3
 
     kyc_candidates = [
         u
@@ -1674,15 +1688,46 @@ def admin_overview(
     }
 
 
-@router.post("/impersonate")
-async def admin_impersonate(
+def _verify_owner_reauth(
+    db: Session,
+    admin: dict[str, str],
+    body: dict[str, Any],
+    ip: str,
+) -> None:
+    """Require Primary Owner password re-authentication (plus TOTP if enabled) before sensitive support sessions."""
+    admin_password = str(body.get("admin_password") or body.get("passcode") or "")
+    totp_code = str(body.get("totp_code") or "").strip()
+    if not admin_password:
+        raise HTTPException(
+            status_code=403,
+            detail="Administrator password re-authentication is required before entering a customer account.",
+        )
+    _check_admin_lockout(db, admin["email"])
+    settings = get_or_init_admin_settings(db)
+    pass_check = _verify_owner_passcode(settings, admin_password)
+    if not pass_check.get("ok"):
+        _record_admin_login_failure(db, admin["email"], ip)
+        raise HTTPException(status_code=403, detail="Invalid administrator password. Support session denied.")
+    totp_secret = _resolve_owner_totp_secret(settings)
+    if totp_secret:
+        if not verify_totp_code(totp_secret, totp_code):
+            _record_admin_login_failure(db, admin["email"], ip)
+            raise HTTPException(
+                status_code=403,
+                detail="Valid 6-digit authenticator (2FA) code is required to start a support session.",
+            )
+    _clear_admin_login_lockout(db, admin["email"])
+
+
+def _start_read_only_support_session(
     request: Request,
-    admin: dict[str, str] = Depends(require_primary_owner),
-    db: Session = Depends(get_db),
+    admin: dict[str, str],
+    body: dict[str, Any],
+    db: Session,
 ) -> Any:
-    """Owner-only portal impersonation. Every use is recorded in AdminAuditLog."""
     enforce_rate_limit(admin_rate_limiter, request, "admin vault authentication")
-    body = await read_json_body(request)
+    ip = client_ip(request)
+    _verify_owner_reauth(db, admin, body, ip)
 
     role_raw = str(body.get("role") or "any").strip().lower()
     role_filter: str | None = (
@@ -1699,7 +1744,7 @@ async def admin_impersonate(
         except (TypeError, ValueError):
             uid = -1
         found = db.get(User, uid) if uid >= 0 else None
-        if found and (not role_filter or found.role == role_filter):
+        if found and found.deleted_at is None and (not role_filter or found.role == role_filter):
             target_user = found
         if not target_user:
             raise HTTPException(
@@ -1714,7 +1759,7 @@ async def admin_impersonate(
             )
 
         q_lower = query.lower()
-        stmt = select(User)
+        stmt = select(User).where(User.deleted_at.is_(None))
         if role_filter:
             stmt = stmt.where(User.role == role_filter)
         candidates = db.scalars(stmt).all()
@@ -1763,10 +1808,33 @@ async def admin_impersonate(
 
         target_user = matches[0]
 
+    reason = str(body.get("reason") or "Authorized support troubleshooting").strip()[:300]
+    now_dt = datetime.now(timezone.utc)
+    exp_dt = now_dt + timedelta(seconds=SUPPORT_SESSION_TTL_SECONDS)
+    session_id = f"sup_{secrets.token_hex(16)}"
+
+    sess = AdminSupportSession(
+        id=session_id,
+        target_user_id=target_user.id,
+        target_role=target_user.role,
+        admin_email=admin["email"],
+        admin_role=admin["role"],
+        reason=reason,
+        read_only=True,
+        started_at=now_dt,
+        expires_at=exp_dt,
+        is_active=True,
+        ip_address=ip[:80],
+    )
+    db.add(sess)
+
     handoff_code = create_admin_handoff_code(
         user_id=target_user.id,
         role=target_user.role,
         admin_email=admin["email"],
+        ttl_seconds=60,
+        support_session_id=session_id,
+        read_only=True,
     )
     portal_path = "/shopkeeper/" if target_user.role == "shopkeeper" else "/student/"
     display_label = (
@@ -1779,25 +1847,155 @@ async def admin_impersonate(
         db=db,
         actor_email=admin["email"],
         actor_role=admin["role"],
-        action="impersonate_user",
+        action="support_session_start",
         target_user_id=target_user.id,
         target_label=f"{target_user.role}:{display_label}",
-        ip_address=client_ip(request),
-        details=f"Issued single-use handoff link for user #{target_user.id}",
+        ip_address=ip,
+        details={"session_id": session_id, "read_only": True, "reason": reason, "expires_at": to_iso_z(exp_dt)},
     )
     db.commit()
 
     return {
         "message": (
-            f"Admin access ready for "
+            f"Read-only support session started for "
             f"{'Merchant' if target_user.role == 'shopkeeper' else 'Student'} "
-            f'"{display_label}" (logged to audit trail).'
+            f'"{display_label}" (expires in 20 min, audited).'
         ),
         "handoff_code": handoff_code,
-        "portal_url": f"{portal_path}?admin_entry={quote(handoff_code, safe='')}",
+        "portal_url": f"{portal_path}?support_code={quote(handoff_code, safe='')}",
         "role": target_user.role,
+        "read_only": True,
+        "support_session": {
+            "id": session_id,
+            "target_user_id": target_user.id,
+            "target_role": target_user.role,
+            "target_name": display_label,
+            "admin_email": admin["email"],
+            "reason": reason,
+            "read_only": True,
+            "started_at": to_iso_z(now_dt),
+            "expires_at": to_iso_z(exp_dt),
+        },
         "user": serialize_user(target_user),
     }
+
+
+@router.post("/support-sessions/start")
+async def admin_start_support_session(
+    request: Request,
+    admin: dict[str, str] = Depends(require_primary_owner),
+    db: Session = Depends(get_db),
+) -> Any:
+    """Start a temporary, read-only, re-authenticated, audited 'View as Customer' support session."""
+    body = await read_json_body(request)
+    return _start_read_only_support_session(request, admin, body, db)
+
+
+@router.get("/support-sessions")
+def admin_list_support_sessions(
+    _admin: dict[str, str] = Depends(require_primary_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rows = db.scalars(
+        select(AdminSupportSession).order_by(desc(AdminSupportSession.started_at)).limit(50)
+    ).all()
+    items = []
+    for s in rows:
+        u = db.get(User, s.target_user_id)
+        items.append(
+            {
+                "id": s.id,
+                "target_user_id": s.target_user_id,
+                "target_name": (u.business_name or u.name) if u else f"User #{s.target_user_id}",
+                "target_role": s.target_role,
+                "admin_email": s.admin_email,
+                "reason": s.reason,
+                "read_only": bool(s.read_only),
+                "is_active": bool(s.is_active),
+                "started_at": format_date_time(s.started_at),
+                "expires_at": format_date_time(s.expires_at),
+                "ended_at": format_date_time(s.ended_at) if s.ended_at else None,
+                "ip_address": s.ip_address,
+            }
+        )
+    return {"sessions": items}
+
+
+@router.post("/impersonate")
+async def admin_impersonate(
+    request: Request,
+    admin: dict[str, str] = Depends(require_primary_owner),
+    db: Session = Depends(get_db),
+) -> Any:
+    """Legacy route hardened to require re-authentication and launch a read-only support session."""
+    body = await read_json_body(request)
+    return _start_read_only_support_session(request, admin, body, db)
+
+
+@router.get("/customers")
+def admin_list_customers(
+    q: str = Query(default=""),
+    role: str = Query(default="all"),
+    kyc_status: str = Query(default="all"),
+    verified: str = Query(default="all"),
+    suspended: str = Query(default="all"),
+    _admin: dict[str, str] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Filterable Customer Management directory with last_login_at and KYC status."""
+    stmt = select(User).where(User.deleted_at.is_(None)).order_by(desc(User.id))
+    role_clean = role.strip().lower()
+    if role_clean in ("student", "shopkeeper"):
+        stmt = stmt.where(User.role == role_clean)
+    kyc_clean = kyc_status.strip().lower()
+    if kyc_clean in ("pending", "verified", "rejected", "resubmission_requested", "not_submitted"):
+        stmt = stmt.where(User.kyc_status == kyc_clean)
+    if verified.strip().lower() in ("true", "1", "yes"):
+        stmt = stmt.where(User.kyc_verified.is_(True), User.kyc_status == "verified")
+    if suspended.strip().lower() in ("true", "1", "yes"):
+        stmt = stmt.where(User.account_suspended.is_(True))
+    elif suspended.strip().lower() in ("false", "0", "no"):
+        stmt = stmt.where(User.account_suspended.is_(False))
+
+    rows = db.scalars(stmt).all()
+    q_low = q.strip().lower()
+    items = []
+    for u in rows:
+        if q_low and not (
+            q_low in str(u.id)
+            or q_low in str(u.name or "").lower()
+            or q_low in str(u.business_name or "").lower()
+            or q_low in str(u.email or "").lower()
+            or q_low in str(u.phone or "").lower()
+            or q_low in str(u.location or "").lower()
+        ):
+            continue
+        sub = evaluate_subscription(
+            u.role, u.subscription_started_at, u.subscription_expires_at, u.subscription_plan
+        )
+        items.append(
+            {
+                "id": u.id,
+                "role": u.role,
+                "name": u.name,
+                "business_name": u.business_name,
+                "email": u.email,
+                "phone": u.phone,
+                "location": u.location,
+                "kyc_status": u.kyc_status,
+                "kyc_verified": bool(u.kyc_verified and u.kyc_status == "verified"),
+                "account_suspended": bool(u.account_suspended),
+                "permanently_banned": bool(u.permanently_banned),
+                "wallet_balance": round(float(u.wallet_balance or 0.0), 2),
+                "subscription_status": sub["subscription_status"],
+                "subscription_waived_by_admin": bool(u.subscription_waived_by_admin),
+                "created_at": format_date_time(u.created_at),
+                "last_login_at": format_date_time(getattr(u, "last_login_at", None))
+                if getattr(u, "last_login_at", None)
+                else None,
+            }
+        )
+    return {"customers": items, "count": len(items)}
 
 
 @router.post("/team/add")
@@ -1894,80 +2092,361 @@ def admin_team_delete(
     return {"message": f"Revoked Admin Panel access for {clean}."}
 
 
-@router.get("/kyc/{user_id}/proof-image")
-def admin_kyc_proof_image(
+def _resolve_kyc_doc_actor(
+    request: Request,
+    db: Session,
     user_id: int,
-    _admin: dict[str, str] = Depends(get_current_admin),
-    db: Session = Depends(get_db),
+    doc_kind: str,
+    sig: str | None,
+    download: bool,
+) -> dict[str, str]:
+    """Authorize private KYC document access via Bearer admin JWT OR short-lived HMAC signed URL."""
+    if sig:
+        payload = verify_signed_doc_token(sig, user_id, doc_kind, require_download=download)
+        if not payload:
+            raise HTTPException(
+                status_code=403,
+                detail="Signed document link is invalid, expired, or not authorized for this action.",
+            )
+        adm_email = str(payload.get("adm") or "").strip().lower()
+        adm_role = resolve_admin_role(db, adm_email)
+        if not adm_role:
+            raise HTTPException(status_code=403, detail="Signer is no longer an authorized administrator.")
+        return {"email": adm_email, "role": adm_role, "via": "signed_link"}
+
+    auth_hdr = request.headers.get("authorization", "")
+    if not auth_hdr.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Admin authentication or valid signed link required.")
+    payload = decode_jwt_token(auth_hdr[7:].strip())
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired Admin Panel session.")
+    email = str(payload.get("sub") or "").strip().lower()
+    adm_role = resolve_admin_role(db, email)
+    if payload.get("scope") != "owner_admin_vault" or not adm_role:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: KYC identity documents are restricted to authorized administrators.",
+        )
+    return {"email": email, "role": adm_role, "via": "bearer"}
+
+
+def _serve_audited_kyc_document(
+    request: Request,
+    db: Session,
+    user_id: int,
+    doc_kind: str,
+    sig: str | None,
+    download: bool,
 ) -> Response:
+    actor = _resolve_kyc_doc_actor(request, db, user_id, doc_kind, sig, download)
     user = db.get(User, user_id)
-    if not user or not user.kyc_photo_proof_file:
-        raise HTTPException(status_code=404, detail="KYC photo proof not found for this user.")
-    loaded = read_kyc_photo_proof(
-        user.kyc_photo_proof_file,
-        user.kyc_photo_proof_mime or "image/jpeg",
-    )
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    if doc_kind == "front":
+        fname = user.kyc_photo_proof_file
+        mime = user.kyc_photo_proof_mime or "image/jpeg"
+        not_found = "KYC photo proof not found for this user."
+    elif doc_kind == "back":
+        fname = getattr(user, "kyc_back_photo_proof_file", None)
+        mime = getattr(user, "kyc_back_photo_proof_mime", None) or "image/jpeg"
+        not_found = "Back-side KYC photo proof not found for this user."
+    else:
+        fname = getattr(user, "business_proof_file", None)
+        mime = getattr(user, "business_proof_mime", None) or "image/jpeg"
+        not_found = "Business proof document not found for this merchant."
+
+    if not fname:
+        raise HTTPException(status_code=404, detail=not_found)
+    loaded = read_kyc_photo_proof(fname, mime)
     if not loaded:
-        raise HTTPException(status_code=404, detail="KYC photo proof file is unavailable.")
+        raise HTTPException(status_code=404, detail="KYC document file is unavailable.")
     raw_bytes, proof_mime = loaded
+    ext = "png" if "png" in (proof_mime or mime) else ("webp" if "webp" in (proof_mime or mime) else "jpg")
+    dl_name = f"pocketshift_kyc_u{user.id}_{doc_kind}.{ext}"
+
+    log_admin_audit(
+        db,
+        actor_email=actor["email"],
+        actor_role=actor["role"],
+        action="kyc_doc_download" if download else "kyc_doc_view",
+        target_user_id=user.id,
+        target_label=f"{user.role}:{user.business_name or user.name} ({doc_kind})",
+        ip_address=client_ip(request),
+        details={"doc_kind": doc_kind, "download": bool(download), "via": actor["via"]},
+    )
+    db.commit()
+
+    disposition = f'attachment; filename="{dl_name}"' if download else f'inline; filename="{dl_name}"'
     return Response(
         content=raw_bytes,
-        media_type=proof_mime or user.kyc_photo_proof_mime or "image/jpeg",
+        media_type=proof_mime or mime,
         headers={
             "Cache-Control": "no-store, private",
             "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Disposition": disposition,
         },
     )
+
+
+def _build_signed_doc_urls(user_id: int, doc_kind: str, admin_email: str) -> dict[str, str]:
+    route_map = {
+        "front": f"/api/admin/kyc/{user_id}/proof-image",
+        "back": f"/api/admin/kyc/{user_id}/back-proof-image",
+        "business": f"/api/admin/kyc/{user_id}/business-proof-image",
+    }
+    base = route_map[doc_kind]
+    view_tok = create_signed_doc_token(user_id, doc_kind, admin_email, KYC_SIGNED_LINK_TTL_SECONDS, download=False)
+    dl_tok = create_signed_doc_token(user_id, doc_kind, admin_email, KYC_SIGNED_LINK_TTL_SECONDS, download=True)
+    return {
+        "view_url": f"{base}?sig={quote(view_tok, safe='')}",
+        "download_url": f"{base}?download=1&sig={quote(dl_tok, safe='')}",
+    }
+
+
+@router.get("/kyc/records")
+def admin_kyc_records(
+    q: str = Query(default=""),
+    role: str = Query(default="all"),
+    status: str = Query(default="all"),
+    _admin: dict[str, str] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Search and filter KYC records across students and merchants."""
+    stmt = select(User).where(User.deleted_at.is_(None))
+    role_clean = role.strip().lower()
+    if role_clean in ("student", "shopkeeper"):
+        stmt = stmt.where(User.role == role_clean)
+    status_clean = status.strip().lower()
+    if status_clean in ("pending", "verified", "rejected", "resubmission_requested"):
+        stmt = stmt.where(User.kyc_status == status_clean)
+    rows = db.scalars(stmt).all()
+    q_low = q.strip().lower()
+    rank = {"pending": 0, "resubmission_requested": 1, "rejected": 2, "verified": 3}
+    items = []
+    for u in rows:
+        if u.kyc_status == "not_submitted" and not u.kyc_selected_doc_type:
+            continue
+        if q_low and not (
+            q_low in str(u.id)
+            or q_low in str(u.name or "").lower()
+            or q_low in str(u.business_name or "").lower()
+            or q_low in str(u.phone or "").lower()
+            or q_low in str(u.email or "").lower()
+            or q_low in str(u.kyc_masked_number or "").lower()
+        ):
+            continue
+        kyc_info = _resolve_user_kyc_summary(u)
+        items.append(
+            {
+                "user_id": u.id,
+                "user_name": u.name,
+                "business_name": u.business_name,
+                "role": u.role,
+                "phone": u.phone,
+                "email": u.email,
+                "dob": getattr(u, "dob", None),
+                "location": u.location,
+                "doc_type": kyc_info["docType"] or "aadhaar",
+                "masked_number": kyc_info["maskedNumber"] or "N/A",
+                "has_photo_proof": has_kyc_photo_proof(u.kyc_photo_proof_file),
+                "has_back_photo_proof": has_kyc_photo_proof(getattr(u, "kyc_back_photo_proof_file", None)),
+                "has_business_proof": has_kyc_photo_proof(getattr(u, "business_proof_file", None)),
+                "status": u.kyc_status,
+                "submitted_at": to_iso_z(u.kyc_submitted_at),
+                "reviewed_by": u.kyc_reviewed_by,
+                "review_note": u.kyc_review_note,
+                "history_count": len(load_user_kyc_history(u)),
+            }
+        )
+    items.sort(key=lambda r: (rank.get(r["status"], 4), -int(r["user_id"])))
+    return {"records": items, "count": len(items)}
+
+
+@router.get("/kyc/{user_id}/details")
+def admin_kyc_details(
+    user_id: int,
+    request: Request,
+    admin: dict[str, str] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return complete authorized KYC profile with masked ID by default, short-lived signed doc links, and history."""
+    user = db.get(User, user_id)
+    if not user or user.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    kyc_info = _resolve_user_kyc_summary(user)
+    has_front = has_kyc_photo_proof(user.kyc_photo_proof_file)
+    has_back = has_kyc_photo_proof(getattr(user, "kyc_back_photo_proof_file", None))
+    has_biz = has_kyc_photo_proof(getattr(user, "business_proof_file", None))
+
+    front_links = _build_signed_doc_urls(user.id, "front", admin["email"]) if has_front else None
+    back_links = _build_signed_doc_urls(user.id, "back", admin["email"]) if has_back else None
+    biz_links = _build_signed_doc_urls(user.id, "business", admin["email"]) if has_biz else None
+
+    history = load_user_kyc_history(user)
+    can_reveal = bool(user.kyc_original_number_enc and user.kyc_original_number_enc.startswith("enc2$"))
+
+    log_admin_audit(
+        db,
+        actor_email=admin["email"],
+        actor_role=admin["role"],
+        action="kyc_view_details",
+        target_user_id=user.id,
+        target_label=f"{user.role}:{user.business_name or user.name}",
+        ip_address=client_ip(request),
+        details={"status": user.kyc_status, "has_front": has_front, "has_back": has_back, "has_biz": has_biz},
+    )
+    db.commit()
+
+    return {
+        "user_id": user.id,
+        "role": user.role,
+        "full_name": user.name,
+        "business_name": user.business_name,
+        "business_reg_type": getattr(user, "business_reg_type", None),
+        "business_reg_number": getattr(user, "business_reg_number", None),
+        "dob": getattr(user, "dob", None),
+        "email": user.email,
+        "phone": user.phone,
+        "address": user.location,
+        "doc_type": kyc_info["docType"] or "not_submitted",
+        "masked_number": kyc_info["maskedNumber"] or "N/A",
+        "can_reveal_full_id": can_reveal,
+        "has_profile_photo": False,
+        "has_front_photo": has_front,
+        "front_photo": front_links,
+        "has_back_photo": has_back,
+        "back_photo": back_links,
+        "has_business_proof": has_biz,
+        "business_proof": biz_links,
+        "signed_link_ttl_seconds": KYC_SIGNED_LINK_TTL_SECONDS,
+        "status": user.kyc_status,
+        "kyc_verified": bool(user.kyc_verified and user.kyc_status == "verified"),
+        "provider_ref": user.kyc_provider_ref,
+        "submitted_at": to_iso_z(user.kyc_submitted_at),
+        "verified_at": to_iso_z(user.kyc_verified_at),
+        "reviewed_by": user.kyc_reviewed_by,
+        "review_note": user.kyc_review_note,
+        "history": list(reversed(history)),
+    }
+
+
+@router.post("/kyc/{user_id}/reveal-id")
+async def admin_kyc_reveal_id(
+    user_id: int,
+    request: Request,
+    admin: dict[str, str] = Depends(require_primary_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Audited reveal of lawfully retained encrypted ID number (never returned by default)."""
+    user = db.get(User, user_id)
+    if not user or user.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    body = await read_json_body(request)
+    reason = str(body.get("reason") or "Compliance verification review").strip()[:240]
+
+    decrypted = decrypt_sensitive_value(user.kyc_original_number_enc) if user.kyc_original_number_enc else None
+    log_admin_audit(
+        db,
+        actor_email=admin["email"],
+        actor_role=admin["role"],
+        action="kyc_reveal_id",
+        target_user_id=user.id,
+        target_label=f"{user.role}:{user.business_name or user.name}",
+        ip_address=client_ip(request),
+        details={"reason": reason, "available": bool(decrypted)},
+    )
+    db.commit()
+
+    if not decrypted:
+        return {
+            "available": False,
+            "masked_number": user.kyc_masked_number or "N/A",
+            "message": "Full ID number is not retained under data-minimization policy; inspect the private ID photo for authorized verification.",
+        }
+    return {
+        "available": True,
+        "doc_type": user.kyc_selected_doc_type,
+        "full_number": decrypted,
+        "masked_number": user.kyc_masked_number,
+        "message": "Full ID number revealed and logged to the security audit trail.",
+    }
+
+
+@router.post("/kyc/{user_id}/note")
+async def admin_kyc_add_note(
+    user_id: int,
+    request: Request,
+    admin: dict[str, str] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Add an internal admin review note to a KYC record and its history."""
+    user = db.get(User, user_id)
+    if not user or user.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    body = await read_json_body(request)
+    note = str(body.get("note") or "").strip()[:300]
+    if not note:
+        raise HTTPException(status_code=400, detail="Enter an internal review note first.")
+
+    user.kyc_review_note = note
+    user.kyc_reviewed_by = admin["email"]
+    history = append_user_kyc_history(
+        user,
+        event="internal_note",
+        actor=admin["email"],
+        status=user.kyc_status,
+        doc_type=user.kyc_selected_doc_type,
+        masked_number=user.kyc_masked_number,
+        note=note,
+    )
+    log_admin_audit(
+        db,
+        actor_email=admin["email"],
+        actor_role=admin["role"],
+        action="kyc_internal_note",
+        target_user_id=user.id,
+        target_label=f"{user.role}:{user.business_name or user.name}",
+        ip_address=client_ip(request),
+        details=note,
+    )
+    db.commit()
+    return {"message": "Internal review note saved.", "history": list(reversed(history))}
+
+
+@router.get("/kyc/{user_id}/proof-image")
+def admin_kyc_proof_image(
+    user_id: int,
+    request: Request,
+    sig: str | None = Query(default=None),
+    download: int = Query(default=0),
+    db: Session = Depends(get_db),
+) -> Response:
+    return _serve_audited_kyc_document(request, db, user_id, "front", sig, bool(download))
 
 
 @router.get("/kyc/{user_id}/back-proof-image")
 def admin_kyc_back_proof_image(
     user_id: int,
-    _admin: dict[str, str] = Depends(get_current_admin),
+    request: Request,
+    sig: str | None = Query(default=None),
+    download: int = Query(default=0),
     db: Session = Depends(get_db),
 ) -> Response:
-    user = db.get(User, user_id)
-    fname = getattr(user, "kyc_back_photo_proof_file", None) if user else None
-    if not user or not fname:
-        raise HTTPException(status_code=404, detail="Back-side KYC photo proof not found for this user.")
-    mime = getattr(user, "kyc_back_photo_proof_mime", None) or "image/jpeg"
-    loaded = read_kyc_photo_proof(fname, mime)
-    if not loaded:
-        raise HTTPException(status_code=404, detail="Back-side KYC photo proof file is unavailable.")
-    raw_bytes, proof_mime = loaded
-    return Response(
-        content=raw_bytes,
-        media_type=proof_mime or mime,
-        headers={
-            "Cache-Control": "no-store, private",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    return _serve_audited_kyc_document(request, db, user_id, "back", sig, bool(download))
 
 
 @router.get("/kyc/{user_id}/business-proof-image")
 def admin_kyc_business_proof_image(
     user_id: int,
-    _admin: dict[str, str] = Depends(get_current_admin),
+    request: Request,
+    sig: str | None = Query(default=None),
+    download: int = Query(default=0),
     db: Session = Depends(get_db),
 ) -> Response:
-    user = db.get(User, user_id)
-    fname = getattr(user, "business_proof_file", None) if user else None
-    if not user or not fname:
-        raise HTTPException(status_code=404, detail="Business proof document not found for this merchant.")
-    mime = getattr(user, "business_proof_mime", None) or "image/jpeg"
-    loaded = read_kyc_photo_proof(fname, mime)
-    if not loaded:
-        raise HTTPException(status_code=404, detail="Business proof file is unavailable.")
-    raw_bytes, proof_mime = loaded
-    return Response(
-        content=raw_bytes,
-        media_type=proof_mime or mime,
-        headers={
-            "Cache-Control": "no-store, private",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    return _serve_audited_kyc_document(request, db, user_id, "business", sig, bool(download))
 
 
 @router.post("/kyc/{user_id}/decision")
@@ -1983,8 +2462,11 @@ async def admin_kyc_decision(
 
     body = await read_json_body(request)
     decision = str(body.get("decision") or "").strip().lower()
-    if decision not in ("approved", "rejected"):
-        raise HTTPException(status_code=400, detail="Decision must be 'approved' or 'rejected'.")
+    if decision not in ("approved", "rejected", "resubmission_requested"):
+        raise HTTPException(
+            status_code=400,
+            detail="Decision must be 'approved', 'rejected', or 'resubmission_requested'.",
+        )
 
     note = str(body.get("note") or "").strip()[:300]
     apply_admin_kyc_decision(user, decision, admin["email"], note)
@@ -1994,20 +2476,22 @@ async def admin_kyc_decision(
         admin["role"],
         f"kyc_{decision}",
         target_user_id=user.id,
-        target_label=user.name,
+        target_label=user.business_name or user.name,
         ip_address=client_ip(request),
         details=note,
     )
     db.commit()
     db.refresh(user)
 
+    msg_map = {
+        "approved": f"KYC Approved for {user.name}! Verified Shield Badge is now active.",
+        "resubmission_requested": f"Resubmission requested for {user.name}. User will be prompted to upload clearer photos.",
+        "rejected": f"KYC Rejected for {user.name}. User has been notified to re-submit.",
+    }
     return {
-        "message": (
-            f"KYC Approved for {user.name}! Verified Shield Badge is now active."
-            if decision == "approved"
-            else f"KYC Rejected for {user.name}. User has been notified to re-submit."
-        ),
+        "message": msg_map[decision],
         "user": serialize_user(user),
+        "history": list(reversed(load_user_kyc_history(user))),
     }
 
 

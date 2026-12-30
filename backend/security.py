@@ -338,12 +338,90 @@ class SlidingWindowRateLimiter:
             return True, 0
 
 
-# --- Single-use 60-second Admin Handoff Codes (passwordless admin portal entry) ---
+SUPPORT_SESSION_TTL_SECONDS = 20 * 60
+KYC_SIGNED_LINK_TTL_SECONDS = 120
+
+
+def create_signed_doc_token(
+    user_id: int,
+    doc_kind: str,
+    admin_email: str,
+    expires_seconds: int = KYC_SIGNED_LINK_TTL_SECONDS,
+    download: bool = False,
+) -> str:
+    """Create a short-lived HMAC-SHA256 signed token for private KYC document viewing/downloading."""
+    clean_kind = str(doc_kind or "").strip().lower()
+    if clean_kind not in ("front", "back", "business"):
+        raise ValueError("Invalid document kind.")
+    ttl = max(30, min(600, int(expires_seconds)))
+    payload = {
+        "uid": int(user_id),
+        "kind": clean_kind,
+        "adm": str(admin_email or "").strip().lower()[:160],
+        "dl": bool(download),
+        "exp": int(time.time()) + ttl,
+        "n": secrets.token_hex(6),
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    key = hashlib.sha256(f"{resolve_server_secret()}:kyc-doc-link-v1".encode("utf-8")).digest()
+    sig = hmac.new(key, b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def verify_signed_doc_token(
+    token: str | None,
+    expected_user_id: int,
+    expected_doc_kind: str,
+    require_download: bool = False,
+) -> dict[str, Any] | None:
+    """Verify a short-lived signed KYC document token (expiry, HMAC, user ID, doc kind, download scope)."""
+    clean = str(token or "").strip()
+    if not clean or "." not in clean:
+        return None
+    parts = clean.split(".", 1)
+    if len(parts) != 2:
+        return None
+    b64, sig = parts
+    if not b64 or not sig or not re.fullmatch(r"[a-f0-9]{64}", sig):
+        return None
+    try:
+        key = hashlib.sha256(f"{resolve_server_secret()}:kyc-doc-link-v1".encode("utf-8")).digest()
+        expected_sig = hmac.new(key, b64.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected_sig):
+            return None
+        padding = "=" * ((4 - len(b64) % 4) % 4)
+        payload = json.loads(base64.urlsafe_b64decode((b64 + padding).encode("ascii")).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        if int(payload.get("exp") or 0) <= int(time.time()):
+            return None
+        if int(payload.get("uid") or -1) != int(expected_user_id):
+            return None
+        if str(payload.get("kind") or "").lower() != str(expected_doc_kind or "").lower():
+            return None
+        if require_download and not bool(payload.get("dl")):
+            return None
+        if not str(payload.get("adm") or "").strip():
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+# --- Single-use 60-second Admin Handoff & Support Session Codes ---
 _HANDOFF_LOCK = threading.Lock()
 _ADMIN_HANDOFF_CODES: dict[str, dict[str, Any]] = {}
 
 
-def create_admin_handoff_code(user_id: int, role: str, admin_email: str, ttl_seconds: int = 60) -> str:
+def create_admin_handoff_code(
+    user_id: int,
+    role: str,
+    admin_email: str,
+    ttl_seconds: int = 60,
+    support_session_id: str | None = None,
+    read_only: bool = True,
+) -> str:
     now = time.time()
     code = secrets.token_hex(24)
     with _HANDOFF_LOCK:
@@ -355,6 +433,8 @@ def create_admin_handoff_code(user_id: int, role: str, admin_email: str, ttl_sec
             "user_id": int(user_id),
             "role": role,
             "admin_email": admin_email,
+            "support_session_id": support_session_id,
+            "read_only": bool(read_only),
             "expires_at": now + ttl_seconds,
         }
     return code
@@ -373,6 +453,7 @@ def consume_admin_handoff_code(code: str, expected_role: str | None = None) -> d
     if expected_role and rec["role"] != expected_role:
         return None
     return rec
+
 
 
 def load_firebase_web_api_key() -> str | None:

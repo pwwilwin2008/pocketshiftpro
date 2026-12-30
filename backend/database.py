@@ -99,6 +99,8 @@ def _ensure_missing_columns() -> None:
             ("business_reg_number", "VARCHAR(80)"),
             ("business_proof_file", "VARCHAR(255)"),
             ("business_proof_mime", "VARCHAR(64)"),
+            ("kyc_history_json", "TEXT"),
+            ("last_login_at", "TIMESTAMP"),
             ("deleted_at", "TIMESTAMP"),
         ],
         "shifts": [

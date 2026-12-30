@@ -177,7 +177,7 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
         self.assertIn("AdminLoginLockout", src)
         # Impersonate is owner-only and audited
         self.assertIn("require_primary_owner", src)
-        self.assertIn('action="impersonate_user"', src)
+        self.assertIn('action="support_session_start"', src)
         self.assertIn("log_admin_audit", src)
         # Manual UTR approval calls _settle_order_for_user
         self.assertIn("_settle_order_for_user", src)
@@ -852,18 +852,26 @@ class TestPocketShiftFastApiIntegration(unittest.TestCase):
         )
         self.assertEqual(team_imp.status_code, 403)
 
-        # Owner allowed impersonation and recorded in audit log
-        owner_imp = self.client.post(
+        # Owner impersonation now requires re-auth password and logs support_session_start
+        owner_imp_no_pw = self.client.post(
             "/api/admin/impersonate",
             headers=owner_hdr,
             json={"user_id": stu["user"]["id"]},
         )
+        self.assertEqual(owner_imp_no_pw.status_code, 403)
+
+        owner_imp = self.client.post(
+            "/api/admin/impersonate",
+            headers=owner_hdr,
+            json={"user_id": stu["user"]["id"], "admin_password": "OwnerStrongPass123!"},
+        )
         self.assertEqual(owner_imp.status_code, 200)
+        self.assertTrue(owner_imp.json().get("read_only"))
         logs_r = self.client.get("/api/admin/audit-logs", headers=owner_hdr)
         self.assertEqual(logs_r.status_code, 200)
         self.assertTrue(
             any(
-                l["action"] == "impersonate_user" and l["target_user_id"] == stu["user"]["id"]
+                l["action"] == "support_session_start" and l["target_user_id"] == stu["user"]["id"]
                 for l in logs_r.json()["logs"]
             )
         )
@@ -887,6 +895,219 @@ class TestPocketShiftFastApiIntegration(unittest.TestCase):
             },
         )
         self.assertEqual(locked_r.status_code, 429)
+
+
+    def test_04_advanced_admin_kyc_and_readonly_support_session(self):
+        owner_tok = self._login_owner()
+        owner_hdr = {"Authorization": f"Bearer {owner_tok}"}
+        stu = self._register_student("9000000010", "kycstu@test.com", "Kyc Student")
+        merch = self._register_merchant("9111111110", "kycmerch@test.com", "Kyc Shop")
+        stu_hdr = {"Authorization": f"Bearer {stu['access_token']}"}
+        merch_hdr = {"Authorization": f"Bearer {merch['access_token']}"}
+
+        # Unauthorized student & merchant cannot access admin KYC or customer endpoints
+        self.assertEqual(self.client.get(f"/api/admin/kyc/{stu['user']['id']}/details", headers=stu_hdr).status_code, 401)
+        self.assertEqual(self.client.get(f"/api/admin/kyc/{merch['user']['id']}/details", headers=merch_hdr).status_code, 401)
+        self.assertEqual(self.client.get(f"/api/admin/kyc/{stu['user']['id']}/proof-image").status_code, 401)
+        self.assertEqual(self.client.get("/api/admin/customers", headers=stu_hdr).status_code, 401)
+
+        # Admin views student & merchant complete KYC details
+        sd = self.client.get(f"/api/admin/kyc/{stu['user']['id']}/details", headers=owner_hdr)
+        md = self.client.get(f"/api/admin/kyc/{merch['user']['id']}/details", headers=owner_hdr)
+        self.assertEqual(sd.status_code, 200, sd.text)
+        self.assertEqual(md.status_code, 200, md.text)
+        self.assertEqual(sd.json()["full_name"], "Kyc Student")
+        self.assertEqual(md.json()["business_name"], "Kyc Shop")
+
+        # Internal note, request resubmission, reject, and approve
+        n_r = self.client.post(f"/api/admin/kyc/{stu['user']['id']}/note", headers=owner_hdr, json={"note": "Checked details"})
+        self.assertEqual(n_r.status_code, 200)
+        resub_r = self.client.post(f"/api/admin/kyc/{stu['user']['id']}/decision", headers=owner_hdr, json={"decision": "resubmission_requested", "note": "Blurry ID"})
+        self.assertEqual(resub_r.status_code, 200)
+        rej_r = self.client.post(f"/api/admin/kyc/{stu['user']['id']}/decision", headers=owner_hdr, json={"decision": "rejected", "note": "Mismatch"})
+        self.assertEqual(rej_r.status_code, 200)
+        app_r = self.client.post(f"/api/admin/kyc/{stu['user']['id']}/decision", headers=owner_hdr, json={"decision": "approved", "note": "Verified OK"})
+        self.assertEqual(app_r.status_code, 200)
+
+        # Reveal ID is owner-only and audited
+        rev_r = self.client.post(f"/api/admin/kyc/{stu['user']['id']}/reveal-id", headers=owner_hdr, json={"reason": "Audit check"})
+        self.assertEqual(rev_r.status_code, 200)
+
+        # View as Customer (student + merchant): start -> exchange -> GET /api/auth/me works -> mutating POST returns 403 -> exit
+        for target, role in ((stu, "student"), (merch, "shopkeeper")):
+            start_r = self.client.post(
+                "/api/admin/support-sessions/start",
+                headers=owner_hdr,
+                json={"user_id": target["user"]["id"], "admin_password": "OwnerStrongPass123!", "reason": "QA check"},
+            )
+            self.assertEqual(start_r.status_code, 200, start_r.text)
+            code = start_r.json()["portal_url"].split("support_code=")[1].split("&")[0]
+            ex_r = self.client.post("/api/auth/support-session/exchange", json={"code": code, "expected_role": role})
+            self.assertEqual(ex_r.status_code, 200, ex_r.text)
+            sup_hdr = {"Authorization": f"Bearer {ex_r.json()['access_token']}"}
+            me_r = self.client.get("/api/auth/me", headers=sup_hdr)
+            self.assertEqual(me_r.status_code, 200)
+            self.assertEqual(me_r.json()["user"]["id"], target["user"]["id"])
+            # Read-only middleware blocks mutations
+            mut_r = self.client.post("/api/payments/gateway/create-order", headers=sup_hdr, json={"purpose": "student_monthly_100"})
+            self.assertEqual(mut_r.status_code, 403)
+            # Exit support session
+            exit_r = self.client.post("/api/auth/support-session/exit", headers=sup_hdr, json={})
+            self.assertEqual(exit_r.status_code, 200)
+
+        # Audit log contains sensitive actions
+        logs = self.client.get("/api/admin/audit-logs?limit=100", headers=owner_hdr).json()["logs"]
+        actions = {l["action"] for l in logs}
+        for req in ("kyc_view_details", "kyc_internal_note", "kyc_resubmission_requested", "kyc_rejected", "kyc_approved", "kyc_reveal_id", "support_session_start", "support_session_opened", "support_session_end"):
+            self.assertIn(req, actions)
+
+
+class TestAdvancedAdminFeatures(unittest.TestCase):
+    """Pure-Python unit & static security tests for Advanced Admin Panel features."""
+
+    def test_signed_doc_token_roundtrip_tamper_and_scope_checks(self):
+        from backend.security import create_signed_doc_token, verify_signed_doc_token
+
+        tok = create_signed_doc_token(42, "front", "owner@test.com", expires_seconds=120, download=False)
+        claims = verify_signed_doc_token(tok, 42, "front", require_download=False)
+        self.assertIsNotNone(claims)
+        self.assertEqual(claims["adm"], "owner@test.com")
+        # Wrong user, wrong kind, download flag required, tampered sig, expired token
+        self.assertIsNone(verify_signed_doc_token(tok, 99, "front", require_download=False))
+        self.assertIsNone(verify_signed_doc_token(tok, 42, "back", require_download=False))
+        self.assertIsNone(verify_signed_doc_token(tok, 42, "front", require_download=True))
+        self.assertIsNone(verify_signed_doc_token(tok[:-2] + "XX", 42, "front", require_download=False))
+        from unittest.mock import patch
+        dl_tok = create_signed_doc_token(42, "back", "owner@test.com", expires_seconds=120, download=True)
+        self.assertIsNotNone(verify_signed_doc_token(dl_tok, 42, "back", require_download=True))
+        with patch("backend.security.time.time", return_value=time.time() + 180):
+            self.assertIsNone(verify_signed_doc_token(tok, 42, "front", require_download=False))
+
+    def test_kyc_history_sanitization_and_resubmission_transition(self):
+        from types import SimpleNamespace
+        from backend.kyc import append_user_kyc_history, apply_admin_kyc_decision, load_user_kyc_history
+
+        fake_user = SimpleNamespace(
+            kyc_history_json=None,
+            kyc_status="pending",
+            kyc_verified=False,
+            kyc_verified_at=None,
+            kyc_reviewed_by=None,
+            kyc_review_note=None,
+            kyc_selected_doc_type="aadhaar",
+            kyc_masked_number="XXXX XXXX 1234",
+        )
+        append_user_kyc_history(
+            fake_user,
+            event="submitted",
+            actor="student:1",
+            status="pending",
+            doc_type="aadhaar",
+            masked_number="XXXX XXXX 1234",
+            note="Uploaded front and back",
+        )
+        apply_admin_kyc_decision(fake_user, "resubmission_requested", "owner@test.com", "Re-upload clear photo")
+        self.assertEqual(fake_user.kyc_status, "resubmission_requested")
+        self.assertFalse(fake_user.kyc_verified)
+        apply_admin_kyc_decision(fake_user, "rejected", "owner@test.com", "ID mismatch")
+        self.assertEqual(fake_user.kyc_status, "rejected")
+        apply_admin_kyc_decision(fake_user, "approved", "owner@test.com", "Verified")
+        self.assertEqual(fake_user.kyc_status, "verified")
+        self.assertTrue(fake_user.kyc_verified)
+
+        hist = load_user_kyc_history(fake_user)
+        self.assertEqual(len(hist), 4)
+        self.assertEqual([h["event"] for h in hist], ["submitted", "resubmission_requested", "rejected", "approved"])
+        raw = fake_user.kyc_history_json.lower()
+        for forbidden in ("password", "otp", "token", "secret"):
+            self.assertNotIn(forbidden, raw)
+
+    def test_handoff_code_carries_support_session_id_and_readonly_flag(self):
+        from backend.security import consume_admin_handoff_code, create_admin_handoff_code
+
+        code = create_admin_handoff_code(
+            user_id=7,
+            role="shopkeeper",
+            admin_email="owner@test.com",
+            support_session_id="ss_test_123",
+            read_only=True,
+        )
+        payload = consume_admin_handoff_code(code, expected_role="shopkeeper")
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload["support_session_id"], "ss_test_123")
+        self.assertTrue(payload["read_only"])
+        # Single-use: second consume must fail
+        self.assertIsNone(consume_admin_handoff_code(code, expected_role="shopkeeper"))
+
+    def test_admin_ui_kyc_filters_modals_and_strict_csp(self):
+        import re
+
+        admin_html = _read("admin_app/index.html")
+        student_html = _read("student_app/index.html")
+        shop_html = _read("shopkeeper_app/index.html")
+        admin_js = _read("admin_app/js/admin.js")
+        support_js = _read("shared/support_banner.js")
+
+        for name, html in (("admin", admin_html), ("student", student_html), ("shopkeeper", shop_html)):
+            self.assertIsNone(re.search(r"\son[a-z]+=", html, re.I), f"Inline handler found in {name}")
+            for m in re.finditer(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.I | re.S):
+                self.assertEqual(m.group(1).strip(), "", f"Inline script found in {name}")
+
+        for needle in (
+            "kycSearchInput",
+            "kycRoleFilter",
+            "kyc-status-filter-btn",
+            "kycDetailsModal",
+            "supportReauthModal",
+            "adminSupportSessionsBody",
+            'data-filter="verified"',
+            'data-filter="pending_kyc"',
+            'data-filter="rejected_kyc"',
+            'data-filter="suspended"',
+            "VIEW AS CUSTOMER",
+        ):
+            self.assertIn(needle, admin_html)
+
+        for needle in (
+            "/api/admin/kyc/",
+            "/reveal-id",
+            "/note",
+            "/api/admin/support-sessions/start",
+            "request resubmission".lower(),
+            "last_login_at",
+        ):
+            self.assertIn(needle, admin_js.lower())
+
+        self.assertIn("support_banner.js", student_html)
+        self.assertIn("support_banner.js", shop_html)
+        self.assertIn("ADMIN SUPPORT SESSION – VIEWING CUSTOMER ACCOUNT", support_js)
+        self.assertIn("EXIT CUSTOMER VIEW", support_js)
+        self.assertIn("ps_support_session_token", support_js)
+        self.assertNotIn("localStorage.setItem", support_js)
+
+    def test_backend_routes_readonly_middleware_and_audit_actions(self):
+        main_py = _read("backend/main.py")
+        admin_py = _read("backend/routes/admin.py")
+        auth_py = _read("backend/routes/auth.py")
+
+        self.assertIn("admin_support_session", main_py)
+        self.assertIn("status_code=403", main_py)
+        for action in (
+            "kyc_view_details",
+            "kyc_doc_view",
+            "kyc_doc_download",
+            "kyc_reveal_id",
+            "kyc_internal_note",
+            "support_session_start",
+        ):
+            self.assertIn(action, admin_py)
+        self.assertIn("Cache-Control", admin_py)
+        self.assertIn("no-store, private", admin_py)
+        self.assertIn("Referrer-Policy", admin_py)
+        self.assertIn("no-referrer", admin_py)
+        self.assertIn("support_session_opened", auth_py)
+        self.assertIn("support_session_end", auth_py)
+        self.assertIn("last_login_at", auth_py)
 
 
 if __name__ == "__main__":
