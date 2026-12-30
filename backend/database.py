@@ -45,6 +45,45 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
+def reconfigure_database(database_url: str | None = None) -> str:
+    """Dispose the current SQLAlchemy engine and rebind DATABASE_URL/engine/SessionLocal safely.
+
+    Primarily used by isolated integration tests so importing backend modules before setting
+    DATABASE_URL never leaves SessionLocal bound to a stale database.
+    """
+    global DATABASE_URL, IS_SQLITE, engine, SessionLocal
+
+    new_url = normalize_database_url(database_url)
+    new_is_sqlite = new_url.startswith("sqlite:")
+    new_connect_args = {"check_same_thread": False} if new_is_sqlite else {}
+    new_kwargs: dict[str, object] = {
+        "echo": False,
+        "pool_pre_ping": True,
+        "connect_args": new_connect_args,
+    }
+    if not new_is_sqlite:
+        new_kwargs.update(
+            {
+                "pool_size": 5,
+                "max_overflow": 10,
+                "pool_recycle": 300,
+                "pool_timeout": 30,
+            }
+        )
+
+    old_engine = engine
+    new_engine = create_engine(new_url, **new_kwargs)
+    DATABASE_URL = new_url
+    IS_SQLITE = new_is_sqlite
+    engine = new_engine
+    SessionLocal.configure(bind=new_engine)
+    try:
+        old_engine.dispose()
+    except Exception:
+        pass
+    return new_url
+
+
 def check_sql_connection() -> bool:
     try:
         with engine.connect() as conn:

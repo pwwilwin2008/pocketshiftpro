@@ -16,6 +16,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -295,9 +296,42 @@ def mask_driving_license(dl: str | None) -> str | None:
 
 
 def _parse_png_dimensions(buf: bytes) -> tuple[int, int] | None:
-    if len(buf) < 24 or buf[:8] != b"\x89PNG\r\n\x1a\n" or buf[12:16] != b"IHDR":
+    """Parse PNG IHDR dimensions and strictly validate chunk framing + IEND terminator."""
+    if len(buf) < 45 or buf[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    if buf[8:16] != b"\x00\x00\x00\rIHDR":
         return None
     w, h = struct.unpack(">II", buf[16:24])
+    if w == 0 or h == 0:
+        return None
+    # Walk PNG chunks to reject truncated, malformed, or missing-IEND files even without Pillow.
+    pos = 8
+    total = len(buf)
+    saw_idat = False
+    saw_iend = False
+    while pos + 12 <= total:
+        chunk_len = struct.unpack(">I", buf[pos : pos + 4])[0]
+        chunk_type = buf[pos + 4 : pos + 8]
+        chunk_end = pos + 12 + chunk_len
+        if chunk_end > total:
+            return None
+        if not all(65 <= b <= 90 or 97 <= b <= 122 for b in chunk_type):
+            return None
+        # Verify CRC32 over chunk type + data for structural integrity.
+        expected_crc = struct.unpack(">I", buf[chunk_end - 4 : chunk_end])[0]
+        actual_crc = zlib.crc32(buf[pos + 4 : chunk_end - 4]) & 0xFFFFFFFF
+        if actual_crc != expected_crc:
+            return None
+        if chunk_type == b"IDAT":
+            saw_idat = True
+        if chunk_type == b"IEND":
+            if chunk_len != 0 or chunk_end != total:
+                return None
+            saw_iend = True
+            break
+        pos = chunk_end
+    if not (saw_idat and saw_iend):
+        return None
     return (int(w), int(h))
 
 
@@ -746,6 +780,12 @@ def validate_and_save_student_resume_pdf(
         except Exception:
             return {"ok": False, "error": "Unable to save student resume PDF to persistent storage."}
 
+    if is_production() and not allow_local_kyc_storage_in_prod():
+        return {
+            "ok": False,
+            "error": "Private Cloudflare R2 storage is not configured on this server. Resume uploads are disabled until storage is connected.",
+        }
+
     resumes_dir = get_student_resumes_dir()
     target = resolve_safe_path(resumes_dir, safe_name)
     if target is None:
@@ -1070,47 +1110,7 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
             "detail": "Select one official ID (Aadhaar, PAN, or Driving Licence) and enter its number.",
         }
 
-    saved_proof: dict[str, str] | None = None
-    if raw_photo:
-        proof_res = validate_and_save_kyc_photo_proof(user.id, raw_photo, prefix="kyc")
-        if not proof_res.get("ok"):
-            return {
-                "ok": False,
-                "httpStatus": 422,
-                "detail": proof_res.get("error") or "Invalid KYC photo proof image.",
-            }
-        if user.kyc_photo_proof_file and user.kyc_photo_proof_file != proof_res["fileName"]:
-            delete_kyc_photo_proof(user.kyc_photo_proof_file)
-        saved_proof = {"fileName": proof_res["fileName"], "mime": proof_res["mime"]}
-
-    saved_back_proof: dict[str, str] | None = None
-    if raw_back_photo:
-        back_res = validate_and_save_kyc_photo_proof(user.id, raw_back_photo, prefix="kycb")
-        if not back_res.get("ok"):
-            return {
-                "ok": False,
-                "httpStatus": 422,
-                "detail": back_res.get("error") or "Invalid back-side ID photo proof image.",
-            }
-        old_back = getattr(user, "kyc_back_photo_proof_file", None)
-        if old_back and old_back != back_res["fileName"]:
-            delete_kyc_photo_proof(old_back)
-        saved_back_proof = {"fileName": back_res["fileName"], "mime": back_res["mime"]}
-
-    saved_biz_proof: dict[str, str] | None = None
-    if raw_business_proof and getattr(user, "role", "") == "shopkeeper":
-        biz_res = validate_and_save_kyc_photo_proof(user.id, raw_business_proof, prefix="biz")
-        if not biz_res.get("ok"):
-            return {
-                "ok": False,
-                "httpStatus": 422,
-                "detail": biz_res.get("error") or "Invalid business proof image.",
-            }
-        old_biz = getattr(user, "business_proof_file", None)
-        if old_biz and old_biz != biz_res["fileName"]:
-            delete_kyc_photo_proof(old_biz)
-        saved_biz_proof = {"fileName": biz_res["fileName"], "mime": biz_res["mime"]}
-
+    # 1. Validate ALL ID numbers and checksums BEFORE saving any new file or deleting existing proofs.
     submitted_docs: list[dict[str, Any]] = []
     if raw_aadhaar:
         res = validate_aadhaar(raw_aadhaar)
@@ -1129,6 +1129,88 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
         submitted_docs.append(
             {"key": "driving_license", "cleaned": res["cleaned"], "masked": mask_driving_license(res["cleaned"])}
         )
+
+    # 2. Pre-validate ALL uploaded images before persisting anything or removing previous valid proofs.
+    if raw_photo:
+        front_check = validate_kyc_photo_proof_data_url(raw_photo)
+        if not front_check.get("valid"):
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": front_check.get("error") or "Invalid KYC photo proof image.",
+            }
+    if raw_back_photo:
+        back_check = validate_kyc_photo_proof_data_url(raw_back_photo)
+        if not back_check.get("valid"):
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": back_check.get("error") or "Invalid back-side ID photo proof image.",
+            }
+    if raw_business_proof and getattr(user, "role", "") == "shopkeeper":
+        biz_check = validate_kyc_photo_proof_data_url(raw_business_proof)
+        if not biz_check.get("valid"):
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": biz_check.get("error") or "Invalid business proof image.",
+            }
+
+    # 3. Persist all validated uploads first, tracking newly created files so partial failures roll back cleanly.
+    newly_saved_files: list[str] = []
+    old_files_to_delete: list[str] = []
+
+    saved_proof: dict[str, str] | None = None
+    if raw_photo:
+        proof_res = validate_and_save_kyc_photo_proof(user.id, raw_photo, prefix="kyc")
+        if not proof_res.get("ok"):
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": proof_res.get("error") or "Invalid KYC photo proof image.",
+            }
+        newly_saved_files.append(proof_res["fileName"])
+        if user.kyc_photo_proof_file and user.kyc_photo_proof_file != proof_res["fileName"]:
+            old_files_to_delete.append(user.kyc_photo_proof_file)
+        saved_proof = {"fileName": proof_res["fileName"], "mime": proof_res["mime"]}
+
+    saved_back_proof: dict[str, str] | None = None
+    if raw_back_photo:
+        back_res = validate_and_save_kyc_photo_proof(user.id, raw_back_photo, prefix="kycb")
+        if not back_res.get("ok"):
+            for fn in newly_saved_files:
+                delete_kyc_photo_proof(fn)
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": back_res.get("error") or "Invalid back-side ID photo proof image.",
+            }
+        newly_saved_files.append(back_res["fileName"])
+        old_back = getattr(user, "kyc_back_photo_proof_file", None)
+        if old_back and old_back != back_res["fileName"]:
+            old_files_to_delete.append(old_back)
+        saved_back_proof = {"fileName": back_res["fileName"], "mime": back_res["mime"]}
+
+    saved_biz_proof: dict[str, str] | None = None
+    if raw_business_proof and getattr(user, "role", "") == "shopkeeper":
+        biz_res = validate_and_save_kyc_photo_proof(user.id, raw_business_proof, prefix="biz")
+        if not biz_res.get("ok"):
+            for fn in newly_saved_files:
+                delete_kyc_photo_proof(fn)
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": biz_res.get("error") or "Invalid business proof image.",
+            }
+        newly_saved_files.append(biz_res["fileName"])
+        old_biz = getattr(user, "business_proof_file", None)
+        if old_biz and old_biz != biz_res["fileName"]:
+            old_files_to_delete.append(old_biz)
+        saved_biz_proof = {"fileName": biz_res["fileName"], "mime": biz_res["mime"]}
+
+    # Delete previous files only after every new file has been validated and persisted.
+    for old_fn in old_files_to_delete:
+        delete_kyc_photo_proof(old_fn)
 
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")

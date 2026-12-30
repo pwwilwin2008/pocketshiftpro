@@ -315,6 +315,9 @@ async def whatsapp_admin_test_ai_reply(
     request: Request,
     _admin: dict[str, str] = Depends(get_current_admin),
 ) -> dict[str, Any]:
+    from backend.helpers import ai_rate_limiter, enforce_rate_limit
+
+    enforce_rate_limit(ai_rate_limiter, request, "WhatsApp AI test")
     body = await read_json_body(request)
     question = str(body.get("message") or "").strip()[:1500]
     role = str(body.get("role") or "student").strip().lower()

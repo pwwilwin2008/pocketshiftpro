@@ -487,7 +487,7 @@ def process_due_student_monthly_renewal(
         return {"renewed": False, "reason": "autopay_required", "split": split}
 
     start_dt, exp_dt = compute_monthly_expiry(user.subscription_expires_at, ref_now)
-    user.pocket_shift_credits = split["remaining_wallet_after_inr"]
+    user.pocket_shift_credits = max(0.0, float(split["remaining_wallet_after_inr"]))
     user.subscription_plan = "student_monthly_100"
     user.subscription_started_at = start_dt
     user.subscription_expires_at = exp_dt
@@ -607,7 +607,10 @@ def get_optional_current_user(request: Request, db: Session = Depends(get_db)) -
         return user
     if user.permanently_banned or user.account_suspended:
         return None
-    token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    try:
+        token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    except (TypeError, ValueError):
+        return None
     if token_sv != int(getattr(user, "token_version", 1) or 1):
         return None
     request.state.is_support_session = False
@@ -648,7 +651,10 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
                 else "This account has been suspended by the administrator. Please contact support."
             ),
         )
-    token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    try:
+        token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
     if token_sv != int(getattr(user, "token_version", 1) or 1):
         raise HTTPException(
             status_code=401,
@@ -721,7 +727,10 @@ def get_current_admin(request: Request, db: Session = Depends(get_db)) -> dict[s
             status_code=403,
             detail="Forbidden: Private Admin Panel restricted to Owner & authorized Admin Team.",
         )
-    token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    try:
+        token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid or expired Admin Panel session.")
     if token_sv != int(identity.get("token_version", 1) or 1):
         raise HTTPException(
             status_code=401,

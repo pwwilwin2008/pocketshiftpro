@@ -56,9 +56,30 @@ async def create_safety_report(
     shift: Shift | None = None
     if raw_shift_id is not None and str(raw_shift_id).strip() != "":
         try:
-            shift = db.get(Shift, int(str(raw_shift_id)))
+            candidate_shift = db.get(Shift, int(str(raw_shift_id)))
         except (TypeError, ValueError):
-            shift = None
+            candidate_shift = None
+        if candidate_shift is not None:
+            is_participant = (
+                candidate_shift.merchant_id == user.id
+                or candidate_shift.assigned_student_id == user.id
+            )
+            if not is_participant and user.role == "student":
+                from backend.models import ShiftApplication
+
+                has_app = db.scalar(
+                    select(ShiftApplication.id).where(
+                        ShiftApplication.shift_id == candidate_shift.id,
+                        ShiftApplication.student_id == user.id,
+                    )
+                )
+                is_participant = has_app is not None
+            if not is_participant:
+                raise HTTPException(
+                    status_code=403,
+                    detail="You can only attach shifts linked to your own account.",
+                )
+            shift = candidate_shift
 
     raw_target_id = body.get("target_user_id")
     target_user_id: int | None = None

@@ -299,15 +299,19 @@ async def wallet_update_bank_upi(
 
 @router.get("/referrals/me")
 def referrals_me(
-    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     if user.role != "student":
         raise HTTPException(
             status_code=403, detail="Student Referral & Earn program is exclusively for students."
         )
-    process_due_student_monthly_renewal(db, user)
+    is_support = bool(getattr(request.state, "is_support_session", False))
+    if not is_support:
+        process_due_student_monthly_renewal(db, user)
     code = user.referral_code or generate_student_referral_code(user.id, user.phone)
-    if not user.referral_code:
+    if not user.referral_code and not is_support:
         user.referral_code = code
         db.commit()
     db.refresh(user)
@@ -370,12 +374,19 @@ def referrals_me(
 
 @router.post("/credits/redeem-subscription")
 def credits_redeem_subscription(
-    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> Any:
+    enforce_rate_limit(payment_rate_limiter, request, "credit redemption")
     if user.role != "student":
         raise HTTPException(
             status_code=403, detail="Only students can renew with Referral Wallet & Auto-Pay."
         )
+    locked_user = db.scalars(select(User).where(User.id == user.id).with_for_update()).first()
+    if not locked_user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    user = locked_user
     outcome = process_due_student_monthly_renewal(db, user, force=True)
     if not outcome.get("renewed") or not outcome.get("split"):
         split = outcome.get("split")
@@ -412,6 +423,7 @@ async def wallet_withdraw_referral(
             status_code=403,
             detail="Wallet cash withdrawal is disabled while payments are in manual UPI review mode. Referral credits remain usable for ₹100 monthly renewals.",
         )
+    enforce_rate_limit(payment_rate_limiter, request, "referral withdrawal")
     if user.role != "student":
         raise HTTPException(
             status_code=403, detail="Only students can withdraw Referral Wallet balance."
@@ -585,6 +597,17 @@ async def gateway_create_order(
     else:
         purpose = "wallet_topup"
 
+    if purpose == "merchant_annual_100" and user.role != "shopkeeper":
+        raise HTTPException(
+            status_code=403,
+            detail="Merchant annual membership orders can only be created by Merchant accounts.",
+        )
+    if purpose == "student_monthly_100" and user.role != "student":
+        raise HTTPException(
+            status_code=403,
+            detail="Student monthly membership orders can only be created by Student accounts.",
+        )
+
     # Disable wallet top-ups while payments are in manual review mode
     if purpose == "wallet_topup" and is_manual_payment_mode():
         raise HTTPException(
@@ -664,11 +687,10 @@ async def gateway_create_order(
                 merchant_upi_id=merchant_upi_id,
                 upi_intent_url=upi_intent_url,
                 status="pending",
+                idempotency_key=f"u{user.id}:{idem_key}" if idem_key else None,
             )
             db.add(record)
-            db.commit()
-
-            return {
+            resp_payload = {
                 "mode": "live_razorpay",
                 "key_id": rzp_id,
                 "order_id": rzp_order_id,
@@ -682,6 +704,33 @@ async def gateway_create_order(
                     "contact": user.phone,
                 },
             }
+            if idem_key:
+                db.add(
+                    IdempotencyKey(
+                        scope="create_order",
+                        user_id=user.id,
+                        idem_key=idem_key,
+                        response_json=json.dumps(resp_payload),
+                        status_code=200,
+                    )
+                )
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                if idem_key:
+                    cached = db.scalar(
+                        select(IdempotencyKey).where(
+                            IdempotencyKey.scope == "create_order",
+                            IdempotencyKey.user_id == user.id,
+                            IdempotencyKey.idem_key == idem_key,
+                        )
+                    )
+                    if cached:
+                        return json.loads(cached.response_json)
+                raise HTTPException(status_code=409, detail="Duplicate payment order request. Please retry.")
+
+            return resp_payload
         except HTTPException:
             raise
         except Exception:
@@ -731,7 +780,21 @@ async def gateway_create_order(
                 status_code=200,
             )
         )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if idem_key:
+            cached = db.scalar(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.scope == "create_order",
+                    IdempotencyKey.user_id == user.id,
+                    IdempotencyKey.idem_key == idem_key,
+                )
+            )
+            if cached:
+                return json.loads(cached.response_json)
+        raise HTTPException(status_code=409, detail="Duplicate payment order request. Please retry.")
     return resp_payload
 
 
@@ -767,6 +830,11 @@ async def gateway_verify(
         raise HTTPException(
             status_code=409,
             detail="Your UTR is already submitted and waiting for admin approval. Please check back shortly.",
+        )
+    if order.status != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail=f"This payment order is already closed ({order.status}) and cannot be re-verified. Please create a new order.",
         )
 
     if order.mode == "live_razorpay":
@@ -906,13 +974,17 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)) -> d
                 select(PaymentOrder).where(PaymentOrder.order_id == order_id).with_for_update()
             )
             if order and order.status == "pending":
-                # Verify captured amount & currency match the server-side order exactly.
+                # Verify captured amount & currency are present and match the server-side order exactly.
                 expected_paise = int(round(float(order.amount) * 100))
-                paid_paise = entity.get("amount")
-                currency = str(entity.get("currency") or "INR").upper()
-                if paid_paise is not None and int(paid_paise) != expected_paise:
+                paid_paise_raw = entity.get("amount")
+                try:
+                    paid_paise = int(paid_paise_raw) if paid_paise_raw is not None else None
+                except (TypeError, ValueError):
+                    paid_paise = None
+                currency = str(entity.get("currency") or "").upper()
+                if paid_paise is None or paid_paise != expected_paise:
                     db.rollback()
-                    raise HTTPException(status_code=400, detail="Webhook payment amount mismatch.")
+                    raise HTTPException(status_code=400, detail="Webhook payment amount missing or mismatch.")
                 if currency != "INR":
                     db.rollback()
                     raise HTTPException(status_code=400, detail="Webhook payment currency mismatch.")
@@ -939,9 +1011,11 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)) -> d
 
 @router.get("/wallet")
 def get_wallet(
-    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    if user.role == "student":
+    if user.role == "student" and not getattr(request.state, "is_support_session", False):
         process_due_student_monthly_renewal(db, user)
         db.refresh(user)
     txs = db.scalars(

@@ -64,8 +64,10 @@ def _get_or_create_firebase_user(
     user = db.scalar(select(User).where(User.firebase_uid == uid))
     if not user and clean_email:
         # Link existing account with the same verified email to prevent duplicate accounts.
+        from sqlalchemy import func
+
         candidates = db.scalars(
-            select(User).where(User.email == clean_email, User.deleted_at.is_(None))
+            select(User).where(func.lower(User.email) == clean_email, User.deleted_at.is_(None))
         ).all()
         if candidates:
             existing = next((c for c in candidates if c.role == "student"), candidates[0])

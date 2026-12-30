@@ -669,23 +669,72 @@ class TestPocketShiftFastApiIntegration(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._tmp = tempfile.TemporaryDirectory()
+        cls._env_keys = (
+            "APP_ENV",
+            "DATABASE_URL",
+            "DATA_DIR",
+            "SECRET_KEY",
+            "ENCRYPTION_KEY",
+            "ADMIN_OWNER_EMAIL",
+            "ADMIN_OWNER_PHONE",
+            "ADMIN_PASSCODE",
+            "RAZORPAY_KEY_ID",
+            "RAZORPAY_KEY_SECRET",
+            "MERCHANT_UPI_ID",
+            "USE_MEMORY_RATE_LIMITER_FOR_TESTS",
+            "REDIS_URL",
+            "ALLOW_LOCAL_KYC_STORAGE_IN_PROD",
+        )
+        cls._orig_env = {k: os.environ.get(k) for k in cls._env_keys}
+
+        db_url = f"sqlite:///{cls._tmp.name}/test_pocketshift.db"
         os.environ["APP_ENV"] = "development"
-        os.environ["DATABASE_URL"] = f"sqlite:///{cls._tmp.name}/test_pocketshift.db"
+        os.environ["DATABASE_URL"] = db_url
         os.environ["DATA_DIR"] = cls._tmp.name
         os.environ["SECRET_KEY"] = "test_secret_key_for_integration_suite_over_40_chars_12345"
+        os.environ["ENCRYPTION_KEY"] = "ab" * 32
         os.environ["ADMIN_OWNER_EMAIL"] = "owner@pocketshift.test"
         os.environ["ADMIN_OWNER_PHONE"] = "9876543210"
         os.environ["ADMIN_PASSCODE"] = "OwnerStrongPass123!"
         os.environ["RAZORPAY_KEY_ID"] = ""
         os.environ["RAZORPAY_KEY_SECRET"] = ""
         os.environ["MERCHANT_UPI_ID"] = "pocketshift@okaxis"
+        os.environ["USE_MEMORY_RATE_LIMITER_FOR_TESTS"] = "1"
+        os.environ["REDIS_URL"] = ""
+        os.environ["ALLOW_LOCAL_KYC_STORAGE_IN_PROD"] = "false"
+
+        from backend.database import init_db, reconfigure_database
+        from backend.security import reset_cached_secret
+
+        reset_cached_secret()
+        reconfigure_database(db_url)
+        init_db()
 
         from backend.main import app
 
-        cls.client = TestClient(app)
+        # Enter TestClient context manager so FastAPI lifespan startup/shutdown execute properly.
+        cls._client_cm = TestClient(app)
+        cls.client = cls._client_cm.__enter__()
 
     @classmethod
     def tearDownClass(cls):
+        try:
+            cls._client_cm.__exit__(None, None, None)
+        except Exception:
+            pass
+        try:
+            from backend import database as db_mod
+            from backend.security import reset_cached_secret
+
+            db_mod.engine.dispose()
+            reset_cached_secret()
+        except Exception:
+            pass
+        for k, val in cls._orig_env.items():
+            if val is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = val
         cls._tmp.cleanup()
 
     def _register_student(self, phone: str, email: str, name: str = "Test Student") -> dict:
@@ -964,9 +1013,15 @@ class TestPocketShiftFastApiIntegration(unittest.TestCase):
         app_r = self.client.post(f"/api/admin/kyc/{stu['user']['id']}/decision", headers=owner_hdr, json={"decision": "approved", "note": "Verified OK"})
         self.assertEqual(app_r.status_code, 200)
 
-        # Reveal ID is owner-only and audited
-        rev_r = self.client.post(f"/api/admin/kyc/{stu['user']['id']}/reveal-id", headers=owner_hdr, json={"reason": "Audit check"})
-        self.assertEqual(rev_r.status_code, 200)
+        # Reveal ID is owner-only, requires password re-auth, and is audited
+        rev_no_pw = self.client.post(f"/api/admin/kyc/{stu['user']['id']}/reveal-id", headers=owner_hdr, json={"reason": "Audit check"})
+        self.assertEqual(rev_no_pw.status_code, 403, rev_no_pw.text)
+        rev_r = self.client.post(
+            f"/api/admin/kyc/{stu['user']['id']}/reveal-id",
+            headers=owner_hdr,
+            json={"reason": "Audit check", "admin_password": "OwnerStrongPass123!"},
+        )
+        self.assertEqual(rev_r.status_code, 200, rev_r.text)
 
         # View as Customer (student + merchant): start -> exchange -> GET /api/auth/me works -> mutating POST returns 403 -> exit
         for target, role in ((stu, "student"), (merch, "shopkeeper")):
@@ -995,6 +1050,175 @@ class TestPocketShiftFastApiIntegration(unittest.TestCase):
         actions = {l["action"] for l in logs}
         for req in ("kyc_view_details", "kyc_internal_note", "kyc_resubmission_requested", "kyc_rejected", "kyc_approved", "kyc_reveal_id", "support_session_start", "support_session_opened", "support_session_end"):
             self.assertIn(req, actions)
+
+    def test_05_round2_security_regressions(self):
+        from datetime import datetime, timedelta, timezone
+        from backend.database import SessionLocal
+        from backend.models import AdminHandoffToken, AdminTeamMember, PaymentOrder, Shift, User
+        from backend.security import (
+            consume_persistent_handoff_token,
+            create_jwt_token,
+            create_persistent_handoff_token,
+            create_signed_doc_token,
+            hash_handoff_token,
+        )
+
+        owner_tok = self._login_owner()
+        owner_hdr = {"Authorization": f"Bearer {owner_tok}"}
+        stu = self._register_student("9000000051", "r2_stu@test.local", "RoundTwo Student")
+        merch = self._register_merchant("9000000052", "r2_merch@test.local", "RoundTwo Cafe")
+        stu_hdr = {"Authorization": f"Bearer {stu['access_token']}"}
+        merch_hdr = {"Authorization": f"Bearer {merch['access_token']}"}
+
+        # Malformed token_version ("sv") claim must return 401 cleanly (never 500)
+        bad_sv_tok = create_jwt_token({"sub": str(stu["user"]["id"]), "role": "student", "sv": "not-an-int"})
+        self.assertEqual(self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {bad_sv_tok}"}).status_code, 401)
+        bad_admin_sv = create_jwt_token({"sub": "owner@pocketshift.test", "scope": "owner_admin_vault", "sv": "bad"})
+        self.assertEqual(self.client.get("/api/admin/customers", headers={"Authorization": f"Bearer {bad_admin_sv}"}).status_code, 401)
+
+        # Payment role/purpose mismatch blocked
+        self.assertEqual(
+            self.client.post("/api/payments/gateway/create-order", headers=stu_hdr, json={"purpose": "merchant_annual_100"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/api/payments/gateway/create-order", headers=merch_hdr, json={"purpose": "student_monthly_100"}).status_code,
+            403,
+        )
+
+        # Rejected payment order cannot be re-verified with a new UTR
+        ord_r = self.client.post("/api/payments/gateway/create-order", headers=stu_hdr, json={"purpose": "student_monthly_100"})
+        self.assertEqual(ord_r.status_code, 200, ord_r.text)
+        oid = ord_r.json()["order_id"]
+        with SessionLocal() as db:
+            row = db.query(PaymentOrder).filter(PaymentOrder.order_id == oid).first()
+            row.status = "rejected"
+            db.commit()
+        re_ver = self.client.post(
+            "/api/payments/gateway/verify",
+            headers=stu_hdr,
+            json={"order_id": oid, "utr_number": "123456789099", "sender_upi_id": "stu@okaxis"},
+        )
+        self.assertEqual(re_ver.status_code, 409, re_ver.text)
+
+        # Persistent DB-backed handoff token: single-use, replay-proof, role-scoped, expiry-enforced
+        with SessionLocal() as db:
+            raw_tok = create_persistent_handoff_token(
+                db,
+                user_id=stu["user"]["id"],
+                role="student",
+                admin_email="owner@pocketshift.test",
+                ttl_seconds=60,
+            )
+            db.commit()
+            self.assertIsNone(consume_persistent_handoff_token(db, raw_tok, expected_role="shopkeeper"))
+            claimed = consume_persistent_handoff_token(db, raw_tok, expected_role="student")
+            self.assertIsNotNone(claimed)
+            self.assertEqual(claimed["user_id"], stu["user"]["id"])
+            # Replay must fail
+            self.assertIsNone(consume_persistent_handoff_token(db, raw_tok, expected_role="student"))
+            # Expired token must fail
+            exp_raw = create_persistent_handoff_token(
+                db,
+                user_id=stu["user"]["id"],
+                role="student",
+                admin_email="owner@pocketshift.test",
+                ttl_seconds=60,
+            )
+            exp_row = db.get(AdminHandoffToken, hash_handoff_token(exp_raw))
+            exp_row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+            db.commit()
+            self.assertIsNone(consume_persistent_handoff_token(db, exp_raw, expected_role="student"))
+
+        # Support-mode GET endpoints must NOT mutate credits via auto-renewal
+        with SessionLocal() as db:
+            u = db.get(User, stu["user"]["id"])
+            u.pocket_shift_credits = 150.0
+            u.subscription_expires_at = datetime.now(timezone.utc) - timedelta(days=2)
+            db.commit()
+        start_r = self.client.post(
+            "/api/admin/support-sessions/start",
+            headers=owner_hdr,
+            json={"user_id": stu["user"]["id"], "admin_password": "OwnerStrongPass123!", "reason": "Readonly renewal check"},
+        )
+        self.assertEqual(start_r.status_code, 200, start_r.text)
+        code = start_r.json()["portal_url"].split("support_code=")[1].split("&")[0]
+        ex_r = self.client.post("/api/auth/support-session/exchange", json={"code": code, "expected_role": "student"})
+        self.assertEqual(ex_r.status_code, 200, ex_r.text)
+        sup_hdr = {"Authorization": f"Bearer {ex_r.json()['access_token']}"}
+        self.assertEqual(self.client.get("/api/auth/me", headers=sup_hdr).status_code, 200)
+        self.assertEqual(self.client.get("/api/payments/wallet", headers=sup_hdr).status_code, 200)
+        self.assertEqual(self.client.get("/api/payments/referrals/me", headers=sup_hdr).status_code, 200)
+        with SessionLocal() as db:
+            u_after = db.get(User, stu["user"]["id"])
+            self.assertAlmostEqual(float(u_after.pocket_shift_credits), 150.0, places=2)
+        self.client.post("/api/auth/support-session/exit", headers=sup_hdr, json={})
+
+        # Admin RBAC: limited KYC reviewer (no kyc:view_docs, no customers:read_pii) & finance export isolation
+        kyc_rev_hdr = {"Authorization": f"Bearer {create_jwt_token({'sub': 'rev@pocketshift.test', 'scope': 'owner_admin_vault', 'sv': 1})}"}
+        fin_hdr = {"Authorization": f"Bearer {create_jwt_token({'sub': 'fin@pocketshift.test', 'scope': 'owner_admin_vault', 'sv': 1})}"}
+        with SessionLocal() as db:
+            db.add(AdminTeamMember(email="rev@pocketshift.test", name="Reviewer", role="kyc_reviewer", active=True, permissions_json="[]"))
+            db.add(AdminTeamMember(email="fin@pocketshift.test", name="Finance", role="finance", active=True, permissions_json="[]"))
+            db.commit()
+        # Reviewer cannot search hidden phone/email oracle
+        oracle_r = self.client.get("/api/admin/kyc/records?q=9000000051", headers=kyc_rev_hdr)
+        self.assertEqual(oracle_r.status_code, 200)
+        self.assertEqual(oracle_r.json()["count"], 0)
+        # Reviewer cannot access full ID reveal or raw doc URL without kyc:view_docs
+        self.assertEqual(self.client.post(f"/api/admin/kyc/{stu['user']['id']}/reveal-id", headers=kyc_rev_hdr, json={}).status_code, 403)
+        self.assertEqual(self.client.get(f"/api/admin/kyc/{stu['user']['id']}/proof-image", headers=kyc_rev_hdr).status_code, 403)
+        # Signed doc token scope mismatch: view token cannot download
+        view_sig = create_signed_doc_token(stu["user"]["id"], "front", "owner@pocketshift.test", 120, download=False)
+        self.assertEqual(
+            self.client.get(f"/api/admin/kyc/{stu['user']['id']}/proof-image?download=1&sig={view_sig}").status_code,
+            403,
+        )
+        # Finance role cannot export kyc sheet or save full snapshot
+        self.assertEqual(self.client.get("/api/admin/spreadsheet/export?sheet=kyc", headers=fin_hdr).status_code, 403)
+        self.assertEqual(self.client.post("/api/admin/spreadsheet/save-snapshot", headers=fin_hdr, json={}).status_code, 403)
+
+        # Invalid shift_date format rejected for offline shift
+        with SessionLocal() as db:
+            m_row = db.get(User, merch["user"]["id"])
+            m_row.kyc_verified = True
+            m_row.kyc_status = "verified"
+            m_row.subscription_waived_by_admin = True
+            db.commit()
+        bad_date_r = self.client.post(
+            "/api/shifts",
+            headers=merch_hdr,
+            json={"title": "Bad Date Shift", "job_mode": "offline", "pay_amount": 500, "shift_date": "z"},
+        )
+        self.assertEqual(bad_date_r.status_code, 400, bad_date_r.text)
+
+        # Safety report rejects attaching unrelated shift_id belonging to another user
+        with SessionLocal() as db:
+            other_shift = Shift(
+                merchant_id=merch["user"]["id"],
+                job_mode="offline",
+                title="Secret Shift",
+                location="Kochi",
+                shift_date="2099-01-01",
+                timing="9-5",
+                pay_amount=500,
+                status="open",
+            )
+            db.add(other_shift)
+            db.commit()
+            other_shift_id = other_shift.id
+        stu2 = self._register_student("9000000053", "r2_stu2@test.local", "Unrelated Student")
+        rep_r = self.client.post(
+            "/api/safety/report",
+            headers={"Authorization": f"Bearer {stu2['access_token']}"},
+            json={
+                "category": "other",
+                "target_user_id": merch["user"]["id"],
+                "shift_id": other_shift_id,
+                "description": "Trying to reference a shift I never applied to.",
+            },
+        )
+        self.assertEqual(rep_r.status_code, 403, rep_r.text)
 
 
 class TestAdvancedAdminFeatures(unittest.TestCase):
@@ -1342,7 +1566,25 @@ class TestSecurityRectificationSuite(unittest.TestCase):
         # Decompression bomb PNG header (20000x20000) rejected
         ihdr = struct.pack(">IIBBBBB", 20000, 20000, 8, 2, 0, 0, 0)
         crc = zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF
-        bomb_png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", len(ihdr)) + b"IHDR" + ihdr + struct.pack(">I", crc)
+        def _make_png(width: int, height: int, include_iend: bool = True, corrupt_crc: bool = False) -> bytes:
+            ihdr_b = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+            ihdr_crc = zlib.crc32(b"IHDR" + ihdr_b) & 0xFFFFFFFF
+            if corrupt_crc:
+                ihdr_crc ^= 0xFFFFFFFF
+            idat_raw = b"".join(b"\x00" + (b"\x80\x80\x80" * min(width, 64)) for _ in range(min(height, 64)))
+            idat_comp = zlib.compress(idat_raw)
+            out = (
+                b"\x89PNG\r\n\x1a\n"
+                + struct.pack(">I", len(ihdr_b)) + b"IHDR" + ihdr_b + struct.pack(">I", ihdr_crc)
+                + struct.pack(">I", len(idat_comp)) + b"IDAT" + idat_comp
+                + struct.pack(">I", zlib.crc32(b"IDAT" + idat_comp) & 0xFFFFFFFF)
+            )
+            if include_iend:
+                out += b"\x00\x00\x00\x00IEND\xaeB`\x82"
+            return out
+
+        # Decompression-bomb dimensions (20000x20000) rejected cleanly
+        bomb_png = _make_png(20000, 20000, include_iend=True)
         scan_res = kyc.scan_upload_for_malware(bomb_png, "image/png")
         self.assertTrue(scan_res.get("clean"), scan_res)
         dims = kyc.extract_image_dimensions(bomb_png, "image/png")
@@ -1350,6 +1592,17 @@ class TestSecurityRectificationSuite(unittest.TestCase):
         bomb_url = "data:image/png;base64," + base64.b64encode(bomb_png).decode("ascii")
         bomb_res = kyc.validate_and_save_kyc_photo_proof(10, bomb_url)
         self.assertFalse(bomb_res.get("ok"))
+
+        # Malformed/truncated PNG missing IEND and corrupted CRC PNG MUST be rejected
+        trunc_png = _make_png(64, 64, include_iend=False)
+        self.assertIsNone(kyc.extract_image_dimensions(trunc_png, "image/png"))
+        trunc_url = "data:image/png;base64," + base64.b64encode(trunc_png).decode("ascii")
+        self.assertFalse(kyc.validate_kyc_photo_proof_data_url(trunc_url).get("valid"))
+
+        bad_crc_png = _make_png(64, 64, include_iend=True, corrupt_crc=True)
+        self.assertIsNone(kyc.extract_image_dimensions(bad_crc_png, "image/png"))
+        bad_crc_url = "data:image/png;base64," + base64.b64encode(bad_crc_png).decode("ascii")
+        self.assertFalse(kyc.validate_kyc_photo_proof_data_url(bad_crc_url).get("valid"))
 
         # Executable MZ/ELF and SVG/HTML payloads blocked by malware scan
         for payload in (b"MZ\x90\x00evil", b"\x7fELF\x02evil", b"<svg onload=alert(1)>", b"<!DOCTYPE html><script>x</script>"):
@@ -1362,26 +1615,24 @@ class TestSecurityRectificationSuite(unittest.TestCase):
         pdf_res = kyc.validate_student_resume_pdf_data_url(js_pdf_url, "evil.pdf")
         self.assertFalse(pdf_res.get("valid"))
 
-        # Production refuses silent local disk fallback when R2 is unset
+        # Production refuses silent local disk fallback for both KYC photos AND student resumes when R2 is unset
         os.environ["APP_ENV"] = "production"
         os.environ["R2_ACCOUNT_ID"] = ""
         os.environ["R2_BUCKET"] = ""
         os.environ["ALLOW_LOCAL_KYC_STORAGE_IN_PROD"] = "false"
-        ihdr_ok = struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0)
-        crc_ok = zlib.crc32(b"IHDR" + ihdr_ok) & 0xFFFFFFFF
-        raw_ok = b"".join(b"\x00" + (b"\x80\x80\x80" * 64) for _ in range(64))
-        good_png = (
-            b"\x89PNG\r\n\x1a\n"
-            + struct.pack(">I", len(ihdr_ok)) + b"IHDR" + ihdr_ok + struct.pack(">I", crc_ok)
-            + struct.pack(">I", len(zlib.compress(raw_ok))) + b"IDAT" + zlib.compress(raw_ok)
-            + struct.pack(">I", zlib.crc32(b"IDAT" + zlib.compress(raw_ok)) & 0xFFFFFFFF)
-        )
+        good_png = _make_png(64, 64, include_iend=True)
         good_url = "data:image/png;base64," + base64.b64encode(good_png).decode("ascii")
         prod_res = kyc.validate_and_save_kyc_photo_proof(10, good_url)
         self.assertFalse(prod_res.get("ok"))
         err_lower = str(prod_res.get("error") or "").lower()
         self.assertIn("cloudflare r2", err_lower)
         self.assertIn("not configured", err_lower)
+
+        clean_pdf = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n" + (b" " * 80) + b"\n%%EOF\n"
+        clean_pdf_url = "data:application/pdf;base64," + base64.b64encode(clean_pdf).decode("ascii")
+        resume_prod_res = kyc.validate_and_save_student_resume_pdf(10, clean_pdf_url, "resume.pdf")
+        self.assertFalse(resume_prod_res.get("ok"))
+        self.assertIn("cloudflare r2", str(resume_prod_res.get("error") or "").lower())
 
     def test_backoff_redaction_postgres_ssl_and_route_hardening_invariants(self):
         from backend import config as cfg
@@ -1442,6 +1693,80 @@ class TestSecurityRectificationSuite(unittest.TestCase):
             self.assertIn(ui_id, admin_html)
         self.assertIn("kycModalRevealPassword", admin_js)
         self.assertIn("can_view_kyc_docs", admin_js)
+
+    def test_round2_atomic_kyc_validation_and_security_invariants(self):
+        import base64
+        import struct
+        import zlib
+        from types import SimpleNamespace
+        from backend import kyc
+
+        # Existing valid KYC proof file MUST remain untouched when submitted ID fails checksum validation
+        os.environ["APP_ENV"] = "development"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.environ["DATA_DIR"] = tmp_dir
+            proofs_dir = kyc.get_kyc_proofs_dir()
+            existing_name = "kyc_" + ("a" * 32) + ".png"
+            existing_path = proofs_dir / existing_name
+            existing_path.write_bytes(b"existing-proof-sentinel")
+
+            ihdr = struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0)
+            raw = b"".join(b"\x00" + (b"\x80\x80\x80" * 64) for _ in range(64))
+            comp = zlib.compress(raw)
+            valid_png = (
+                b"\x89PNG\r\n\x1a\n"
+                + struct.pack(">I", len(ihdr)) + b"IHDR" + ihdr + struct.pack(">I", zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF)
+                + struct.pack(">I", len(comp)) + b"IDAT" + comp + struct.pack(">I", zlib.crc32(b"IDAT" + comp) & 0xFFFFFFFF)
+                + b"\x00\x00\x00\x00IEND\xaeB`\x82"
+            )
+            valid_url = "data:image/png;base64," + base64.b64encode(valid_png).decode("ascii")
+            fake_user = SimpleNamespace(
+                id=42,
+                role="student",
+                name="Atomic Test",
+                email="atomic@test.local",
+                phone="9876543210",
+                kyc_photo_proof_file=existing_name,
+                kyc_back_photo_proof_file=None,
+                business_proof_file=None,
+                kyc_status="pending",
+                kyc_verified=False,
+                kyc_selected_doc_type="aadhaar",
+                kyc_masked_number="XXXXXXXX1234",
+                kyc_documents_json="{}",
+                kyc_history_json="[]",
+            )
+            res = kyc.submit_kyc_verification(
+                fake_user,
+                {
+                    "selected_doc_type": "aadhaar",
+                    "selected_doc_number": "234567890123",  # Fails Verhoeff checksum unless valid
+                    "photo_proof_data_url": valid_url,
+                },
+            )
+            self.assertFalse(res.get("ok"))
+            self.assertTrue(existing_path.exists(), "Previous valid KYC proof must NOT be deleted when validation fails")
+
+        # Verify Round 2 hardening invariants remain in place across all backend modules
+        db_src = _read("backend/database.py")
+        auth_src = _read("backend/routes/auth.py")
+        pay_src = _read("backend/routes/payments.py")
+        shifts_src = _read("backend/routes/shifts.py")
+        safety_src = _read("backend/routes/safety.py")
+        cloud_src = _read("backend/routes/cloud.py")
+        admin_src = _read("backend/routes/admin.py")
+
+        self.assertIn("def reconfigure_database(", db_src)
+        self.assertIn("is_support_session", auth_src)
+        self.assertIn("firebase_uid", auth_src)
+        self.assertIn("is_support_session", pay_src)
+        self.assertIn('order.status != "pending"', pay_src)
+        self.assertIn("paid_paise is None", pay_src)
+        self.assertIn('strptime(raw_date, "%Y-%m-%d")', shifts_src)
+        self.assertIn("is_participant", safety_src)
+        self.assertIn("func.lower(User.email)", cloud_src)
+        self.assertIn("_check_sheet_export_permissions", admin_src)
+        self.assertIn("spreadsheet_export", admin_src)
 
 
 if __name__ == "__main__":

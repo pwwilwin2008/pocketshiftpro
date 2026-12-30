@@ -236,12 +236,25 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
             ),
         )
 
-    # Prevent account takeover / silent rebinding to a different Google subject ID.
+    # Prevent account takeover / silent rebinding to a different Google or Firebase subject ID.
     if verified_sub:
         if user.google_sub and user.google_sub != verified_sub:
             raise HTTPException(
                 status_code=409,
                 detail="This PocketShift account is already linked to a different Google account.",
+            )
+        if getattr(user, "firebase_uid", None) and user.firebase_uid != verified_sub:
+            raise HTTPException(
+                status_code=409,
+                detail="This PocketShift account is already linked to a different Firebase/Google account.",
+            )
+        existing_sub_owner = db.scalar(
+            select(User).where(User.google_sub == verified_sub, User.id != user.id)
+        )
+        if existing_sub_owner:
+            raise HTTPException(
+                status_code=409,
+                detail="This Google account is already linked to another PocketShift account.",
             )
         if not user.google_sub:
             user.google_sub = verified_sub
@@ -862,8 +875,12 @@ async def set_language(
 
 
 @router.get("/me")
-def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
-    if user.role == "student":
+def get_me(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    if user.role == "student" and not getattr(request.state, "is_support_session", False):
         process_due_student_monthly_renewal(db, user)
         db.refresh(user)
     return {"user": serialize_user(user)}
@@ -1197,6 +1214,10 @@ async def update_profile(
     if phone != user.phone:
         user.phone = phone
         user.upi_id = build_upi_id(phone)
+    prev_email = str(user.email or "").strip().lower()
+    next_email = str(email_val or "").strip().lower()
+    if next_email != prev_email:
+        user.email_verified = False
     user.email = email_val
     user.location = location[:120]
 
@@ -1241,14 +1262,15 @@ async def kyc_update(
     body = await read_json_body(request)
 
     result = submit_kyc_verification(user, body)
-    db.commit()
-    db.refresh(user)
-
     if not result.get("ok"):
+        db.rollback()
         raise HTTPException(
             status_code=int(result.get("httpStatus") or 400),
             detail=result.get("detail") or "KYC submission failed.",
         )
+
+    db.commit()
+    db.refresh(user)
 
     return {
         "message": result.get("message"),
@@ -1529,6 +1551,15 @@ async def reset_password(request: Request, db: Session = Depends(get_db)) -> dic
         raise HTTPException(status_code=404, detail="Account is unavailable.")
 
     user.password_hash = hash_password(new_password)
+    # Invalidate all other unused password reset tokens for this user.
+    db.execute(
+        sa_update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        )
+        .values(used_at=now_dt)
+    )
     # Revoke all existing sessions immediately after a password reset.
     user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
     db.commit()

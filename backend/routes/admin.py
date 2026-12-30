@@ -369,32 +369,50 @@ def _build_admin_overview_payload(
     can_read_pii = admin is None or admin_has_perm(admin, "customers:read_pii")
     can_read_payments = admin is None or admin_has_perm(admin, "payments:read")
     can_view_kyc_docs = admin is None or admin_has_perm(admin, "kyc:view_docs")
+    can_read_shifts = admin is None or admin_has_perm(admin, "shifts:read")
+    can_read_safety = admin is None or admin_has_perm(admin, "safety:read")
     can_manage_team = admin is None or admin_has_perm(admin, "team:manage")
     can_manage_free_passes = admin is None or admin_has_perm(admin, "free_pass:manage")
 
-    all_users_rows = db.scalars(select(User).order_by(desc(User.id))).all()
+    all_users_rows = db.scalars(
+        select(User).where(User.deleted_at.is_(None)).order_by(desc(User.id))
+    ).all()
     user_by_id = {u.id: u for u in all_users_rows}
 
     users_in_range_ids = {
         u.id for u in all_users_rows if is_iso_date_in_range(u.created_at, from_date, to_date)
     }
 
-    txs_rows = [
-        t
-        for t in db.scalars(select(WalletTransaction).order_by(desc(WalletTransaction.id))).all()
-        if is_iso_date_in_range(t.created_at, from_date, to_date)
-    ]
-    shifts_rows = [
-        s
-        for s in db.scalars(select(Shift).order_by(desc(Shift.id))).all()
-        if is_iso_date_in_range(s.created_at, from_date, to_date)
-    ]
-    all_shifts_by_id = {s.id: s for s in db.scalars(select(Shift)).all()}
-    reports_rows = [
-        r
-        for r in db.scalars(select(WorkProgressReport).order_by(desc(WorkProgressReport.id))).all()
-        if is_iso_date_in_range(r.created_at, from_date, to_date)
-    ]
+    txs_rows = (
+        [
+            t
+            for t in db.scalars(select(WalletTransaction).order_by(desc(WalletTransaction.id))).all()
+            if is_iso_date_in_range(t.created_at, from_date, to_date)
+        ]
+        if can_read_payments
+        else []
+    )
+    shifts_rows = (
+        [
+            s
+            for s in db.scalars(select(Shift).order_by(desc(Shift.id))).all()
+            if is_iso_date_in_range(s.created_at, from_date, to_date)
+        ]
+        if can_read_shifts
+        else []
+    )
+    all_shifts_by_id = (
+        {s.id: s for s in db.scalars(select(Shift)).all()} if (can_read_shifts or can_read_safety) else {}
+    )
+    reports_rows = (
+        [
+            r
+            for r in db.scalars(select(WorkProgressReport).order_by(desc(WorkProgressReport.id))).all()
+            if is_iso_date_in_range(r.created_at, from_date, to_date)
+        ]
+        if can_read_shifts
+        else []
+    )
 
     pending_orders_rows = (
         db.scalars(
@@ -414,9 +432,11 @@ def _build_admin_overview_payload(
             pp["user_phone"] = pp["phone"]
             pp["sender_upi_id"] = "Masked" if pp.get("sender_upi_id") else ""
 
-    safety_rows = db.scalars(
-        select(SafetyReport).order_by(desc(SafetyReport.id)).limit(100)
-    ).all()
+    safety_rows = (
+        db.scalars(select(SafetyReport).order_by(desc(SafetyReport.id)).limit(100)).all()
+        if can_read_safety
+        else []
+    )
     safety_reports = []
     for sr in safety_rows:
         rep = user_by_id.get(sr.reporter_user_id)
@@ -444,10 +464,23 @@ def _build_admin_overview_payload(
         )
 
     app_counts: dict[int, int] = {}
-    for shift_id, cnt in db.execute(
-        select(ShiftApplication.shift_id, func.count()).group_by(ShiftApplication.shift_id)
-    ).all():
-        app_counts[int(shift_id)] = int(cnt)
+    if can_read_shifts:
+        for shift_id, cnt in db.execute(
+            select(ShiftApplication.shift_id, func.count()).group_by(ShiftApplication.shift_id)
+        ).all():
+            app_counts[int(shift_id)] = int(cnt)
+
+    def _mask_dob(val: str | None) -> str | None:
+        if not val:
+            return None
+        return val if can_read_pii else (f"{val[:4]}-**-**" if len(val) >= 4 else "Masked")
+
+    def _mask_reg_num(val: str | None) -> str | None:
+        if not val:
+            return None
+        if can_read_pii:
+            return val
+        return f"XXXX{val[-4:]}" if len(val) > 4 else "Masked"
 
     all_users_mapped: list[dict[str, Any]] = []
     for u in all_users_rows:
@@ -458,9 +491,17 @@ def _build_admin_overview_payload(
             u.subscription_plan,
         )
         kyc_info = _resolve_user_kyc_summary(u)
-        has_proof = has_kyc_photo_proof(u.kyc_photo_proof_file)
-        has_back_proof = has_kyc_photo_proof(getattr(u, "kyc_back_photo_proof_file", None))
-        has_biz_proof = has_kyc_photo_proof(getattr(u, "business_proof_file", None))
+        has_proof = has_kyc_photo_proof(u.kyc_photo_proof_file) if u.kyc_photo_proof_file else False
+        has_back_proof = (
+            has_kyc_photo_proof(getattr(u, "kyc_back_photo_proof_file", None))
+            if getattr(u, "kyc_back_photo_proof_file", None)
+            else False
+        )
+        has_biz_proof = (
+            has_kyc_photo_proof(getattr(u, "business_proof_file", None))
+            if getattr(u, "business_proof_file", None)
+            else False
+        )
         all_users_mapped.append(
             {
                 "id": u.id,
@@ -468,8 +509,8 @@ def _build_admin_overview_payload(
                 "name": u.name,
                 "business_name": u.business_name,
                 "business_reg_type": getattr(u, "business_reg_type", None),
-                "business_reg_number": getattr(u, "business_reg_number", None),
-                "dob": getattr(u, "dob", None),
+                "business_reg_number": _mask_reg_num(getattr(u, "business_reg_number", None)),
+                "dob": _mask_dob(getattr(u, "dob", None)),
                 "phone": u.phone if can_read_pii else (mask_phone_hint(u.phone) if u.phone else ""),
                 "email": u.email if can_read_pii else (mask_email_hint(u.email) if u.email else None),
                 "location": u.location,
@@ -1352,9 +1393,12 @@ async def admin_2fa_enable(
     admin: dict[str, Any] = Depends(require_primary_owner),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    enforce_rate_limit(admin_login_rate_limiter, request, "2FA verification")
     body = await read_json_body(request)
     code = str(body.get("totp_code") or "").strip()
     settings = get_or_init_admin_settings(db)
+    if bool(settings.owner_totp_enabled):
+        _verify_owner_reauth(db, admin, body, client_ip(request))
     secret = decrypt_sensitive_value(settings.owner_totp_secret_enc) if settings.owner_totp_secret_enc else None
     if not secret:
         raise HTTPException(status_code=400, detail="Run 2FA setup first to generate a secret.")
@@ -2069,8 +2113,8 @@ def admin_list_customers(
             q_low in str(u.id)
             or q_low in str(u.name or "").lower()
             or q_low in str(u.business_name or "").lower()
-            or q_low in str(u.email or "").lower()
-            or q_low in str(u.phone or "").lower()
+            or (can_read_pii and q_low in str(u.email or "").lower())
+            or (can_read_pii and q_low in str(u.phone or "").lower())
             or q_low in str(u.location or "").lower()
         ):
             continue
@@ -2262,7 +2306,10 @@ def _resolve_kyc_doc_actor(
             status_code=403,
             detail="Forbidden: KYC identity documents are restricted to authorized administrators.",
         )
-    token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    try:
+        token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid or expired Admin Panel session.")
     if token_sv != int(identity.get("token_version", 1) or 1):
         raise HTTPException(status_code=401, detail="Admin session has been revoked. Please sign in again.")
     if not has_admin_permission(identity["role"], required_perm, identity.get("extra_permissions")):
@@ -2283,7 +2330,7 @@ def _serve_audited_kyc_document(
 ) -> Response:
     actor = _resolve_kyc_doc_actor(request, db, user_id, doc_kind, sig, download)
     user = db.get(User, user_id)
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(status_code=404, detail="User account not found.")
 
     if doc_kind == "front":
@@ -2376,12 +2423,14 @@ def admin_kyc_records(
             q_low in str(u.id)
             or q_low in str(u.name or "").lower()
             or q_low in str(u.business_name or "").lower()
-            or q_low in str(u.phone or "").lower()
-            or q_low in str(u.email or "").lower()
+            or (can_read_pii and q_low in str(u.phone or "").lower())
+            or (can_read_pii and q_low in str(u.email or "").lower())
             or q_low in str(u.kyc_masked_number or "").lower()
         ):
             continue
         kyc_info = _resolve_user_kyc_summary(u)
+        raw_dob = getattr(u, "dob", None)
+        display_dob = raw_dob if (can_read_pii or not raw_dob) else (f"{raw_dob[:4]}-**-**" if len(raw_dob) >= 4 else "Masked")
         items.append(
             {
                 "user_id": u.id,
@@ -2390,7 +2439,7 @@ def admin_kyc_records(
                 "role": u.role,
                 "phone": u.phone if can_read_pii else (mask_phone_hint(u.phone) if u.phone else ""),
                 "email": u.email if can_read_pii else (mask_email_hint(u.email) if u.email else None),
-                "dob": getattr(u, "dob", None),
+                "dob": display_dob,
                 "location": u.location,
                 "doc_type": kyc_info["docType"] or "aadhaar",
                 "masked_number": kyc_info["maskedNumber"] or "N/A",
@@ -2459,8 +2508,24 @@ def admin_kyc_details(
         "full_name": user.name,
         "business_name": user.business_name,
         "business_reg_type": getattr(user, "business_reg_type", None),
-        "business_reg_number": getattr(user, "business_reg_number", None),
-        "dob": getattr(user, "dob", None),
+        "business_reg_number": (
+            getattr(user, "business_reg_number", None)
+            if (can_read_pii or not getattr(user, "business_reg_number", None))
+            else (
+                f"XXXX{str(getattr(user, 'business_reg_number'))[-4:]}"
+                if len(str(getattr(user, "business_reg_number"))) > 4
+                else "Masked"
+            )
+        ),
+        "dob": (
+            getattr(user, "dob", None)
+            if (can_read_pii or not getattr(user, "dob", None))
+            else (
+                f"{str(getattr(user, 'dob'))[:4]}-**-**"
+                if len(str(getattr(user, "dob"))) >= 4
+                else "Masked"
+            )
+        ),
         "email": user.email if can_read_pii else (mask_email_hint(user.email) if user.email else None),
         "phone": user.phone if can_read_pii else (mask_phone_hint(user.phone) if user.phone else ""),
         "address": user.location,
@@ -2866,7 +2931,7 @@ def admin_grant_free_pass(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     user = db.get(User, user_id)
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(status_code=404, detail="User account not found.")
 
     start_dt, exp_dt = compute_annual_expiry(user.subscription_expires_at)
@@ -2912,7 +2977,7 @@ def admin_toggle_user_status(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     user = db.get(User, user_id)
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(status_code=404, detail="User account not found.")
     user.account_suspended = not bool(user.account_suspended)
     if not user.account_suspended:
@@ -3113,7 +3178,12 @@ async def admin_save_spreadsheet_snapshot(
     body = await read_json_body(request)
     from_date = _normalize_date_param(body.get("from_date"))
     to_date = _normalize_date_param(body.get("to_date"))
-    overview = _build_admin_overview_payload(db, from_date, to_date)
+    if admin.get("role") != "owner" and not admin_has_perm(admin, "customers:read_pii"):
+        raise HTTPException(
+            status_code=403,
+            detail="Saving full multi-sheet snapshots requires owner or PII-export authorization.",
+        )
+    overview = _build_admin_overview_payload(db, from_date, to_date, admin=admin)
 
     sheets_dir = _spreadsheets_dir()
     archives_dir = _archives_dir()
@@ -3186,6 +3256,15 @@ async def admin_save_spreadsheet_snapshot(
         files_json=json.dumps(saved_files, ensure_ascii=False),
     )
     db.add(archive_row)
+    log_admin_audit(
+        db,
+        actor_email=admin["email"],
+        actor_role=admin["role"],
+        action="spreadsheet_snapshot_save",
+        target_label=f"{snapshot_id}:{label}",
+        ip_address=client_ip(request),
+        details={"from_date": from_date, "to_date": to_date, "total_rows": total_rows},
+    )
     db.commit()
 
     meta = {
@@ -3217,11 +3296,34 @@ async def admin_save_spreadsheet_snapshot(
     }
 
 
+_SHEET_REQUIRED_PERMS: dict[str, tuple[str, ...]] = {
+    "users": ("customers:read",),
+    "kyc": ("kyc:read_records",),
+    "money": ("payments:read",),
+    "shifts": ("shifts:read",),
+    "reports": ("shifts:read",),
+    "free_passes": ("free_pass:manage",),
+}
+
+
+def _check_sheet_export_permissions(admin: dict[str, Any], sheet_key: str) -> None:
+    keys = list(_SHEET_REQUIRED_PERMS.keys()) if sheet_key == "all" else [sheet_key]
+    for k in keys:
+        for perm in _SHEET_REQUIRED_PERMS.get(k, ()):
+            if not admin_has_perm(admin, perm):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Forbidden: Exporting '{k}' requires '{perm}' permission.",
+                )
+
+
 @router.get("/spreadsheet/snapshots/{snapshot_id}/download")
 def admin_download_spreadsheet_snapshot(
     snapshot_id: str,
+    request: Request,
     sheet: str = Query(default="all"),
-    _admin: dict[str, Any] = Depends(require_admin_permission("money:export")),
+    admin: dict[str, Any] = Depends(require_admin_permission("money:export")),
+    db: Session = Depends(get_db),
 ) -> FileResponse:
     clean_id = str(snapshot_id or "").strip()
     if not re.fullmatch(r"snap_[a-zA-Z0-9_-]+", clean_id):
@@ -3236,9 +3338,11 @@ def admin_download_spreadsheet_snapshot(
         "reports": "05_work_progress_reports.csv",
         "free_passes": "06_free_registration_allowlist.csv",
     }
-    filename = file_map.get(sheet.lower())
+    sheet_key = sheet.lower()
+    filename = file_map.get(sheet_key)
     if not filename:
         raise HTTPException(status_code=400, detail="Invalid spreadsheet name requested.")
+    _check_sheet_export_permissions(admin, sheet_key)
 
     resolved = resolve_safe_path(_archives_dir(), clean_id, filename)
     if resolved is None or not resolved.exists():
@@ -3246,25 +3350,52 @@ def admin_download_spreadsheet_snapshot(
             status_code=404, detail="Saved snapshot file not found on archive storage."
         )
 
+    log_admin_audit(
+        db,
+        actor_email=admin["email"],
+        actor_role=admin["role"],
+        action="spreadsheet_snapshot_download",
+        target_label=f"{clean_id}:{sheet_key}",
+        ip_address=client_ip(request),
+        details={"snapshot_id": clean_id, "sheet": sheet_key},
+    )
+    db.commit()
+
     return FileResponse(
         path=str(resolved),
         media_type="text/csv; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="pocketshift_{clean_id}_{filename}"'
+            "Content-Disposition": f'attachment; filename="pocketshift_{clean_id}_{filename}"',
+            "Cache-Control": "no-store, private",
         },
     )
 
 
 @router.get("/spreadsheet/export")
 def admin_export_spreadsheet(
+    request: Request,
     sheet: str = Query(default="all"),
     from_date: str | None = Query(default=None, alias="from"),
     to_date: str | None = Query(default=None, alias="to"),
-    _admin: dict[str, Any] = Depends(require_admin_permission("money:export")),
+    admin: dict[str, Any] = Depends(require_admin_permission("money:export")),
     db: Session = Depends(get_db),
 ) -> Response:
     sheet_key = sheet.lower()
-    overview = _build_admin_overview_payload(db, from_date, to_date)
+    all_keys = ["users", "kyc", "money", "shifts", "reports", "free_passes"]
+    if sheet_key != "all" and sheet_key not in all_keys:
+        raise HTTPException(status_code=400, detail="Invalid spreadsheet name requested.")
+    _check_sheet_export_permissions(admin, sheet_key)
+    overview = _build_admin_overview_payload(db, from_date, to_date, admin=admin)
+    log_admin_audit(
+        db,
+        actor_email=admin["email"],
+        actor_role=admin["role"],
+        action="spreadsheet_export",
+        target_label=sheet_key,
+        ip_address=client_ip(request),
+        details={"sheet": sheet_key, "from_date": from_date, "to_date": to_date},
+    )
+    db.commit()
     lines: list[str] = []
 
     if overview["date_filter"]["from"] or overview["date_filter"]["to"]:
@@ -3276,17 +3407,14 @@ def admin_export_spreadsheet(
         )
         lines.append("")
 
-    all_keys = ["users", "kyc", "money", "shifts", "reports", "free_passes"]
     if sheet_key == "all":
         for key in all_keys:
             sec = _build_spreadsheet_csv_section(overview, key, True)
             lines.extend(sec["lines"])
             lines.append("")
-    elif sheet_key in all_keys:
+    else:
         sec = _build_spreadsheet_csv_section(overview, sheet_key, True)
         lines.extend(sec["lines"])
-    else:
-        raise HTTPException(status_code=400, detail="Invalid spreadsheet name requested.")
 
     date_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     if overview["date_filter"]["from"] or overview["date_filter"]["to"]:

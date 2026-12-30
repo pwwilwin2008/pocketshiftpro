@@ -221,6 +221,16 @@ async def create_shift(
             raise HTTPException(
                 status_code=400, detail="Shift date is required for offline vacancies."
             )
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date):
+            raise HTTPException(
+                status_code=400, detail="Shift date must be in YYYY-MM-DD format."
+            )
+        try:
+            datetime.strptime(raw_date, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="Enter a valid calendar date for the shift."
+            )
         if raw_date < today_str:
             raise HTTPException(
                 status_code=400, detail="Offline shift date cannot be in the past."
@@ -903,7 +913,7 @@ async def verify_arrival_otp(
 ) -> dict[str, str]:
     enforce_rate_limit(otp_rate_limiter, request, "arrival OTP verification")
 
-    shift = db.get(Shift, shift_id)
+    shift = db.scalar(select(Shift).where(Shift.id == shift_id).with_for_update())
     if not shift:
         raise HTTPException(status_code=404, detail="Shift not found.")
     if shift.assigned_student_id != user.id:
@@ -1058,7 +1068,9 @@ async def complete_shift(
     shift.completed_at = datetime.now(timezone.utc)
     student_bank_upi: str | None = None
 
-    assigned_student = db.get(User, shift.assigned_student_id)
+    assigned_student = db.scalar(
+        select(User).where(User.id == shift.assigned_student_id).with_for_update()
+    )
     if assigned_student:
         student_bank_upi = (
             assigned_student.bank_upi_id
