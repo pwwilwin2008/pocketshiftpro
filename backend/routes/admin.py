@@ -406,12 +406,17 @@ def _build_admin_overview_payload(
         )
         kyc_info = _resolve_user_kyc_summary(u)
         has_proof = has_kyc_photo_proof(u.kyc_photo_proof_file)
+        has_back_proof = has_kyc_photo_proof(getattr(u, "kyc_back_photo_proof_file", None))
+        has_biz_proof = has_kyc_photo_proof(getattr(u, "business_proof_file", None))
         all_users_mapped.append(
             {
                 "id": u.id,
                 "role": u.role,
                 "name": u.name,
                 "business_name": u.business_name,
+                "business_reg_type": getattr(u, "business_reg_type", None),
+                "business_reg_number": getattr(u, "business_reg_number", None),
+                "dob": getattr(u, "dob", None),
                 "phone": u.phone,
                 "email": u.email,
                 "location": u.location,
@@ -432,6 +437,10 @@ def _build_admin_overview_payload(
                 "kyc_masked_number": kyc_info["maskedNumber"],
                 "has_photo_proof": has_proof,
                 "photo_proof_url": f"/api/admin/kyc/{u.id}/proof-image" if has_proof else None,
+                "has_back_photo_proof": has_back_proof,
+                "back_photo_proof_url": f"/api/admin/kyc/{u.id}/back-proof-image" if has_back_proof else None,
+                "has_business_proof": has_biz_proof,
+                "business_proof_url": f"/api/admin/kyc/{u.id}/business-proof-image" if has_biz_proof else None,
                 "photo_proof_uploaded_at": to_iso_z(u.kyc_photo_proof_uploaded_at),
                 "kyc_provider_ref": u.kyc_provider_ref,
                 "kyc_submitted_at": to_iso_z(u.kyc_submitted_at),
@@ -477,6 +486,9 @@ def _build_admin_overview_payload(
             "user_id": u["id"],
             "user_name": u["name"],
             "business_name": u["business_name"],
+            "business_reg_type": u["business_reg_type"],
+            "business_reg_number": u["business_reg_number"],
+            "dob": u["dob"],
             "role": u["role"],
             "phone": u["phone"],
             "email": u["email"],
@@ -484,6 +496,10 @@ def _build_admin_overview_payload(
             "masked_number": u["kyc_masked_number"] or "N/A",
             "has_photo_proof": u["has_photo_proof"],
             "photo_proof_url": u["photo_proof_url"],
+            "has_back_photo_proof": u["has_back_photo_proof"],
+            "back_photo_proof_url": u["back_photo_proof_url"],
+            "has_business_proof": u["has_business_proof"],
+            "business_proof_url": u["business_proof_url"],
             "photo_proof_uploaded_at": u["photo_proof_uploaded_at"],
             "provider_ref": u["kyc_provider_ref"],
             "status": u["kyc_status"],
@@ -1432,6 +1448,87 @@ async def admin_reject_payment(
     }
 
 
+@router.post("/payments/{order_id}/refund")
+async def admin_refund_payment(
+    order_id: str,
+    request: Request,
+    admin: dict[str, str] = Depends(require_primary_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Record a manually verified duplicate-charge refund in the audit trail (bank refund executed externally)."""
+    order = db.get(PaymentOrder, order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Payment order not found.")
+    if order.status not in ("paid", "pending_review"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Order cannot be marked refunded because its status is '{order.status}'.",
+        )
+    body = await read_json_body(request)
+    reason = str(body.get("reason") or body.get("note") or "Manual refund issued after bank verification.").strip()[:300]
+    order.status = "refunded"
+    order.reviewed_by = admin["email"]
+    order.reviewed_at = datetime.now(timezone.utc)
+    order.review_note = reason
+    user = db.get(User, order.user_id)
+    if user:
+        record_transaction(
+            db,
+            user.id,
+            "credit",
+            f"Admin Refund Logged ({order.order_id}): {reason[:120]}",
+            float(order.amount or 0.0),
+            user.bank_upi_id or user.upi_id or "bank-refund",
+            order.order_id,
+            order.utr_number,
+            status="REFUNDED",
+        )
+    log_admin_audit(
+        db,
+        admin["email"],
+        admin["role"],
+        "refund_payment",
+        target_user_id=order.user_id,
+        target_label=f"{user.name if user else order.user_id} ({order.order_id})",
+        ip_address=client_ip(request),
+        details=f"amount={order.amount} reason={reason}",
+    )
+    db.commit()
+    return {
+        "status": "refunded",
+        "order_id": order.order_id,
+        "message": f"Order {order.order_id} marked refunded in ledger. Ensure bank/UPI refund transfer is executed separately.",
+    }
+
+
+@router.post("/shifts/{shift_id}/close")
+async def admin_close_shift(
+    shift_id: int,
+    request: Request,
+    admin: dict[str, str] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Close/remove a fake, misleading, or unsafe job listing with audit logging."""
+    shift = db.get(Shift, shift_id)
+    if not shift:
+        raise HTTPException(status_code=404, detail="Shift listing not found.")
+    body = await read_json_body(request)
+    reason = str(body.get("reason") or "Closed by Admin moderation.").strip()[:300]
+    shift.status = "expired"
+    log_admin_audit(
+        db,
+        admin["email"],
+        admin["role"],
+        "close_shift",
+        target_user_id=shift.merchant_id,
+        target_label=f"Shift #{shift.id}: {shift.title[:80]}",
+        ip_address=client_ip(request),
+        details=reason,
+    )
+    db.commit()
+    return {"status": "expired", "shift_id": shift.id, "message": f'Shift "{shift.title}" closed by Admin.'}
+
+
 # ---------------------------------------------------------------------------
 # Safety & Wage-Not-Received Moderation + User Suspend
 # ---------------------------------------------------------------------------
@@ -1816,6 +1913,56 @@ def admin_kyc_proof_image(
     return Response(
         content=raw_bytes,
         media_type=proof_mime or user.kyc_photo_proof_mime or "image/jpeg",
+        headers={
+            "Cache-Control": "no-store, private",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/kyc/{user_id}/back-proof-image")
+def admin_kyc_back_proof_image(
+    user_id: int,
+    _admin: dict[str, str] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Response:
+    user = db.get(User, user_id)
+    fname = getattr(user, "kyc_back_photo_proof_file", None) if user else None
+    if not user or not fname:
+        raise HTTPException(status_code=404, detail="Back-side KYC photo proof not found for this user.")
+    mime = getattr(user, "kyc_back_photo_proof_mime", None) or "image/jpeg"
+    loaded = read_kyc_photo_proof(fname, mime)
+    if not loaded:
+        raise HTTPException(status_code=404, detail="Back-side KYC photo proof file is unavailable.")
+    raw_bytes, proof_mime = loaded
+    return Response(
+        content=raw_bytes,
+        media_type=proof_mime or mime,
+        headers={
+            "Cache-Control": "no-store, private",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/kyc/{user_id}/business-proof-image")
+def admin_kyc_business_proof_image(
+    user_id: int,
+    _admin: dict[str, str] = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Response:
+    user = db.get(User, user_id)
+    fname = getattr(user, "business_proof_file", None) if user else None
+    if not user or not fname:
+        raise HTTPException(status_code=404, detail="Business proof document not found for this merchant.")
+    mime = getattr(user, "business_proof_mime", None) or "image/jpeg"
+    loaded = read_kyc_photo_proof(fname, mime)
+    if not loaded:
+        raise HTTPException(status_code=404, detail="Business proof file is unavailable.")
+    raw_bytes, proof_mime = loaded
+    return Response(
+        content=raw_bytes,
+        media_type=proof_mime or mime,
         headers={
             "Cache-Control": "no-store, private",
             "X-Content-Type-Options": "nosniff",

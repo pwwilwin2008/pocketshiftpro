@@ -113,6 +113,8 @@ def _serialize_shift(
         "pay_amount": s.pay_amount,
         "poster_image": s.poster_image,
         "is_urgent_sos": bool(s.is_urgent_sos),
+        "required_skills": getattr(s, "required_skills", None) or "",
+        "vacancies_count": max(1, int(getattr(s, "vacancies_count", 1) or 1)),
         "status": s.status,
         "applicant_count": int(app_count),
         "assigned_student_id": s.assigned_student_id,
@@ -202,6 +204,11 @@ async def create_shift(
     except (TypeError, ValueError):
         pay_amount = 0.0
     is_urgent_sos = bool(body.get("is_urgent_sos"))
+    required_skills = str(body.get("required_skills") or "").strip()[:300] or None
+    try:
+        vacancies_count = max(1, min(50, int(body.get("vacancies_count") or 1)))
+    except (TypeError, ValueError):
+        vacancies_count = 1
 
     if not title or not math.isfinite(pay_amount) or pay_amount <= 0:
         raise HTTPException(status_code=400, detail="Job title and valid pay amount are required.")
@@ -239,6 +246,8 @@ async def create_shift(
         pay_amount=pay_amount,
         poster_image=poster_image,
         is_urgent_sos=is_urgent_sos,
+        required_skills=required_skills,
+        vacancies_count=vacancies_count,
         status="open",
         assigned_student_id=None,
         arrival_otp=None,
@@ -1000,9 +1009,9 @@ def direct_upi_payout(
             "paytm": re.sub(r"^upi://", "paytmmp://", upi_intent_url),
             "bhim": upi_intent_url,
         },
-        "rbi_notice": (
-            "100% Direct Bank-to-Bank UPI: Payment goes straight from your UPI app into the "
-            "student's own bank account instantly with ₹0 payout fees."
+        "direct_upi_notice": (
+            "Direct bank-to-bank UPI link: PocketShift does not hold shift wages. "
+            "Open your UPI app to pay the student's UPI ID directly (bank/UPI app rules apply)."
         ),
     }
 

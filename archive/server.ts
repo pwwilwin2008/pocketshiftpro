@@ -132,8 +132,125 @@ function resolveSafeOrigin(req: Request): string {
   return `${proto}://${safeHost}`;
 }
 
+function escapeHtml(raw: string): string {
+  return String(raw)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function getAppPublicUrl(fallbackOrigin: string): string {
+  const raw = (process.env.APP_PUBLIC_URL || "").trim().replace(/\/+$/, "");
+  if (raw && /^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(raw)) {
+    return raw;
+  }
+  return fallbackOrigin.replace(/\/+$/, "");
+}
+
+function getLegalSiteConfig() {
+  const readEnv = (key: string, fallback: string): [string, boolean] => {
+    const val = (process.env[key] || "").trim();
+    return val ? [val, true] : [fallback, false];
+  };
+  const [business_name, hasBiz] = readEnv("LEGAL_BUSINESS_NAME", "PocketShift (operator details pending)");
+  const [launch_date, hasDate] = readEnv("LEGAL_LAUNCH_DATE", "Pending launch date");
+  const [support_email, hasEmail] = readEnv("LEGAL_SUPPORT_EMAIL", "Not configured yet");
+  const [support_phone, hasPhone] = readEnv("LEGAL_SUPPORT_PHONE", "Not configured yet");
+  const [postal_address, hasAddr] = readEnv("LEGAL_POSTAL_ADDRESS", "Pending business address");
+  const [city_state, hasCity] = readEnv("LEGAL_CITY_STATE", "India (jurisdiction pending)");
+  const [grievance_officer, hasGo] = readEnv("LEGAL_GRIEVANCE_OFFICER", "Pending designation");
+  const [grievance_email] = readEnv("LEGAL_GRIEVANCE_EMAIL", support_email);
+  const [grievance_hours] = readEnv(
+    "LEGAL_GRIEVANCE_HOURS",
+    "Monday – Saturday, 10:00 AM – 6:00 PM IST (pending confirmation)"
+  );
+  const waDigits = (process.env.WHATSAPP_SENDER_NUMBER || "918078836082").replace(/\D/g, "") || "918078836082";
+  const missing_fields = [
+    ["LEGAL_BUSINESS_NAME", hasBiz],
+    ["LEGAL_LAUNCH_DATE", hasDate],
+    ["LEGAL_SUPPORT_EMAIL", hasEmail],
+    ["LEGAL_SUPPORT_PHONE", hasPhone],
+    ["LEGAL_POSTAL_ADDRESS", hasAddr],
+    ["LEGAL_CITY_STATE", hasCity],
+    ["LEGAL_GRIEVANCE_OFFICER", hasGo],
+  ]
+    .filter(([, ok]) => !ok)
+    .map(([k]) => k as string);
+  return {
+    business_name,
+    launch_date,
+    support_email,
+    support_phone,
+    postal_address,
+    city_state,
+    grievance_officer,
+    grievance_email,
+    grievance_hours,
+    configured: missing_fields.length === 0,
+    missing_fields,
+    whatsapp_sender_display: `+${waDigits}`,
+  };
+}
+
+app.get("/api/public/site-config", (req: Request, res: Response) => {
+  const origin = getAppPublicUrl(resolveSafeOrigin(req));
+  res.json({
+    app_public_url: origin,
+    manual_payment_mode: !(
+      (process.env.RAZORPAY_KEY_ID || "").trim() && (process.env.RAZORPAY_KEY_SECRET || "").trim()
+    ),
+    legal: getLegalSiteConfig(),
+  });
+});
+
+const ALLOWED_LEGAL_PAGES = new Set([
+  "terms.html",
+  "privacy.html",
+  "cookies.html",
+  "refund.html",
+  "contact.html",
+]);
+
+app.get("/legal/:pageName", (req: Request, res: Response) => {
+  const pageName = String(req.params.pageName || "");
+  if (!ALLOWED_LEGAL_PAGES.has(pageName)) {
+    res.status(404).type("text/plain").send("Legal page not found.");
+    return;
+  }
+  const filePath = path.join(BASE_DIR, "web_landing", "legal", pageName);
+  if (!fs.existsSync(filePath)) {
+    res.status(404).type("text/plain").send("Legal page not found.");
+    return;
+  }
+  const cfg = getLegalSiteConfig();
+  const origin = getAppPublicUrl(resolveSafeOrigin(req));
+  const canonical = `${origin}/legal/${pageName}`;
+  const replacements: Record<string, string> = {
+    __PS_LEGAL_BUSINESS_NAME__: escapeHtml(cfg.business_name),
+    __PS_LEGAL_LAUNCH_DATE__: escapeHtml(cfg.launch_date),
+    __PS_LEGAL_SUPPORT_EMAIL__: escapeHtml(cfg.support_email),
+    __PS_LEGAL_SUPPORT_PHONE__: escapeHtml(cfg.support_phone),
+    __PS_LEGAL_POSTAL_ADDRESS__: escapeHtml(cfg.postal_address),
+    __PS_LEGAL_CITY_STATE__: escapeHtml(cfg.city_state),
+    __PS_LEGAL_GRIEVANCE_OFFICER__: escapeHtml(cfg.grievance_officer),
+    __PS_LEGAL_GRIEVANCE_EMAIL__: escapeHtml(cfg.grievance_email),
+    __PS_LEGAL_GRIEVANCE_HOURS__: escapeHtml(cfg.grievance_hours),
+    __PS_LEGAL_WHATSAPP__: escapeHtml(cfg.whatsapp_sender_display),
+    __PS_CANONICAL_URL__: escapeHtml(canonical),
+  };
+  let html = fs.readFileSync(filePath, "utf8");
+  for (const [token, val] of Object.entries(replacements)) {
+    html = html.replaceAll(token, val);
+  }
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  res.send(html);
+});
+
 app.get("/robots.txt", (req: Request, res: Response) => {
-  const origin = resolveSafeOrigin(req);
+  const origin = getAppPublicUrl(resolveSafeOrigin(req));
   res
     .type("text/plain")
     .send(
@@ -142,14 +259,24 @@ app.get("/robots.txt", (req: Request, res: Response) => {
 });
 
 app.get("/sitemap.xml", (req: Request, res: Response) => {
-  const origin = resolveSafeOrigin(req);
-  const publicRoutes = ["/", "/student/", "/shopkeeper/", "/chat/"];
+  const origin = getAppPublicUrl(resolveSafeOrigin(req));
+  const publicRoutes = [
+    "/",
+    "/student/",
+    "/shopkeeper/",
+    "/chat/",
+    "/legal/terms.html",
+    "/legal/privacy.html",
+    "/legal/cookies.html",
+    "/legal/refund.html",
+    "/legal/contact.html",
+  ];
   const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
     ...publicRoutes.map(
       (route) =>
-        `  <url><loc>${origin}${route}</loc><changefreq>weekly</changefreq><priority>${
+        `  <url><loc>${escapeHtml(origin + route)}</loc><changefreq>weekly</changefreq><priority>${
           route === "/" ? "1.0" : "0.8"
         }</priority></url>`
     ),
@@ -505,7 +632,11 @@ if (fs.existsSync(sharedDir)) {
 }
 // Shared landing page renderer supporting independent, non-overlapping Student (/student/install) and Merchant (/shopkeeper/install) PWA scopes
 // This allows a dual-role user (both Student & Merchant) to install BOTH apps simultaneously on the same phone with zero scope conflict.
-function sendLandingPageHtml(res: Response, manifestRole: "none" | "student" | "merchant"): void {
+function sendLandingPageHtml(
+  res: Response,
+  manifestRole: "none" | "student" | "merchant",
+  req?: Request
+): void {
   const landingHtmlPath = path.join(landingDir, "index.html");
   if (!fs.existsSync(landingHtmlPath)) {
     res.status(404).end();
@@ -526,12 +657,18 @@ function sendLandingPageHtml(res: Response, manifestRole: "none" | "student" | "
     standaloneRedirect = "/shopkeeper/?source=pwa";
   }
 
+  const origin = getAppPublicUrl(req ? resolveSafeOrigin(req) : "https://pocketshift.onrender.com");
+  const canonical = `${origin}/`;
+  const ogImage = `${origin}/shared/icons/pocketshift-512.png?v=6`;
+
   let html = fs.readFileSync(landingHtmlPath, "utf8");
   html = html
     .replace("__PS_MANIFEST_TAG__", manifestTag)
     .replace("__PS_APPLE_TITLE__", appleTitle)
     .replace("__PS_MANIFEST_ROLE__", manifestRole)
-    .replace("__PS_STANDALONE_REDIRECT__", standaloneRedirect);
+    .replace("__PS_STANDALONE_REDIRECT__", standaloneRedirect)
+    .replaceAll("__PS_CANONICAL_URL__", escapeHtml(canonical))
+    .replaceAll("__PS_OG_IMAGE_URL__", escapeHtml(ogImage));
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -539,11 +676,11 @@ function sendLandingPageHtml(res: Response, manifestRole: "none" | "student" | "
 }
 
 // Non-overlapping in-scope install landing pages (same landing UI — NO registration form required before installing)
-app.get(["/student/install", "/student/install/"], (_req: Request, res: Response) => {
-  sendLandingPageHtml(res, "student");
+app.get(["/student/install", "/student/install/"], (req: Request, res: Response) => {
+  sendLandingPageHtml(res, "student", req);
 });
-app.get(["/shopkeeper/install", "/shopkeeper/install/"], (_req: Request, res: Response) => {
-  sendLandingPageHtml(res, "merchant");
+app.get(["/shopkeeper/install", "/shopkeeper/install/"], (req: Request, res: Response) => {
+  sendLandingPageHtml(res, "merchant", req);
 });
 
 if (fs.existsSync(studentDir)) {
@@ -618,7 +755,7 @@ if (fs.existsSync(landingDir)) {
       res.redirect(302, "/student/install");
       return;
     }
-    sendLandingPageHtml(res, "none");
+    sendLandingPageHtml(res, "none", req);
   });
   app.use("/", express.static(landingDir, { index: false, setHeaders: noCacheHtmlHeaders }));
 }

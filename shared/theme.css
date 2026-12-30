@@ -477,19 +477,19 @@ textarea {
 }
 
 .password-wrap input {
-  padding-right: 64px;
+  padding-right: 72px;
 }
 
 .password-toggle-btn {
   position: absolute;
   right: 8px;
-  background: transparent;
+  background: var(--bg-surface, #ffffff);
   border: none;
   color: var(--text-muted);
   font-size: 0.76rem;
   font-weight: 700;
   cursor: pointer;
-  padding: 4px 7px;
+  padding: 4px 8px;
   border-radius: 5px;
 }
 
@@ -1931,7 +1931,8 @@ body.portal-bright .site-header .btn-ghost:hover:not(:disabled) {
 
 body.portal-bright .site-header .mobile-menu-btn {
   color: #ffffff;
-  border-color: rgba(224, 242, 254, 0.36);
+  background: rgba(15, 23, 42, 0.28);
+  border-color: rgba(255, 255, 255, 0.45);
 }
 
 body.portal-bright .brand-link {

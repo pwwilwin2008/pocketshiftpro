@@ -9,6 +9,7 @@
   let selectedKycDocType = "";
   let kycFlowOpen = false;
   let kycPhotoProofDataUrl = "";
+  let kycBackPhotoProofDataUrl = "";
   let selectedRatingStars = 5;
   let offlineVacancyCount = 0;
   let onlineVacancyCount = 0;
@@ -743,6 +744,8 @@
             <span>Location: <strong>${window.escapeHtml(s.location)}</strong></span>
             <span>Date: <strong>${window.escapeHtml(s.shift_date)}</strong></span>
             <span>Timing: <strong>${window.escapeHtml(s.shift_time)}</strong></span>
+            ${Number(s.vacancies_count || 1) > 1 ? `<span>Vacancies: <strong>${Number(s.vacancies_count)}</strong></span>` : ""}
+            ${s.required_skills ? `<span>Skills: <strong>${window.escapeHtml(s.required_skills)}</strong></span>` : ""}
           </div>
           <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-top:1px solid var(--border-subtle); padding-top:12px;">
             <input type="text" id="applyNote_${s.id}" placeholder="Short intro note for merchant (optional)" style="flex:1; min-width:200px;" />
@@ -1841,10 +1844,13 @@
         if (chosenDoc && chosenDoc.masked_number) {
           linkedBox.classList.remove("hidden");
           linkedBox.className = `notice ${isVerified ? "notice-emerald" : "notice-brand"}`;
-          const proofText = data.has_kyc_photo_proof ? " · Photo Proof: <strong>Uploaded ✓</strong>" : "";
+          const proofText = data.has_kyc_photo_proof
+            ? ` · Front Photo: <strong>Uploaded ✓</strong>${data.has_kyc_back_photo_proof ? " · Back Photo: <strong>Uploaded ✓</strong>" : ""}`
+            : "";
+          const dobText = data.dob ? ` · DOB: <span class="mono">${window.escapeHtml(data.dob)}</span>` : "";
           linkedBox.innerHTML = `<strong>Submitted ID:</strong> ${window.escapeHtml(
             KYC_DOC_META[chosenKey]?.title || chosenKey
-          )} (<span class="mono">${window.escapeHtml(chosenDoc.masked_number)}</span>)${proofText} · Ref: <span class="mono">${window.escapeHtml(
+          )} (<span class="mono">${window.escapeHtml(chosenDoc.masked_number)}</span>)${dobText}${proofText} · Ref: <span class="mono">${window.escapeHtml(
             data.kyc_provider_ref || "N/A"
           )}</span>`;
         } else {
@@ -1852,11 +1858,27 @@
         }
       }
 
+      const rejectedBox = document.getElementById("kycRejectedBox");
+      if (rejectedBox) {
+        if (data.kyc_status === "rejected") {
+          rejectedBox.classList.remove("hidden");
+          const rHint = document.getElementById("kycRejectedHint");
+          if (rHint) {
+            const note = chosenDoc?.review_note || data.user?.kyc_review_note || "";
+            rHint.textContent = note
+              ? `Reason: ${note}. Please upload a clear, unedited photo of your valid ID above to resubmit.`
+              : "Please upload a clear, unedited photo of your valid ID above to resubmit for admin review.";
+          }
+        } else {
+          rejectedBox.classList.add("hidden");
+        }
+      }
+
       const pendingBox = document.getElementById("kycPendingBox");
       if (data.kyc_status === "pending") {
         pendingBox.classList.remove("hidden");
         document.getElementById("kycPendingHint").textContent =
-          `Your ID & photo proof are queued for verification in the private PocketShift Admin Panel (Ref: ${data.kyc_provider_ref || ""}). Tap Refresh Verification Status once reviewed.`;
+          `Your ID & photo proof are queued for manual review in the private PocketShift Admin Panel (Ref: ${data.kyc_provider_ref || ""}). Uploading does not automatically verify your identity.`;
       } else {
         pendingBox.classList.add("hidden");
       }
@@ -3046,6 +3068,29 @@
       }
     });
 
+    // KYC Back-Side Photo Proof File Upload & Compression (Optional)
+    document.getElementById("kycBackPhotoProofInput")?.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) {
+        kycBackPhotoProofDataUrl = "";
+        document.getElementById("kycBackPhotoPreviewWrap")?.classList.add("hidden");
+        return;
+      }
+      try {
+        const compressed = await window.psCompressImageToDataUrl(file, 1000, 0.78);
+        kycBackPhotoProofDataUrl = compressed;
+        const img = document.getElementById("kycBackPhotoPreviewImg");
+        if (img) img.src = compressed;
+        document.getElementById("kycBackPhotoPreviewWrap")?.classList.remove("hidden");
+        const nameEl = document.getElementById("kycBackPhotoProofName");
+        if (nameEl) nameEl.textContent = `Selected back photo: ${file.name}`;
+      } catch (err) {
+        kycBackPhotoProofDataUrl = "";
+        document.getElementById("kycBackPhotoPreviewWrap")?.classList.add("hidden");
+        window.psToast(err.message || "Could not process back photo image.", "error");
+      }
+    });
+
     document.getElementById("submitKycBtn").addEventListener("click", async () => {
       if (!selectedKycDocType) {
         window.psToast("Please tap the flowchart and choose Aadhaar, PAN, or Driving Licence first.", "warning");
@@ -3057,24 +3102,32 @@
         return;
       }
       if (!kycPhotoProofDataUrl) {
-        window.psToast("Please upload a clear photo proof of your selected ID document.", "warning");
+        window.psToast("Please upload a clear front-side photo proof of your selected ID document.", "warning");
         return;
       }
+      const dob = (document.getElementById("kycDobInput")?.value || "").trim();
       try {
+        const payload = {
+          doc_type: selectedKycDocType,
+          doc_number: docNumber,
+          photo_proof_data_url: kycPhotoProofDataUrl,
+        };
+        if (dob) payload.dob = dob;
+        if (kycBackPhotoProofDataUrl) payload.back_photo_proof_data_url = kycBackPhotoProofDataUrl;
         const resp = await apiFetch("/api/auth/kyc-update", {
           method: "POST",
           headers: authHeaders(),
-          body: JSON.stringify({
-            doc_type: selectedKycDocType,
-            doc_number: docNumber,
-            photo_proof_data_url: kycPhotoProofDataUrl,
-          }),
+          body: JSON.stringify(payload),
         });
         document.getElementById("kycOriginalNumberInput").value = "";
         const fileIn = document.getElementById("kycPhotoProofInput");
         if (fileIn) fileIn.value = "";
+        const backFileIn = document.getElementById("kycBackPhotoProofInput");
+        if (backFileIn) backFileIn.value = "";
         kycPhotoProofDataUrl = "";
+        kycBackPhotoProofDataUrl = "";
         document.getElementById("kycPhotoPreviewWrap")?.classList.add("hidden");
+        document.getElementById("kycBackPhotoPreviewWrap")?.classList.add("hidden");
         window.psToast(resp.message, "success");
         loadKycStatus();
       } catch (err) {

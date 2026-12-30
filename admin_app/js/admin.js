@@ -772,21 +772,43 @@
         );
         const proofTitle = `${k.user_name} · ${String(k.doc_type || "ID").replace(/_/g, " ").toUpperCase()}`;
         const proofMeta = `Masked ID: ${k.masked_number || "N/A"} · Ref: ${k.provider_ref || "N/A"}`;
+        const extraDocsBtns = [];
+        if (k.has_back_photo_proof && k.back_photo_proof_url) {
+          extraDocsBtns.push(
+            `<button type="button" class="btn btn-outline btn-sm kyc-zoom-proof-btn" data-proof-url="${window.escapeHtml(
+              k.back_photo_proof_url
+            )}" data-proof-title="${window.escapeHtml(proofTitle + " (Back Side)")}" data-proof-meta="${window.escapeHtml(
+              proofMeta
+            )}">Inspect Back Photo</button>`
+          );
+        }
+        if (k.has_business_proof && k.business_proof_url) {
+          extraDocsBtns.push(
+            `<button type="button" class="btn btn-outline btn-sm kyc-zoom-proof-btn" data-proof-url="${window.escapeHtml(
+              k.business_proof_url
+            )}" data-proof-title="${window.escapeHtml(proofTitle + " (Business Proof)")}" data-proof-meta="${window.escapeHtml(
+              (k.business_reg_type ? k.business_reg_type.toUpperCase() + " " : "") + (k.business_reg_number || proofMeta)
+            )}">Inspect Business Proof</button>`
+          );
+        }
         const photoProofBlock =
           k.has_photo_proof && k.photo_proof_url
             ? `<div style="display:flex; align-items:center; gap:12px;">
                 <img class="admin-proof-thumb kyc-proof-thumb-el" data-proof-url="${window.escapeHtml(
                   k.photo_proof_url
-                )}" data-proof-title="${window.escapeHtml(proofTitle)}" data-proof-meta="${window.escapeHtml(
+                )}" data-proof-title="${window.escapeHtml(proofTitle + " (Front Side)")}" data-proof-meta="${window.escapeHtml(
                 proofMeta
-              )}" alt="Uploaded KYC photo proof for ${window.escapeHtml(k.user_name)}" />
+              )}" alt="Uploaded KYC front photo proof for ${window.escapeHtml(k.user_name)}" />
                 <div>
                   <div class="kpi-label">Uploaded Photo Proof</div>
-                  <button type="button" class="btn btn-outline btn-sm kyc-zoom-proof-btn" style="margin-top:4px;" data-proof-url="${window.escapeHtml(
-                    k.photo_proof_url
-                  )}" data-proof-title="${window.escapeHtml(proofTitle)}" data-proof-meta="${window.escapeHtml(
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
+                    <button type="button" class="btn btn-outline btn-sm kyc-zoom-proof-btn" data-proof-url="${window.escapeHtml(
+                      k.photo_proof_url
+                    )}" data-proof-title="${window.escapeHtml(proofTitle + " (Front Side)")}" data-proof-meta="${window.escapeHtml(
                 proofMeta
-              )}">Inspect Full Photo</button>
+              )}">Inspect Front Photo</button>
+                    ${extraDocsBtns.join("")}
+                  </div>
                 </div>
               </div>`
             : `<div>
@@ -804,7 +826,7 @@
                 <span class="status-label ${statusCls}">${window.escapeHtml(k.status)}</span>
               </div>
               <div style="font-size:0.82rem; color:var(--text-secondary); margin-top:4px;">
-                ${k.business_name ? `${window.escapeHtml(k.business_name)} · ` : ""}Phone: <strong class="mono">${window.escapeHtml(k.phone)}</strong>${k.email ? ` · ${window.escapeHtml(k.email)}` : ""}
+                ${k.business_name ? `${window.escapeHtml(k.business_name)} · ` : ""}${k.dob ? `DOB: <span class="mono">${window.escapeHtml(k.dob)}</span> · ` : ""}${k.business_reg_number ? `Biz Reg: <span class="mono">${window.escapeHtml((k.business_reg_type || "REG").toUpperCase())} ${window.escapeHtml(k.business_reg_number)}</span> · ` : ""}Phone: <strong class="mono">${window.escapeHtml(k.phone)}</strong>${k.email ? ` · ${window.escapeHtml(k.email)}` : ""}
               </div>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">${contactHtml}</div>

@@ -220,7 +220,7 @@ def wallet_receive_qr(user: User = Depends(get_current_user)) -> dict[str, Any]:
         "has_personal_bank_upi": has_personal_bank_upi,
         "upi_uri": upi_uri,
         "qr_data_url": qr_data_url,
-        "rbi_mode": "direct_bank_upi_zero_custody",
+        "settlement_mode": "direct_bank_upi_non_custodial",
     }
 
 
@@ -242,8 +242,8 @@ async def wallet_update_bank_upi(
     db.refresh(user)
     return {
         "message": (
-            f"Personal Bank UPI ID ({bank_upi}) saved! Merchants can now pay shift wages straight "
-            "into your bank account instantly via Direct UPI with ₹0 fees."
+            f"Personal Bank UPI ID ({bank_upi}) saved! Merchants can now generate a Direct UPI link "
+            "to pay shift wages straight to your bank UPI ID."
         ),
         "user": serialize_user(user),
     }
@@ -469,9 +469,9 @@ async def wallet_withdraw_referral(
     res_str = str(int(res_inr)) if res_inr == int(res_inr) else f"{res_inr:.2f}"
     return {
         "message": (
-            f"₹{amt_str} from your referral wallet ready for {dest_upi} (₹{res_str} remains reserved for next month renewal)."
+            f"₹{amt_str} referral credit request prepared as a UPI link to {dest_upi} — not yet settled by bank (₹{res_str} remains reserved for next month renewal)."
             if purpose_mode == "any_purpose_upi"
-            else f"₹{amt_str} withdrawal to {dest_upi} processed! (₹{res_str} remains reserved for next month renewal)."
+            else f"₹{amt_str} UPI payout link prepared for {dest_upi} — manual completion required in your UPI app (₹{res_str} remains reserved for next month renewal)."
         ),
         "amount_withdrawn_inr": clean_amount,
         "recipient_upi_id": dest_upi,
@@ -945,15 +945,14 @@ async def wallet_send_upi(
     # Do NOT record a wallet debit before the payment is actually confirmed in the UPI app.
     return {
         "mode": "direct_bank_upi_link",
-        "rbi_compliant": True,
         "debit_recorded": False,
         "fee_inr": 0,
         "upi_intent_url": upi_intent_url,
         "qr_data_url": qr_data_url,
         "app_links": _upi_app_links(upi_intent_url),
         "message": (
-            f"Free Direct UPI link ready for ₹{amount:.0f} to {dest} "
-            "(goes straight to bank account instantly · ₹0 fee). No debit is recorded until payment is confirmed."
+            f"Direct UPI link ready for ₹{amount:.0f} to {dest}. "
+            "PocketShift does not hold funds or confirm bank settlement automatically — complete and verify the transfer in your UPI app."
         ),
         "user": serialize_user(user),
     }

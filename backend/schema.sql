@@ -47,8 +47,16 @@ CREATE TABLE IF NOT EXISTS users (
     kyc_selected_doc_type VARCHAR(32),
     kyc_masked_number VARCHAR(64),
     kyc_original_number_enc TEXT,
+    dob VARCHAR(16),
+    email_verified BOOLEAN NOT NULL DEFAULT 0,
     kyc_photo_proof_file VARCHAR(255),
     kyc_photo_proof_mime VARCHAR(64),
+    kyc_back_photo_proof_file VARCHAR(255),
+    kyc_back_photo_proof_mime VARCHAR(64),
+    business_reg_type VARCHAR(48),
+    business_reg_number VARCHAR(80),
+    business_proof_file VARCHAR(255),
+    business_proof_mime VARCHAR(64),
     kyc_photo_proof_uploaded_at TIMESTAMP,
     kyc_verified BOOLEAN NOT NULL DEFAULT 0,
     kyc_status VARCHAR(24) NOT NULL DEFAULT 'not_submitted',
@@ -91,6 +99,8 @@ CREATE TABLE IF NOT EXISTS shifts (
     pay_amount REAL NOT NULL,
     poster_image TEXT,
     is_urgent_sos BOOLEAN NOT NULL DEFAULT 0,
+    required_skills VARCHAR(300),
+    vacancies_count INTEGER NOT NULL DEFAULT 1,
     status VARCHAR(24) NOT NULL DEFAULT 'open',
     assigned_student_id INTEGER REFERENCES users(id),
     arrival_otp VARCHAR(12),
@@ -270,3 +280,14 @@ CREATE TABLE IF NOT EXISTS rtc_signals (
     status VARCHAR(32) NOT NULL DEFAULT 'BRIDGE_CONNECTED',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    token_hash VARCHAR(64) NOT NULL UNIQUE,
+    expires_at TIMESTAMP NOT NULL,
+    used_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens (user_id);
+

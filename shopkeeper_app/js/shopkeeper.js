@@ -9,6 +9,8 @@
   let selectedKycDocType = "";
   let kycFlowOpen = false;
   let kycPhotoProofDataUrl = "";
+  let kycBackPhotoProofDataUrl = "";
+  let kycBusinessProofDataUrl = "";
   let activeDirectWageShiftId = null;
   let offlinePosterDataUrl = "";
   let onlinePosterDataUrl = "";
@@ -1292,10 +1294,19 @@
         if (chosenDoc && chosenDoc.masked_number) {
           linkedBox.classList.remove("hidden");
           linkedBox.className = `notice ${isVerified ? "notice-emerald" : "notice-brand"}`;
-          const proofText = data.has_kyc_photo_proof ? " · Photo Proof: <strong>Uploaded ✓</strong>" : "";
+          const proofParts = [];
+          if (data.has_kyc_photo_proof) proofParts.push("Front Photo: <strong>Uploaded ✓</strong>");
+          if (data.has_kyc_back_photo_proof) proofParts.push("Back Photo: <strong>Uploaded ✓</strong>");
+          if (data.has_business_proof) proofParts.push("Business Proof: <strong>Uploaded ✓</strong>");
+          const proofText = proofParts.length ? ` · ${proofParts.join(" · ")}` : "";
+          const bizText = data.business_reg_number
+            ? ` · Reg: <span class="mono">${window.escapeHtml(
+                (data.business_reg_type || "REG").toUpperCase()
+              )} ${window.escapeHtml(data.business_reg_number)}</span>`
+            : "";
           linkedBox.innerHTML = `<strong>Submitted ID:</strong> ${window.escapeHtml(
             KYC_DOC_META[chosenKey]?.title || chosenKey
-          )} (<span class="mono">${window.escapeHtml(chosenDoc.masked_number)}</span>)${proofText} · Ref: <span class="mono">${window.escapeHtml(
+          )} (<span class="mono">${window.escapeHtml(chosenDoc.masked_number)}</span>)${bizText}${proofText} · Ref: <span class="mono">${window.escapeHtml(
             data.kyc_provider_ref || "N/A"
           )}</span>`;
         } else {
@@ -1303,11 +1314,27 @@
         }
       }
 
+      const rejectedBox = document.getElementById("kycRejectedBox");
+      if (rejectedBox) {
+        if (data.kyc_status === "rejected") {
+          rejectedBox.classList.remove("hidden");
+          const rHint = document.getElementById("kycRejectedHint");
+          if (rHint) {
+            const note = chosenDoc?.review_note || data.user?.kyc_review_note || "";
+            rHint.textContent = note
+              ? `Reason: ${note}. Please upload a clear, unedited photo of your valid ID above to resubmit.`
+              : "Please upload a clear, unedited photo of your valid ID above to resubmit for admin review.";
+          }
+        } else {
+          rejectedBox.classList.add("hidden");
+        }
+      }
+
       const pendingBox = document.getElementById("kycPendingBox");
       if (data.kyc_status === "pending") {
         pendingBox.classList.remove("hidden");
         document.getElementById("kycPendingHint").textContent =
-          `Your ID & photo proof are queued for verification in the private PocketShift Admin Panel (Ref: ${data.kyc_provider_ref || ""}). Tap Refresh Verification Status once reviewed.`;
+          `Your ID & photo proof are queued for manual review in the private PocketShift Admin Panel (Ref: ${data.kyc_provider_ref || ""}). Uploading does not automatically verify your identity.`;
       } else {
         pendingBox.classList.add("hidden");
       }
@@ -1972,6 +1999,8 @@
             shift_time: document.getElementById("offTime").value,
             location: document.getElementById("offLocation").value,
             description: document.getElementById("offDesc").value,
+            required_skills: (document.getElementById("offSkills")?.value || "").trim(),
+            vacancies_count: Math.max(1, Math.min(50, Number(document.getElementById("offVacancies")?.value) || 1)),
             is_urgent_sos: document.getElementById("offUrgent").checked,
             poster_image: offlinePosterDataUrl || null,
             disclaimer_accepted: true,
@@ -1980,6 +2009,10 @@
         window.psToast(resp.message, "success");
         document.getElementById("offTitle").value = "";
         document.getElementById("offDesc").value = "";
+        const offSkillsEl = document.getElementById("offSkills");
+        if (offSkillsEl) offSkillsEl.value = "";
+        const offVacEl = document.getElementById("offVacancies");
+        if (offVacEl) offVacEl.value = "1";
         clearPosterPreview("offline");
         const offDisc = document.getElementById("offDisclaimerCheck");
         if (offDisc) offDisc.checked = false;
@@ -2008,6 +2041,8 @@
             pay_amount: Number(document.getElementById("onPay").value),
             shift_time: document.getElementById("onTime").value,
             description: document.getElementById("onDesc").value,
+            required_skills: (document.getElementById("onSkills")?.value || "").trim(),
+            vacancies_count: Math.max(1, Math.min(50, Number(document.getElementById("onVacancies")?.value) || 1)),
             poster_image: onlinePosterDataUrl || null,
             disclaimer_accepted: true,
           }),
@@ -2015,6 +2050,10 @@
         window.psToast(resp.message, "success");
         document.getElementById("onTitle").value = "";
         document.getElementById("onDesc").value = "";
+        const onSkillsEl = document.getElementById("onSkills");
+        if (onSkillsEl) onSkillsEl.value = "";
+        const onVacEl = document.getElementById("onVacancies");
+        if (onVacEl) onVacEl.value = "1";
         clearPosterPreview("online");
         const onDisc = document.getElementById("onDisclaimerCheck");
         if (onDisc) onDisc.checked = false;
@@ -2138,6 +2177,52 @@
       }
     });
 
+    // Optional Back-Side ID Photo Upload & Compression
+    document.getElementById("kycBackPhotoProofInput")?.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) {
+        kycBackPhotoProofDataUrl = "";
+        document.getElementById("kycBackPhotoPreviewWrap")?.classList.add("hidden");
+        return;
+      }
+      try {
+        const compressed = await window.psCompressImageToDataUrl(file, 1000, 0.78);
+        kycBackPhotoProofDataUrl = compressed;
+        const img = document.getElementById("kycBackPhotoPreviewImg");
+        if (img) img.src = compressed;
+        document.getElementById("kycBackPhotoPreviewWrap")?.classList.remove("hidden");
+        const nameEl = document.getElementById("kycBackPhotoProofName");
+        if (nameEl) nameEl.textContent = `Selected back photo: ${file.name}`;
+      } catch (err) {
+        kycBackPhotoProofDataUrl = "";
+        document.getElementById("kycBackPhotoPreviewWrap")?.classList.add("hidden");
+        window.psToast(err.message || "Could not process back photo image.", "error");
+      }
+    });
+
+    // Optional Business Proof Photo Upload & Compression
+    document.getElementById("kycBusinessProofInput")?.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) {
+        kycBusinessProofDataUrl = "";
+        document.getElementById("kycBusinessProofPreviewWrap")?.classList.add("hidden");
+        return;
+      }
+      try {
+        const compressed = await window.psCompressImageToDataUrl(file, 1000, 0.78);
+        kycBusinessProofDataUrl = compressed;
+        const img = document.getElementById("kycBusinessProofPreviewImg");
+        if (img) img.src = compressed;
+        document.getElementById("kycBusinessProofPreviewWrap")?.classList.remove("hidden");
+        const nameEl = document.getElementById("kycBusinessProofName");
+        if (nameEl) nameEl.textContent = `Selected business proof: ${file.name}`;
+      } catch (err) {
+        kycBusinessProofDataUrl = "";
+        document.getElementById("kycBusinessProofPreviewWrap")?.classList.add("hidden");
+        window.psToast(err.message || "Could not process business proof image.", "error");
+      }
+    });
+
     document.getElementById("submitKycBtn").addEventListener("click", async () => {
       if (!selectedKycDocType) {
         window.psToast("Please tap the flowchart and choose Aadhaar, PAN, or Driving Licence first.", "warning");
@@ -2149,24 +2234,39 @@
         return;
       }
       if (!kycPhotoProofDataUrl) {
-        window.psToast("Please upload a clear photo proof of your selected ID document.", "warning");
+        window.psToast("Please upload a clear front-side photo proof of your selected ID document.", "warning");
         return;
       }
+      const businessRegType = (document.getElementById("kycBusinessRegType")?.value || "").trim();
+      const businessRegNumber = (document.getElementById("kycBusinessRegNumber")?.value || "").trim();
       try {
+        const payload = {
+          doc_type: selectedKycDocType,
+          doc_number: docNumber,
+          photo_proof_data_url: kycPhotoProofDataUrl,
+        };
+        if (kycBackPhotoProofDataUrl) payload.back_photo_proof_data_url = kycBackPhotoProofDataUrl;
+        if (businessRegType) payload.business_reg_type = businessRegType;
+        if (businessRegNumber) payload.business_reg_number = businessRegNumber;
+        if (kycBusinessProofDataUrl) payload.business_proof_data_url = kycBusinessProofDataUrl;
         const resp = await apiFetch("/api/auth/kyc-update", {
           method: "POST",
           headers: authHeaders(),
-          body: JSON.stringify({
-            doc_type: selectedKycDocType,
-            doc_number: docNumber,
-            photo_proof_data_url: kycPhotoProofDataUrl,
-          }),
+          body: JSON.stringify(payload),
         });
         document.getElementById("kycOriginalNumberInput").value = "";
         const fileIn = document.getElementById("kycPhotoProofInput");
         if (fileIn) fileIn.value = "";
+        const backFileIn = document.getElementById("kycBackPhotoProofInput");
+        if (backFileIn) backFileIn.value = "";
+        const bizFileIn = document.getElementById("kycBusinessProofInput");
+        if (bizFileIn) bizFileIn.value = "";
         kycPhotoProofDataUrl = "";
+        kycBackPhotoProofDataUrl = "";
+        kycBusinessProofDataUrl = "";
         document.getElementById("kycPhotoPreviewWrap")?.classList.add("hidden");
+        document.getElementById("kycBackPhotoPreviewWrap")?.classList.add("hidden");
+        document.getElementById("kycBusinessProofPreviewWrap")?.classList.add("hidden");
         window.psToast(resp.message, "success");
         loadKycStatus();
       } catch (err) {

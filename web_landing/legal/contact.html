@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Contact &amp; Grievance Support — PocketShift</title>
   <meta name="description" content="Contact PocketShift support for payment help, safety complaints, unpaid wage reports, or account deletion." />
+  <link rel="canonical" href="__PS_CANONICAL_URL__" />
   <link rel="icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/shared/theme.css" />
   <style>
@@ -16,7 +17,7 @@
     .contact-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin: 18px 0 22px; }
     .contact-box { background: var(--bg-canvas-alt, #f8fafc); border: 1px solid var(--border-subtle, #e2e8f0); border-radius: 14px; padding: 16px; }
     .contact-box h3 { font-size: 0.95rem; margin: 0 0 6px; color: var(--text-primary, #0f172a); }
-    .legal-placeholder { background: #fef3c7; color: #92400e; padding: 1px 6px; border-radius: 5px; font-weight: 700; font-family: var(--font-mono, monospace); font-size: 0.86rem; }
+    .legal-field { font-weight: 600; color: var(--text-primary, #0f172a); }
     .legal-nav { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-subtle, #e2e8f0); font-size: 0.88rem; }
     .legal-nav a { color: var(--brand-primary, #2563eb); text-decoration: none; font-weight: 600; }
     .legal-nav a:hover { text-decoration: underline; }
@@ -51,19 +52,19 @@
       <div class="contact-grid">
         <div class="contact-box">
           <h3>Operator / Business Name</h3>
-          <p><span class="legal-placeholder">[YOUR NAME / BUSINESS NAME]</span></p>
+          <p><span class="legal-field">__PS_LEGAL_BUSINESS_NAME__</span></p>
         </div>
         <div class="contact-box">
           <h3>Support Email</h3>
-          <p><span class="legal-placeholder">[YOUR SUPPORT EMAIL]</span></p>
+          <p><span class="legal-field">__PS_LEGAL_SUPPORT_EMAIL__</span></p>
         </div>
         <div class="contact-box">
           <h3>Support Phone / WhatsApp</h3>
-          <p><span class="legal-placeholder">[YOUR SUPPORT PHONE]</span></p>
+          <p><span class="legal-field">__PS_LEGAL_SUPPORT_PHONE__</span></p>
         </div>
         <div class="contact-box">
           <h3>Office / Postal Address</h3>
-          <p><span class="legal-placeholder">[YOUR FULL POSTAL ADDRESS]</span></p>
+          <p><span class="legal-field">__PS_LEGAL_POSTAL_ADDRESS__</span></p>
         </div>
       </div>
 
@@ -76,9 +77,9 @@
 
       <h2>Grievance Officer (India IT Rules)</h2>
       <p>
-        Name: <span class="legal-placeholder">[YOUR NAME / GRIEVANCE OFFICER NAME]</span><br />
-        Email: <span class="legal-placeholder">[YOUR SUPPORT EMAIL]</span><br />
-        Working Hours: <span class="legal-placeholder">[e.g., Monday – Saturday, 10:00 AM – 6:00 PM IST]</span>
+        Name: <span class="legal-field">__PS_LEGAL_GRIEVANCE_OFFICER__</span><br />
+        Email: <span class="legal-field">__PS_LEGAL_GRIEVANCE_EMAIL__</span><br />
+        Working Hours: <span class="legal-field">__PS_LEGAL_GRIEVANCE_HOURS__</span>
       </p>
 
       <nav class="legal-nav" aria-label="Related Legal Pages">

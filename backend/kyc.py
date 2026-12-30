@@ -74,6 +74,9 @@ PAN_ENTITY_LABELS: dict[str, str] = {
 
 def _r2_config() -> dict[str, str] | None:
     endpoint = os.environ.get("R2_ENDPOINT_URL", "").strip().rstrip("/")
+    account_id = os.environ.get("R2_ACCOUNT_ID", "").strip()
+    if not endpoint and account_id and re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", account_id):
+        endpoint = f"https://{account_id}.r2.cloudflarestorage.com"
     bucket = os.environ.get("R2_BUCKET", "").strip()
     access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
     secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
@@ -281,7 +284,7 @@ def _is_valid_kyc_filename(filename: str | None) -> str | None:
     if not filename:
         return None
     clean = os.path.basename(str(filename).strip())
-    if not re.fullmatch(r"kyc_u\d+_\d+_[a-f0-9]{6}\.(jpg|png|webp)", clean):
+    if not re.fullmatch(r"(?:kyc|kycb|biz)_u\d+_\d+_[a-f0-9]{6}\.(jpg|png|webp)", clean):
         return None
     return clean
 
@@ -293,11 +296,14 @@ def resolve_safe_kyc_proof_path(filename: str | None) -> Path | None:
     return resolve_safe_path(get_kyc_proofs_dir(), clean)
 
 
-def validate_and_save_kyc_photo_proof(user_id: int, data_url: str) -> dict[str, Any]:
+def validate_and_save_kyc_photo_proof(
+    user_id: int, data_url: str, prefix: str = "kyc"
+) -> dict[str, Any]:
     checked = validate_kyc_photo_proof_data_url(data_url)
     if not checked.get("valid"):
         return {"ok": False, "error": checked.get("error")}
-    safe_name = f"kyc_u{user_id}_{int(time.time() * 1000)}_{secrets.token_hex(3)}.{checked['ext']}"
+    safe_prefix = prefix if prefix in ("kyc", "kycb", "biz") else "kyc"
+    safe_name = f"{safe_prefix}_u{user_id}_{int(time.time() * 1000)}_{secrets.token_hex(3)}.{checked['ext']}"
 
     if r2_enabled():
         try:
@@ -728,6 +734,37 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
     chosen_type = str(body.get("doc_type") or "").strip().lower()
     chosen_num = str(body.get("doc_number") or "").strip()
     raw_photo = str(body.get("photo_proof_data_url") or "").strip()
+    raw_back_photo = str(body.get("back_photo_proof_data_url") or "").strip()
+    raw_business_proof = str(body.get("business_proof_data_url") or "").strip()
+    raw_dob = str(body.get("dob") or "").strip()
+    raw_biz_reg_type = str(body.get("business_reg_type") or "").strip()[:48]
+    raw_biz_reg_num = str(body.get("business_reg_number") or "").strip().upper()[:80]
+
+    parsed_dob: str | None = None
+    if raw_dob:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_dob):
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": "Date of birth must be in YYYY-MM-DD format.",
+            }
+        try:
+            dob_date = datetime.strptime(raw_dob, "%Y-%m-%d").date()
+        except ValueError:
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": "Enter a valid date of birth.",
+            }
+        today = datetime.now(timezone.utc).date()
+        age = today.year - dob_date.year - ((today.month, today.day) < (dob_date.month, dob_date.day))
+        if age < 18 or age > 100:
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": "You must be at least 18 years old to register and complete KYC on PocketShift.",
+            }
+        parsed_dob = raw_dob
 
     if chosen_type:
         if chosen_type not in ("aadhaar", "pan", "driving_license"):
@@ -746,7 +783,7 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
             return {
                 "ok": False,
                 "httpStatus": 422,
-                "detail": "Upload a clear photo proof of your chosen ID document to complete KYC verification.",
+                "detail": "Upload a clear front-side photo proof of your chosen ID document to complete KYC verification.",
             }
         raw_aadhaar = chosen_num if chosen_type == "aadhaar" else ""
         raw_pan = chosen_num if chosen_type == "pan" else ""
@@ -761,7 +798,7 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
 
     saved_proof: dict[str, str] | None = None
     if raw_photo:
-        proof_res = validate_and_save_kyc_photo_proof(user.id, raw_photo)
+        proof_res = validate_and_save_kyc_photo_proof(user.id, raw_photo, prefix="kyc")
         if not proof_res.get("ok"):
             return {
                 "ok": False,
@@ -771,6 +808,34 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
         if user.kyc_photo_proof_file and user.kyc_photo_proof_file != proof_res["fileName"]:
             delete_kyc_photo_proof(user.kyc_photo_proof_file)
         saved_proof = {"fileName": proof_res["fileName"], "mime": proof_res["mime"]}
+
+    saved_back_proof: dict[str, str] | None = None
+    if raw_back_photo:
+        back_res = validate_and_save_kyc_photo_proof(user.id, raw_back_photo, prefix="kycb")
+        if not back_res.get("ok"):
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": back_res.get("error") or "Invalid back-side ID photo proof image.",
+            }
+        old_back = getattr(user, "kyc_back_photo_proof_file", None)
+        if old_back and old_back != back_res["fileName"]:
+            delete_kyc_photo_proof(old_back)
+        saved_back_proof = {"fileName": back_res["fileName"], "mime": back_res["mime"]}
+
+    saved_biz_proof: dict[str, str] | None = None
+    if raw_business_proof and getattr(user, "role", "") == "shopkeeper":
+        biz_res = validate_and_save_kyc_photo_proof(user.id, raw_business_proof, prefix="biz")
+        if not biz_res.get("ok"):
+            return {
+                "ok": False,
+                "httpStatus": 422,
+                "detail": biz_res.get("error") or "Invalid business proof image.",
+            }
+        old_biz = getattr(user, "business_proof_file", None)
+        if old_biz and old_biz != biz_res["fileName"]:
+            delete_kyc_photo_proof(old_biz)
+        saved_biz_proof = {"fileName": biz_res["fileName"], "mime": biz_res["mime"]}
 
     submitted_docs: list[dict[str, Any]] = []
     if raw_aadhaar:
@@ -828,10 +893,24 @@ def submit_kyc_verification(user: Any, body: dict[str, Any]) -> dict[str, Any]:
     user.kyc_provider_ref = ", ".join(refs)
     user.kyc_verification_mode = "admin_panel_review"
     user.kyc_review_note = None
+    if parsed_dob:
+        user.dob = parsed_dob
     if saved_proof:
         user.kyc_photo_proof_file = saved_proof["fileName"]
         user.kyc_photo_proof_mime = saved_proof["mime"]
         user.kyc_photo_proof_uploaded_at = now_dt
+    if saved_back_proof:
+        user.kyc_back_photo_proof_file = saved_back_proof["fileName"]
+        user.kyc_back_photo_proof_mime = saved_back_proof["mime"]
+        user.kyc_photo_proof_uploaded_at = now_dt
+    if getattr(user, "role", "") == "shopkeeper":
+        if raw_biz_reg_type:
+            user.business_reg_type = raw_biz_reg_type
+        if raw_biz_reg_num:
+            user.business_reg_number = raw_biz_reg_num
+        if saved_biz_proof:
+            user.business_proof_file = saved_biz_proof["fileName"]
+            user.business_proof_mime = saved_biz_proof["mime"]
 
     if any_rejected and not any_pending and not any_verified:
         user.kyc_status = "rejected"

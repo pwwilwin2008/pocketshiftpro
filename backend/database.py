@@ -13,13 +13,22 @@ DATABASE_URL = normalize_database_url()
 IS_SQLITE = DATABASE_URL.startswith("sqlite:")
 
 connect_args = {"check_same_thread": False} if IS_SQLITE else {}
+engine_kwargs: dict[str, object] = {
+    "echo": False,
+    "pool_pre_ping": True,
+    "connect_args": connect_args,
+}
+if not IS_SQLITE:
+    engine_kwargs.update(
+        {
+            "pool_size": 5,
+            "max_overflow": 10,
+            "pool_recycle": 300,
+            "pool_timeout": 30,
+        }
+    )
 
-engine = create_engine(
-    DATABASE_URL,
-    echo=False,
-    pool_pre_ping=True,
-    connect_args=connect_args,
-)
+engine = create_engine(DATABASE_URL, **engine_kwargs)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=Session)
 
@@ -82,6 +91,14 @@ def _ensure_missing_columns() -> None:
             ("whatsapp_opt_in", f"BOOLEAN NOT NULL DEFAULT {'1' if IS_SQLITE else 'TRUE'}"),
             ("whatsapp_last_reminder_at", "TIMESTAMP"),
             ("whatsapp_opted_out_at", "TIMESTAMP"),
+            ("dob", "VARCHAR(16)"),
+            ("email_verified", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+            ("kyc_back_photo_proof_file", "VARCHAR(255)"),
+            ("kyc_back_photo_proof_mime", "VARCHAR(64)"),
+            ("business_reg_type", "VARCHAR(48)"),
+            ("business_reg_number", "VARCHAR(80)"),
+            ("business_proof_file", "VARCHAR(255)"),
+            ("business_proof_mime", "VARCHAR(64)"),
             ("deleted_at", "TIMESTAMP"),
         ],
         "shifts": [
@@ -89,6 +106,8 @@ def _ensure_missing_columns() -> None:
             ("shift_date", "VARCHAR(32)"),
             ("poster_image", "TEXT"),
             ("is_urgent_sos", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+            ("required_skills", "VARCHAR(300)"),
+            ("vacancies_count", "INTEGER NOT NULL DEFAULT 1"),
             ("arrival_otp_hash", "VARCHAR(255)"),
             ("arrival_otp_expires_at", "TIMESTAMP"),
             ("arrival_otp_attempts", "INTEGER NOT NULL DEFAULT 0"),

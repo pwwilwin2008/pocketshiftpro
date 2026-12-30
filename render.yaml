@@ -35,11 +35,43 @@ services:
         sync: false
       - key: R2_ACCOUNT_ID
         sync: false
+      - key: R2_ENDPOINT_URL
+        sync: false
       - key: R2_ACCESS_KEY_ID
         sync: false
       - key: R2_SECRET_ACCESS_KEY
         sync: false
       - key: R2_BUCKET
+        sync: false
+      - key: APP_PUBLIC_URL
+        sync: false
+      - key: LEGAL_BUSINESS_NAME
+        sync: false
+      - key: LEGAL_LAUNCH_DATE
+        sync: false
+      - key: LEGAL_SUPPORT_EMAIL
+        sync: false
+      - key: LEGAL_SUPPORT_PHONE
+        sync: false
+      - key: LEGAL_POSTAL_ADDRESS
+        sync: false
+      - key: LEGAL_CITY_STATE
+        sync: false
+      - key: LEGAL_GRIEVANCE_OFFICER
+        sync: false
+      - key: LEGAL_GRIEVANCE_EMAIL
+        sync: false
+      - key: LEGAL_GRIEVANCE_HOURS
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
         sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
@@ -49,3 +81,4 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
+

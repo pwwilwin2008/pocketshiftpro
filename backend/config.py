@@ -283,3 +283,88 @@ def get_whatsapp_chat_url() -> str:
 
 def is_whatsapp_configured() -> bool:
     return bool(get_whatsapp_access_token() and get_whatsapp_phone_number_id())
+
+
+def get_app_public_url(fallback_origin: str = "") -> str:
+    raw = os.environ.get("APP_PUBLIC_URL", "").strip().rstrip("/")
+    if raw and re.match(r"^https?://[a-zA-Z0-9.-]+(:\d+)?$", raw):
+        return raw
+    return fallback_origin.strip().rstrip("/")
+
+
+def _env_or_pending(name: str, pending_label: str = "Pending owner configuration") -> tuple[str, bool]:
+    val = os.environ.get(name, "").strip()
+    if val:
+        return val, True
+    return pending_label, False
+
+
+def get_legal_site_config() -> dict[str, Any]:
+    """Return owner-configured legal & contact details without inventing business facts."""
+    business_name, has_biz = _env_or_pending("LEGAL_BUSINESS_NAME", "PocketShift (operator details pending)")
+    launch_date, has_date = _env_or_pending("LEGAL_LAUNCH_DATE", "Pending launch date")
+    support_email, has_email = _env_or_pending("LEGAL_SUPPORT_EMAIL", "Not configured yet")
+    support_phone, has_phone = _env_or_pending("LEGAL_SUPPORT_PHONE", "Not configured yet")
+    postal_address, has_addr = _env_or_pending("LEGAL_POSTAL_ADDRESS", "Pending business address")
+    city_state, has_city = _env_or_pending("LEGAL_CITY_STATE", "India (jurisdiction pending)")
+    grievance_officer, has_go = _env_or_pending("LEGAL_GRIEVANCE_OFFICER", "Pending designation")
+    grievance_email, has_go_email = _env_or_pending("LEGAL_GRIEVANCE_EMAIL", support_email)
+    grievance_hours, has_hours = _env_or_pending(
+        "LEGAL_GRIEVANCE_HOURS", "Monday – Saturday, 10:00 AM – 6:00 PM IST (pending confirmation)"
+    )
+    missing_fields = [
+        env_key
+        for env_key, is_set in (
+            ("LEGAL_BUSINESS_NAME", has_biz),
+            ("LEGAL_LAUNCH_DATE", has_date),
+            ("LEGAL_SUPPORT_EMAIL", has_email),
+            ("LEGAL_SUPPORT_PHONE", has_phone),
+            ("LEGAL_POSTAL_ADDRESS", has_addr),
+            ("LEGAL_CITY_STATE", has_city),
+            ("LEGAL_GRIEVANCE_OFFICER", has_go),
+        )
+        if not is_set
+    ]
+    return {
+        "business_name": business_name,
+        "launch_date": launch_date,
+        "support_email": support_email,
+        "support_phone": support_phone,
+        "postal_address": postal_address,
+        "city_state": city_state,
+        "grievance_officer": grievance_officer,
+        "grievance_email": grievance_email,
+        "grievance_hours": grievance_hours,
+        "configured": len(missing_fields) == 0,
+        "missing_fields": missing_fields,
+        "has_support_email": has_email,
+        "has_grievance_email": has_go_email or has_email,
+        "whatsapp_sender_display": f"+{get_whatsapp_sender_number()}",
+    }
+
+
+def get_smtp_config() -> dict[str, Any] | None:
+    host = os.environ.get("SMTP_HOST", "").strip()
+    user = os.environ.get("SMTP_USER", "").strip()
+    password = os.environ.get("SMTP_PASSWORD", "").strip()
+    from_addr = os.environ.get("SMTP_FROM", "").strip() or user
+    if not (host and user and password and from_addr):
+        return None
+    try:
+        port = max(1, min(65535, int(os.environ.get("SMTP_PORT", "587").strip() or "587")))
+    except ValueError:
+        port = 587
+    use_tls = os.environ.get("SMTP_USE_TLS", "true").strip().lower() not in ("0", "false", "no")
+    return {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "from_addr": from_addr,
+        "use_tls": use_tls,
+    }
+
+
+def is_smtp_configured() -> bool:
+    return get_smtp_config() is not None
+

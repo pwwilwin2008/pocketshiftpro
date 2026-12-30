@@ -80,8 +80,16 @@ class User(Base):
     kyc_selected_doc_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     kyc_masked_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
     kyc_original_number_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dob: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     kyc_photo_proof_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
     kyc_photo_proof_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kyc_back_photo_proof_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    kyc_back_photo_proof_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    business_reg_type: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    business_reg_number: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    business_proof_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    business_proof_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
     kyc_photo_proof_uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     kyc_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     kyc_status: Mapped[str] = mapped_column(String(24), default="not_submitted", nullable=False, index=True)
@@ -131,6 +139,8 @@ class Shift(Base):
     pay_amount: Mapped[float] = mapped_column(Float, nullable=False)
     poster_image: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_urgent_sos: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    required_skills: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    vacancies_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="open", nullable=False, index=True)
     assigned_student_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     arrival_otp: Mapped[str | None] = mapped_column(String(12), nullable=True)  # Deprecated plaintext column (always NULL)
@@ -433,3 +443,17 @@ class WhatsAppMessageLog(Base):
     meta_message_id: Mapped[str | None] = mapped_column(String(160), nullable=True, unique=True, index=True)
     status: Mapped[str] = mapped_column(String(32), default="sent", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PasswordResetToken(Base):
+    """Single-use, SHA-256-hashed expiring password reset tokens."""
+
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+

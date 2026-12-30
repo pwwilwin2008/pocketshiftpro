@@ -358,6 +358,17 @@
               </div>
             </div>
 
+            <div class="grid-2">
+              <div class="form-group">
+                <label for="offSkills">Required Skills (Optional)</label>
+                <input id="offSkills" type="text" maxlength="300" placeholder="e.g., Basic billing, polite Hindi/English" />
+              </div>
+              <div class="form-group">
+                <label for="offVacancies">Number of Vacancies</label>
+                <input id="offVacancies" type="number" min="1" max="50" value="1" />
+              </div>
+            </div>
+
             <div class="form-group">
               <label for="offDesc">Role Responsibilities</label>
               <textarea id="offDesc" placeholder="Describe shift expectations, dress code, or billing software needed..."></textarea>
@@ -438,6 +449,17 @@
               <div class="form-group">
                 <label for="onTime">Delivery Timeline</label>
                 <input id="onTime" type="text" value="Flexible 48-Hour Delivery" />
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label for="onSkills">Required Skills (Optional)</label>
+                <input id="onSkills" type="text" maxlength="300" placeholder="e.g., Canva, Excel, WhatsApp support" />
+              </div>
+              <div class="form-group">
+                <label for="onVacancies">Number of Vacancies</label>
+                <input id="onVacancies" type="number" min="1" max="50" value="1" />
               </div>
             </div>
 
@@ -541,7 +563,7 @@
             <div class="panel">
               <div class="item-header" style="margin-bottom:12px;">
                 <div>
-                  <span class="eyebrow eyebrow-emerald">RBI-Compliant Direct Bank UPI · ₹0 Fee</span>
+                  <span class="eyebrow eyebrow-emerald">Direct Bank-to-Bank UPI Link · ₹0 Platform Fee</span>
                   <h3 style="font-size:1.2rem; margin-top:4px;">Pay Student Bank UPI Directly</h3>
                 </div>
                 <button id="openMerchantQrScannerBtn" type="button" class="btn btn-indigo btn-sm">Open QR Scanner</button>
@@ -562,11 +584,11 @@
                 </div>
               </div>
               <button id="sendMerchantUpiBtn" type="button" class="btn btn-emerald" style="width:100%;">
-                Generate Free Direct UPI Pay Link (upi://pay · ₹0 Fee)
+                Generate Direct UPI Pay Link (upi://pay)
               </button>
               <div id="merchantDirectPayLinksBox" class="notice notice-emerald hidden" style="margin-top:12px;"></div>
               <p style="font-size:0.76rem; color:var(--text-muted); margin-top:8px;">
-                100% RBI-legal Direct Bank-to-Bank UPI: Opens GPay, PhonePe, Paytm, or BHIM to send wages straight into the student's own bank account instantly with ₹0 payout fees.
+                Direct Bank-to-Bank UPI link: Opens GPay, PhonePe, Paytm, or BHIM so you pay wages straight to the student's bank account. PocketShift does not hold shift wages; standard bank and UPI app rules apply.
               </p>
             </div>
           </div>
@@ -691,29 +713,86 @@
                 </div>
 
                 <div class="form-group">
-                  <label for="kycPhotoProofInput">Upload Clear Photo Proof of Selected ID (JPEG / PNG / WEBP) *</label>
+                  <label for="kycPhotoProofInput">Upload Clear Front Photo Proof of Selected ID (JPEG / PNG / WEBP) *</label>
                   <div class="kyc-photo-upload-box">
                     <input id="kycPhotoProofInput" type="file" accept="image/jpeg,image/png,image/webp" />
                     <div id="kycPhotoProofName" style="font-size:0.79rem; color:var(--text-secondary); margin-top:6px;">
-                      Upload a clear photo of your original government ID card for Owner Admin review.
+                      Upload a clear front-side photo of your original government ID card for Owner Admin review. Uploading does not automatically verify your identity.
                     </div>
                     <div id="kycPhotoPreviewWrap" class="kyc-photo-preview-wrap hidden">
-                      <img id="kycPhotoPreviewImg" class="kyc-photo-preview-img" src="" alt="Selected Merchant KYC Photo Preview" />
+                      <img id="kycPhotoPreviewImg" class="kyc-photo-preview-img" src="" alt="Selected Merchant KYC Front Photo Preview" />
                       <div style="font-size:0.78rem; color:var(--text-secondary);">
-                        <strong style="color:var(--brand-primary); display:block;">Photo Proof Ready ✓</strong>
-                        <span>Compressed securely for Owner Admin verification.</span>
+                        <strong style="color:var(--brand-primary); display:block;">Front Photo Proof Ready ✓</strong>
+                        <span>Compressed and stored privately for authorized admin review only.</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="kycBackPhotoProofInput">Upload Back-Side Photo of ID (Optional, recommended for Aadhaar / Driving Licence)</label>
+                  <div class="kyc-photo-upload-box">
+                    <input id="kycBackPhotoProofInput" type="file" accept="image/jpeg,image/png,image/webp" />
+                    <div id="kycBackPhotoProofName" style="font-size:0.79rem; color:var(--text-secondary); margin-top:6px;">
+                      Optional back-side image stored privately alongside your front ID photo.
+                    </div>
+                    <div id="kycBackPhotoPreviewWrap" class="kyc-photo-preview-wrap hidden">
+                      <img id="kycBackPhotoPreviewImg" class="kyc-photo-preview-img" src="" alt="Selected Merchant KYC Back Photo Preview" />
+                      <div style="font-size:0.78rem; color:var(--text-secondary);">
+                        <strong style="color:var(--brand-primary); display:block;">Back Photo Ready ✓</strong>
+                        <span>Stored privately for authorized admin review.</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="grid-2">
+                  <div class="form-group">
+                    <label for="kycBusinessRegType">Business Registration Type (Optional)</label>
+                    <select id="kycBusinessRegType">
+                      <option value="">Select if applicable</option>
+                      <option value="udyam">Udyam / MSME Registration</option>
+                      <option value="gst">GST Registration</option>
+                      <option value="shop_act">Shop &amp; Establishment Licence</option>
+                      <option value="fssai">FSSAI Licence</option>
+                      <option value="other">Other Business Proof</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="kycBusinessRegNumber">Registration Number (Optional)</label>
+                    <input id="kycBusinessRegNumber" type="text" class="mono" maxlength="64" placeholder="e.g., UDYAM-XX-00-0000000" />
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="kycBusinessProofInput">Upload Business Proof Photo (Optional — Shop Board / Licence / Bill)</label>
+                  <div class="kyc-photo-upload-box">
+                    <input id="kycBusinessProofInput" type="file" accept="image/jpeg,image/png,image/webp" />
+                    <div id="kycBusinessProofName" style="font-size:0.79rem; color:var(--text-secondary); margin-top:6px;">
+                      Optional proof of your business stored privately for admin review.
+                    </div>
+                    <div id="kycBusinessProofPreviewWrap" class="kyc-photo-preview-wrap hidden">
+                      <img id="kycBusinessProofPreviewImg" class="kyc-photo-preview-img" src="" alt="Selected Business Proof Preview" />
+                      <div style="font-size:0.78rem; color:var(--text-secondary);">
+                        <strong style="color:var(--brand-primary); display:block;">Business Proof Ready ✓</strong>
+                        <span>Stored privately for authorized admin review.</span>
                       </div>
                     </div>
                   </div>
                 </div>
 
                 <button id="submitKycBtn" type="button" class="btn btn-primary">
-                  Submit Original Number &amp; Photo Proof
+                  Submit ID &amp; Photo Proof for Review
                 </button>
               </div>
             </div>
 
             <div id="kycLinkedSummary" class="notice hidden" style="margin-top:16px;"></div>
+
+            <div id="kycRejectedBox" class="notice notice-rose hidden" style="margin-top:16px;">
+              <div style="font-weight:700; margin-bottom:4px;">KYC Status: Rejected — Please Resubmit</div>
+              <p id="kycRejectedHint" style="font-size:0.86rem; margin:0;">Upload a clear, unedited photo of your valid ID proof above to submit again.</p>
+            </div>
 
             <div id="kycPendingBox" class="notice notice-amber hidden" style="margin-top:16px;">
               <div style="font-weight:700; margin-bottom:6px;">KYC Status: Pending Admin Panel Verification</div>
@@ -878,19 +957,19 @@
     </div>
   </div>
 
-  <!-- DIRECT BANK UPI SHIFT WAGE PAYOUT MODAL (upi://pay · ₹0 Fee · Instant Student Bank Credit) -->
+  <!-- DIRECT BANK UPI SHIFT WAGE PAYOUT MODAL (upi://pay · ₹0 Platform Fee) -->
   <div id="directWageUpiModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="directWageModalTitle">
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <span class="eyebrow eyebrow-emerald">RBI-Compliant Direct Bank-to-Bank UPI · ₹0 Fee</span>
+          <span class="eyebrow eyebrow-emerald">Direct Bank-to-Bank UPI Link · ₹0 Platform Fee</span>
           <h3 id="directWageModalTitle" style="font-size:1.22rem; margin-top:4px;">Pay Shift Wage Straight to Student's Bank</h3>
         </div>
         <button id="closeDirectWageModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close direct wage modal">✕</button>
       </div>
 
       <div class="notice notice-emerald" style="margin-bottom:14px; font-size:0.83rem;">
-        <strong>100% Direct Bank Payout:</strong> Your payment goes straight from your UPI app into the student's own bank account instantly — they can spend it anywhere or withdraw cash from an ATM right away, with <strong>₹0 payout fees</strong>.
+        <strong>Direct Bank Payout:</strong> Opens your UPI app to pay straight to the student's bank account. PocketShift does not hold shift wages and charges <strong>₹0 platform fee</strong>; confirm settlement inside your UPI app.
       </div>
 
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border:1px solid var(--border-subtle); border-radius:10px; margin-bottom:14px; flex-wrap:wrap;">

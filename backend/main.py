@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import logging
 import os
 import re
@@ -44,7 +45,9 @@ from backend.config import (  # noqa: E402
     PROJECT_ROOT as BASE_DIR,
     SUPPORTED_26_LANGUAGES,
     get_allowed_origins_list,
+    get_app_public_url,
     get_data_dir,
+    get_legal_site_config,
     is_manual_payment_mode,
     is_origin_allowed,
     is_production,
@@ -457,9 +460,61 @@ def api_mobile_config() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+@app.get("/api/public/site-config")
+def api_public_site_config(request: Request) -> dict[str, Any]:
+    origin = get_app_public_url(_resolve_safe_origin(request))
+    cfg = get_legal_site_config()
+    return {
+        "app_public_url": origin,
+        "manual_payment_mode": is_manual_payment_mode(),
+        "legal": cfg,
+    }
+
+
+ALLOWED_LEGAL_PAGES = frozenset(
+    {"terms.html", "privacy.html", "cookies.html", "refund.html", "contact.html"}
+)
+
+
+def _render_legal_page(page_name: str, request: Request) -> Response:
+    if page_name not in ALLOWED_LEGAL_PAGES:
+        raise HTTPException(status_code=404, detail="Legal page not found.")
+    file_path = LEGAL_DIR / page_name
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Legal page not found.")
+    cfg = get_legal_site_config()
+    origin = get_app_public_url(_resolve_safe_origin(request))
+    canonical = f"{origin}/legal/{page_name}"
+    raw_html = file_path.read_text(encoding="utf-8")
+    replacements = {
+        "__PS_LEGAL_BUSINESS_NAME__": html_lib.escape(cfg["business_name"]),
+        "__PS_LEGAL_LAUNCH_DATE__": html_lib.escape(cfg["launch_date"]),
+        "__PS_LEGAL_SUPPORT_EMAIL__": html_lib.escape(cfg["support_email"]),
+        "__PS_LEGAL_SUPPORT_PHONE__": html_lib.escape(cfg["support_phone"]),
+        "__PS_LEGAL_POSTAL_ADDRESS__": html_lib.escape(cfg["postal_address"]),
+        "__PS_LEGAL_CITY_STATE__": html_lib.escape(cfg["city_state"]),
+        "__PS_LEGAL_GRIEVANCE_OFFICER__": html_lib.escape(cfg["grievance_officer"]),
+        "__PS_LEGAL_GRIEVANCE_EMAIL__": html_lib.escape(cfg["grievance_email"]),
+        "__PS_LEGAL_GRIEVANCE_HOURS__": html_lib.escape(cfg["grievance_hours"]),
+        "__PS_LEGAL_WHATSAPP__": html_lib.escape(cfg["whatsapp_sender_display"]),
+        "__PS_CANONICAL_URL__": html_lib.escape(canonical),
+    }
+    for token, val in replacements.items():
+        raw_html = raw_html.replace(token, val)
+    return HTMLResponse(
+        content=raw_html,
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+
+@app.get("/legal/{page_name}")
+def legal_page(page_name: str, request: Request) -> Response:
+    return _render_legal_page(page_name, request)
+
+
 @app.get("/robots.txt")
 def robots_txt(request: Request) -> PlainTextResponse:
-    origin = _resolve_safe_origin(request)
+    origin = get_app_public_url(_resolve_safe_origin(request))
     return PlainTextResponse(
         f"User-agent: *\nAllow: /\nDisallow: /admin-vault/\nDisallow: /api/\nSitemap: {origin}/sitemap.xml\n"
     )
@@ -467,7 +522,7 @@ def robots_txt(request: Request) -> PlainTextResponse:
 
 @app.get("/sitemap.xml")
 def sitemap_xml(request: Request) -> Response:
-    origin = _resolve_safe_origin(request)
+    origin = get_app_public_url(_resolve_safe_origin(request))
     public_routes = [
         "/",
         "/student/",
@@ -475,6 +530,7 @@ def sitemap_xml(request: Request) -> Response:
         "/chat/",
         "/legal/terms.html",
         "/legal/privacy.html",
+        "/legal/cookies.html",
         "/legal/refund.html",
         "/legal/contact.html",
     ]
@@ -483,7 +539,7 @@ def sitemap_xml(request: Request) -> Response:
             '<?xml version="1.0" encoding="UTF-8"?>',
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
             *[
-                f"  <url><loc>{origin}{r}</loc><changefreq>weekly</changefreq>"
+                f"  <url><loc>{html_lib.escape(origin + r)}</loc><changefreq>weekly</changefreq>"
                 f"<priority>{'1.0' if r == '/' else '0.8'}</priority></url>"
                 for r in public_routes
             ],
@@ -593,7 +649,7 @@ def admin_manifest() -> Response:
     )
 
 
-def _render_landing_html(manifest_role: str) -> Response:
+def _render_landing_html(manifest_role: str, request: Request | None = None) -> Response:
     landing_html = LANDING_DIR / "index.html"
     if not landing_html.exists():
         return Response(status_code=404)
@@ -610,12 +666,19 @@ def _render_landing_html(manifest_role: str) -> Response:
         apple_title = "PS Merchant"
         standalone_redirect = "/shopkeeper/?source=pwa"
 
+    fallback_origin = _resolve_safe_origin(request) if request is not None else "https://pocketshift.onrender.com"
+    origin = get_app_public_url(fallback_origin)
+    canonical = f"{origin}/"
+    og_image = f"{origin}/shared/icons/pocketshift-512.png?v=6"
+
     html = (
         landing_html.read_text(encoding="utf-8")
         .replace("__PS_MANIFEST_TAG__", manifest_tag)
         .replace("__PS_APPLE_TITLE__", apple_title)
         .replace("__PS_MANIFEST_ROLE__", manifest_role)
         .replace("__PS_STANDALONE_REDIRECT__", standalone_redirect)
+        .replace("__PS_CANONICAL_URL__", html_lib.escape(canonical))
+        .replace("__PS_OG_IMAGE_URL__", html_lib.escape(og_image))
     )
     return HTMLResponse(
         content=html,
@@ -625,14 +688,14 @@ def _render_landing_html(manifest_role: str) -> Response:
 
 @app.get("/student/install")
 @app.get("/student/install/")
-def student_install_page() -> Response:
-    return _render_landing_html("student")
+def student_install_page(request: Request) -> Response:
+    return _render_landing_html("student", request)
 
 
 @app.get("/shopkeeper/install")
 @app.get("/shopkeeper/install/")
-def shopkeeper_install_page() -> Response:
-    return _render_landing_html("merchant")
+def shopkeeper_install_page(request: Request) -> Response:
+    return _render_landing_html("merchant", request)
 
 
 @app.get("/.well-known/assetlinks.json")
@@ -685,7 +748,7 @@ def root_landing(request: Request) -> Response:
         return RedirectResponse(url="/shopkeeper/install", status_code=302)
     if app_param == "student":
         return RedirectResponse(url="/student/install", status_code=302)
-    return _render_landing_html("none")
+    return _render_landing_html("none", request)
 
 
 # Structured JSON 404 for unknown /api/* routes

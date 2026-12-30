@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import secrets
-from datetime import datetime, timezone
+import smtplib
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -14,7 +17,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.config import is_production
+from backend.config import get_app_public_url, get_smtp_config, is_production, is_smtp_configured
 from backend.database import get_db
 from backend.domain import (
     calculate_student_referral_reward,
@@ -44,7 +47,14 @@ from backend.kyc import (
     submit_kyc_verification,
     validate_and_save_student_resume_pdf,
 )
-from backend.models import FreeRegistrationPass, ReferralReward, Shift, ShiftApplication, User
+from backend.models import (
+    FreeRegistrationPass,
+    PasswordResetToken,
+    ReferralReward,
+    Shift,
+    ShiftApplication,
+    User,
+)
 from backend.security import (
     consume_admin_handoff_code,
     create_jwt_token,
@@ -58,11 +68,29 @@ from backend.security import (
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
+def _normalize_phone_digits(phone: str) -> str:
+    digits = re.sub(r"\D", "", str(phone or ""))
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return digits
+
+
 def _find_user_by_phone(db: Session, phone: str) -> User | None:
     clean = str(phone or "").strip()
     if not clean:
         return None
-    return db.scalar(select(User).where(User.phone == clean))
+    exact = db.scalar(select(User).where(User.phone == clean))
+    if exact:
+        return exact
+    norm = _normalize_phone_digits(clean)
+    if len(norm) == 10:
+        for variant in (norm, f"+91{norm}", f"91{norm}", f"0{norm}"):
+            match = db.scalar(select(User).where(User.phone == variant))
+            if match:
+                return match
+    return None
 
 
 def _find_user_by_email(db: Session, email: str) -> User | None:
@@ -780,9 +808,13 @@ async def delete_my_account(
                 detail="Please enter your current password to confirm permanent account deletion.",
             )
 
-    # Remove stored KYC photo proof and student resume PDF from R2 / persistent volume
+    # Remove stored KYC photo proofs (front/back), merchant business proof, and student resume PDF
     if user.kyc_photo_proof_file:
         delete_kyc_photo_proof(user.kyc_photo_proof_file)
+    if getattr(user, "kyc_back_photo_proof_file", None):
+        delete_kyc_photo_proof(user.kyc_back_photo_proof_file)
+    if getattr(user, "business_proof_file", None):
+        delete_kyc_photo_proof(user.business_proof_file)
     if getattr(user, "resume_file", None):
         delete_student_resume_pdf(user.resume_file)
 
@@ -815,10 +847,18 @@ async def delete_my_account(
     user.aadhaar_number = None
     user.pan_number = None
     user.driving_license = None
+    user.dob = None
+    user.email_verified = False
     user.kyc_original_number_enc = None
     user.kyc_masked_number = None
     user.kyc_photo_proof_file = None
     user.kyc_photo_proof_mime = None
+    user.kyc_back_photo_proof_file = None
+    user.kyc_back_photo_proof_mime = None
+    user.business_reg_type = None
+    user.business_reg_number = None
+    user.business_proof_file = None
+    user.business_proof_mime = None
     user.kyc_documents_json = json.dumps(create_empty_kyc_documents())
     user.kyc_verified = False
     user.kyc_status = "not_submitted"
@@ -984,7 +1024,12 @@ def kyc_status(user: User = Depends(get_current_user)) -> dict[str, Any]:
         "kyc_verified": bool(user.kyc_status == "verified" and user.kyc_verified),
         "kyc_selected_doc_type": user.kyc_selected_doc_type,
         "kyc_masked_number": user.kyc_masked_number,
+        "dob": getattr(user, "dob", None),
         "has_kyc_photo_proof": bool(user.kyc_photo_proof_file),
+        "has_kyc_back_photo_proof": bool(getattr(user, "kyc_back_photo_proof_file", None)),
+        "business_reg_type": getattr(user, "business_reg_type", None),
+        "business_reg_number": getattr(user, "business_reg_number", None),
+        "has_business_proof": bool(getattr(user, "business_proof_file", None)),
         "kyc_provider_ref": user.kyc_provider_ref,
         "kyc_provider_message": user.kyc_provider_message,
         "kyc_verification_mode": user.kyc_verification_mode,
@@ -1021,6 +1066,8 @@ async def kyc_update(
         "kyc_selected_doc_type": user.kyc_selected_doc_type,
         "kyc_masked_number": user.kyc_masked_number,
         "has_kyc_photo_proof": bool(user.kyc_photo_proof_file),
+        "has_kyc_back_photo_proof": bool(getattr(user, "kyc_back_photo_proof_file", None)),
+        "has_business_proof": bool(getattr(user, "business_proof_file", None)),
         "kyc_provider_ref": user.kyc_provider_ref,
         "user": serialize_user(user),
     }
@@ -1156,4 +1203,120 @@ def get_student_resume(
             "Cache-Control": "private, no-store",
         },
     )
+
+
+def _send_password_reset_email(to_email: str, reset_link: str) -> None:
+    cfg = get_smtp_config()
+    if not cfg:
+        raise RuntimeError("SMTP is not configured.")
+    msg = EmailMessage()
+    msg["Subject"] = "Reset your PocketShift password"
+    msg["From"] = cfg["from_addr"]
+    msg["To"] = to_email
+    msg.set_content(
+        "Hello,\n\n"
+        "We received a request to reset your PocketShift account password.\n"
+        f"Use this single-use link (expires in 30 minutes):\n\n{reset_link}\n\n"
+        "If you did not request this, you can safely ignore this email."
+    )
+    with smtplib.SMTP(cfg["host"], cfg["port"], timeout=15) as server:
+        if cfg["use_tls"]:
+            server.starttls()
+        server.login(cfg["user"], cfg["password"])
+        server.send_message(msg)
+
+
+@router.get("/password-reset/status")
+def password_reset_status() -> dict[str, Any]:
+    return {
+        "email_reset_enabled": is_smtp_configured(),
+        "message": (
+            "Email password reset is enabled."
+            if is_smtp_configured()
+            else "Automated email password reset is currently unavailable because SMTP is not configured. Please use Google Sign-In if linked, or contact PocketShift Support."
+        ),
+    }
+
+
+@router.post("/forgot-password")
+async def forgot_password(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    enforce_rate_limit(auth_rate_limiter, request, "password reset")
+    if not is_smtp_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Automated email password reset is not enabled yet (SMTP email service is not configured). If your account uses Google Sign-In, sign in with Google, or contact support.",
+        )
+
+    body = await read_json_body(request)
+    email = str(body.get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(status_code=400, detail="Enter a valid registered email address.")
+
+    generic_msg = (
+        "If an active PocketShift account matches that email, a single-use password reset link "
+        "has been sent (valid for 30 minutes)."
+    )
+    user = db.scalar(
+        select(User).where(func.lower(User.email) == email, User.deleted_at.is_(None))
+    )
+    if not user or user.permanently_banned or user.account_suspended:
+        return {"message": generic_msg}
+
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now_dt = datetime.now(timezone.utc)
+    db.add(
+        PasswordResetToken(
+            user_id=user.id,
+            token_hash=token_hash,
+            expires_at=now_dt + timedelta(minutes=30),
+        )
+    )
+    db.commit()
+
+    base_url = get_app_public_url(str(request.base_url).rstrip("/"))
+    portal = "/shopkeeper/" if user.role == "shopkeeper" else "/student/"
+    reset_link = f"{base_url}{portal}?reset_token={raw_token}"
+    try:
+        _send_password_reset_email(email, reset_link)
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to send password reset email right now. Please try again later or contact support.",
+        )
+    return {"message": generic_msg}
+
+
+@router.post("/reset-password")
+async def reset_password(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    enforce_rate_limit(auth_rate_limiter, request, "password reset")
+    body = await read_json_body(request)
+    raw_token = str(body.get("token") or "").strip()
+    new_password = str(body.get("new_password") or "")
+    if not raw_token or len(raw_token) < 20:
+        raise HTTPException(status_code=400, detail="Invalid or expired password reset link.")
+
+    pwd_ok, pwd_err = validate_password_strength(new_password)
+    if not pwd_ok:
+        raise HTTPException(status_code=400, detail=pwd_err or "Password is too weak.")
+
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    row = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash))
+    now_dt = datetime.now(timezone.utc)
+    exp = row.expires_at if row and row.expires_at.tzinfo else (row.expires_at.replace(tzinfo=timezone.utc) if row else None)
+    if not row or row.used_at is not None or (exp and exp <= now_dt):
+        raise HTTPException(
+            status_code=400,
+            detail="This password reset link is invalid, expired, or has already been used.",
+        )
+
+    user = db.get(User, row.user_id)
+    if not user or user.deleted_at is not None or user.permanently_banned:
+        raise HTTPException(status_code=404, detail="Account is unavailable.")
+
+    user.password_hash = hash_password(new_password)
+    row.used_at = now_dt
+    db.commit()
+    return {"message": "Your password has been updated. You can now sign in with your new password."}
+
 

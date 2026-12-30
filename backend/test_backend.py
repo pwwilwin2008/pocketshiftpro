@@ -497,7 +497,7 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
 
         # Privacy policy discloses DPDP rights, PDF resumes, WhatsApp opt-out, AI & CERT-In
         privacy_html = _read("web_landing/legal/privacy.html")
-        for phrase in ("15 MB", "+91 8078836082", "STOP", "DPDP Act, 2023", "CERT-In", "Cloudflare R2"):
+        for phrase in ("15 MB", "__PS_LEGAL_WHATSAPP__", "STOP", "DPDP Act, 2023", "CERT-In", "Cloudflare R2"):
             self.assertIn(phrase, privacy_html)
 
         # Dependabot & security spec updated
@@ -541,6 +541,79 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
             self.assertNotIn('src="https://accounts.google.com/gsi/client', html_doc)
         for ext_js in ("shared/pwa_boot.js", "shared/landing.js", "chat_app/chat.js"):
             self.assertTrue((ROOT_DIR / ext_js).exists(), f"Missing {ext_js}")
+
+    def test_10_production_readiness_upgrades(self):
+        import re
+        from unittest.mock import patch
+        from backend.config import get_legal_site_config
+        from backend.kyc import _r2_config, _is_valid_kyc_filename
+
+        # 1. R2 endpoint derives from R2_ACCOUNT_ID when R2_ENDPOINT_URL is unset
+        with patch.dict(
+            os.environ,
+            {
+                "R2_ENDPOINT_URL": "",
+                "R2_ACCOUNT_ID": "abc123account",
+                "R2_BUCKET": "ps-kyc",
+                "R2_ACCESS_KEY_ID": "akid",
+                "R2_SECRET_ACCESS_KEY": "skid",
+            },
+            clear=False,
+        ):
+            r2 = _r2_config()
+            self.assertIsNotNone(r2)
+            self.assertEqual(r2["endpoint"], "https://abc123account.r2.cloudflarestorage.com")
+
+        # 2. KYC filename validator supports kyc_, kycb_, and biz_ prefixes and rejects invalid prefix/extension
+        self.assertEqual(_is_valid_kyc_filename("kyc_u12_1700000000_abcdef.jpg"), "kyc_u12_1700000000_abcdef.jpg")
+        self.assertEqual(_is_valid_kyc_filename("kycb_u12_1700000000_abcdef.png"), "kycb_u12_1700000000_abcdef.png")
+        self.assertEqual(_is_valid_kyc_filename("biz_u12_1700000000_abcdef.webp"), "biz_u12_1700000000_abcdef.webp")
+        self.assertEqual(_is_valid_kyc_filename("../kyc_u12_1700000000_abcdef.jpg"), "kyc_u12_1700000000_abcdef.jpg")
+        self.assertIsNone(_is_valid_kyc_filename("evil_u12_1700000000_abcdef.jpg"))
+        self.assertIsNone(_is_valid_kyc_filename("kyc_u12_1700000000_abcdef.html"))
+
+        # 3. Database pooling configured for PostgreSQL
+        db_src = _read("backend/database.py")
+        for needle in ("pool_size", "max_overflow", "pool_recycle", "kyc_back_photo_proof_file", "business_proof_file", "required_skills", "vacancies_count"):
+            self.assertIn(needle, db_src)
+
+        # 4. Legal site config never invents business details when env vars are unset
+        with patch.dict(os.environ, {"LEGAL_BUSINESS_NAME": "", "LEGAL_SUPPORT_EMAIL": "", "LEGAL_POSTAL_ADDRESS": ""}, clear=False):
+            cfg = get_legal_site_config()
+            self.assertIn("pending", cfg["business_name"].lower())
+            self.assertIn("LEGAL_BUSINESS_NAME", cfg["missing_fields"])
+            self.assertIn("8078836082", cfg["whatsapp_sender_display"])
+
+        # 5. All 5 legal pages contain ZERO [ADD / [YOUR / [e.g., bracketed placeholders & have canonical tags
+        for legal_name in ("terms.html", "privacy.html", "cookies.html", "refund.html", "contact.html"):
+            doc = _read(f"web_landing/legal/{legal_name}")
+            self.assertNotRegex(doc, r"\[(ADD |YOUR |e\.g\.,)", f"Bracket placeholder left in {legal_name}")
+            self.assertIn('rel="canonical"', doc)
+
+        # 6. No unsupported RBI compliance claims in active portals or backend routes
+        for rel in (
+            "student_app/index.html",
+            "shopkeeper_app/index.html",
+            "backend/routes/payments.py",
+            "backend/routes/shifts.py",
+        ):
+            src = _read(rel)
+            self.assertNotRegex(src, r"RBI[- ]Compliant|100%\s+RBI[- ]legal|\"rbi_compliant\"\s*:\s*True", f"Unsupported RBI claim in {rel}")
+
+        # 7. FastAPI main exposes public site config, dynamic legal routes, and sitemap includes cookies.html
+        main_src = _read("backend/main.py")
+        for needle in ('/api/public/site-config', '/legal/{page_name}', '/legal/cookies.html'):
+            self.assertIn(needle, main_src)
+        server_ts = _read("archive/server.ts")
+        for needle in ('/api/public/site-config', '/legal/:pageName', '/legal/cookies.html'):
+            self.assertIn(needle, server_ts)
+        landing_html = _read("web_landing/index.html")
+        for needle in ('rel="canonical"', 'property="og:image"', 'name="twitter:image"'):
+            self.assertIn(needle, landing_html)
+        # 8. Auth password reset endpoints exist
+        auth_src = _read("backend/routes/auth.py")
+        for needle in ('/password-reset/status', '/forgot-password', '/reset-password'):
+            self.assertIn(needle, auth_src)
 
 
 # ==============================================================================
