@@ -721,8 +721,14 @@ def accept_application(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    app = db.get(ShiftApplication, app_id)
-    shift = db.get(Shift, app.shift_id) if app else None
+    app = db.scalar(
+        select(ShiftApplication).where(ShiftApplication.id == app_id).with_for_update()
+    )
+    shift = (
+        db.scalar(select(Shift).where(Shift.id == app.shift_id).with_for_update())
+        if app
+        else None
+    )
     if not app or not shift or shift.merchant_id != user.id:
         raise HTTPException(
             status_code=403, detail="Access denied: This shift belongs to another shop."
@@ -1023,7 +1029,7 @@ async def complete_shift(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    shift = db.get(Shift, shift_id)
+    shift = db.scalar(select(Shift).where(Shift.id == shift_id).with_for_update())
     if not shift or shift.merchant_id != user.id:
         raise HTTPException(
             status_code=403, detail="Access denied: Only the owning shop can complete this shift."

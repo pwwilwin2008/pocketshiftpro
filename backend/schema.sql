@@ -77,8 +77,12 @@ CREATE TABLE IF NOT EXISTS users (
     rating_average REAL NOT NULL DEFAULT 5.0,
     rating_count INTEGER NOT NULL DEFAULT 0,
     last_login_at TIMESTAMP,
+    deleted_at TIMESTAMP,
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (phone, role)
+    UNIQUE (phone, role),
+    CHECK (wallet_balance >= 0),
+    CHECK (pocket_shift_credits >= 0)
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_phone ON users (phone);
@@ -169,6 +173,10 @@ CREATE TABLE IF NOT EXISTS payment_orders (
     status VARCHAR(24) NOT NULL DEFAULT 'pending',
     utr_number VARCHAR(32),
     razorpay_payment_id VARCHAR(80),
+    reviewed_by VARCHAR(160),
+    reviewed_at TIMESTAMP,
+    review_note VARCHAR(300),
+    idempotency_key VARCHAR(128) UNIQUE,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     paid_at TIMESTAMP
 );
@@ -241,6 +249,9 @@ CREATE TABLE IF NOT EXISTS admin_settings (
     owner_email VARCHAR(160) NOT NULL,
     owner_phone VARCHAR(24),
     passcode_hash VARCHAR(255),
+    owner_totp_secret_enc TEXT,
+    owner_totp_enabled BOOLEAN NOT NULL DEFAULT 0,
+    owner_token_version INTEGER NOT NULL DEFAULT 1,
     claimed_at TIMESTAMP,
     free_registration_test_mode BOOLEAN NOT NULL DEFAULT 0,
     free_test_auto_kyc BOOLEAN NOT NULL DEFAULT 0,
@@ -255,7 +266,9 @@ CREATE TABLE IF NOT EXISTS admin_team_members (
     phone VARCHAR(24) NOT NULL,
     name VARCHAR(120) NOT NULL,
     role VARCHAR(24) NOT NULL DEFAULT 'team',
+    permissions_json TEXT NOT NULL DEFAULT '[]',
     passcode_hash VARCHAR(255) NOT NULL,
+    token_version INTEGER NOT NULL DEFAULT 1,
     active BOOLEAN NOT NULL DEFAULT 1,
     added_by VARCHAR(160) NOT NULL,
     added_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -309,5 +322,51 @@ CREATE TABLE IF NOT EXISTS admin_support_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_admin_support_sessions_target ON admin_support_sessions (target_user_id);
 CREATE INDEX IF NOT EXISTS idx_admin_support_sessions_active ON admin_support_sessions (is_active);
+
+CREATE TABLE IF NOT EXISTS admin_handoff_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash VARCHAR(64) NOT NULL UNIQUE,
+    target_user_id INTEGER NOT NULL REFERENCES users(id),
+    target_role VARCHAR(24) NOT NULL,
+    admin_email VARCHAR(160) NOT NULL,
+    admin_role VARCHAR(24) NOT NULL DEFAULT 'owner',
+    support_session_id VARCHAR(64),
+    read_only BOOLEAN NOT NULL DEFAULT 1,
+    created_ip VARCHAR(80),
+    expires_at TIMESTAMP NOT NULL,
+    used_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_admin_handoff_tokens_hash ON admin_handoff_tokens (token_hash);
+CREATE INDEX IF NOT EXISTS idx_admin_handoff_tokens_expires ON admin_handoff_tokens (expires_at);
+
+CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+    bucket_key VARCHAR(240) PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    request_count INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_buckets_expires ON rate_limit_buckets (expires_at);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope VARCHAR(64) NOT NULL,
+    user_id INTEGER NOT NULL,
+    idem_key VARCHAR(128) NOT NULL,
+    response_json TEXT NOT NULL DEFAULT '{}',
+    status_code INTEGER NOT NULL DEFAULT 200,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (scope, user_id, idem_key)
+);
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+    event_key VARCHAR(160) PRIMARY KEY,
+    provider VARCHAR(32) NOT NULL,
+    event_type VARCHAR(64) NOT NULL,
+    order_id VARCHAR(80),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_events_provider ON webhook_events (provider);
+
 
 

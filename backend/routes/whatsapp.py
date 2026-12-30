@@ -44,7 +44,7 @@ from backend.whatsapp_service import (
 
 router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
 
-_wa_sender_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=15)
+_wa_sender_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=15, namespace="whatsapp")
 
 
 @router.get("/webhook")

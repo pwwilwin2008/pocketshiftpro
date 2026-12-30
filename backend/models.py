@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -120,10 +121,15 @@ class User(Base):
     whatsapp_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
-    __table_args__ = (UniqueConstraint("phone", "role", name="uq_users_phone_role"),)
+    __table_args__ = (
+        UniqueConstraint("phone", "role", name="uq_users_phone_role"),
+        CheckConstraint("wallet_balance >= 0", name="ck_users_wallet_non_negative"),
+        CheckConstraint("pocket_shift_credits >= 0", name="ck_users_credits_non_negative"),
+    )
 
 
 class Shift(Base):
@@ -227,6 +233,7 @@ class PaymentOrder(Base):
     reviewed_by: Mapped[str | None] = mapped_column(String(160), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     review_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -306,6 +313,7 @@ class AdminSettings(Base):
     passcode_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     owner_totp_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     owner_totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    owner_token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     free_registration_test_mode: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     free_test_auto_kyc: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -322,7 +330,9 @@ class AdminTeamMember(Base):
     phone: Mapped[str] = mapped_column(String(24), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     role: Mapped[str] = mapped_column(String(24), default="team", nullable=False)
+    permissions_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     passcode_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     added_by: Mapped[str] = mapped_column(String(160), nullable=False)
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -477,5 +487,64 @@ class AdminSupportSession(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
     ip_address: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
+
+class AdminHandoffToken(Base):
+    """Persistent, single-use, SHA-256-hashed expiring handoff tokens for cross-worker support sessions."""
+
+    __tablename__ = "admin_handoff_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    target_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    target_role: Mapped[str] = mapped_column(String(24), nullable=False)
+    admin_email: Mapped[str] = mapped_column(String(160), nullable=False)
+    admin_role: Mapped[str] = mapped_column(String(24), nullable=False, default="owner")
+    support_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    read_only: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_ip: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class RateLimitBucket(Base):
+    """Persistent SQL fallback rate-limit counter for multi-instance deployments without Redis."""
+
+    __tablename__ = "rate_limit_buckets"
+
+    bucket_key: Mapped[str] = mapped_column(String(240), primary_key=True)
+    window_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expires_at: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+
+
+class IdempotencyKey(Base):
+    """Persistent idempotency ledger preventing duplicate financial orders and retries."""
+
+    __tablename__ = "idempotency_keys"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    idem_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    response_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status_code: Mapped[int] = mapped_column(Integer, default=200, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("scope", "user_id", "idem_key", name="uq_idempotency_scope_user_key"),)
+
+
+class WebhookEvent(Base):
+    """Deduplication ledger for payment provider webhooks (prevents replay attacks)."""
+
+    __tablename__ = "webhook_events"
+
+    event_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    order_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
 
 

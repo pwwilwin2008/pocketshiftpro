@@ -5,7 +5,7 @@ services:
     name: pocketshift-web
     runtime: docker
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /api/health
+    healthCheckPath: /api/ready
     envVars:
       - key: APP_ENV
         value: production
@@ -13,6 +13,14 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: ENCRYPTION_KEY_PREVIOUS
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: ALLOW_LOCAL_KYC_STORAGE_IN_PROD
+        value: "false"
       - key: ALLOWED_ORIGINS
         sync: false
       - key: TRUST_PROXY
@@ -33,6 +41,8 @@ services:
         sync: false
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
+      - key: RAZORPAY_VERIFY_PROVIDER_API
+        value: "true"
       - key: R2_ACCOUNT_ID
         sync: false
       - key: R2_ENDPOINT_URL
@@ -43,6 +53,16 @@ services:
         sync: false
       - key: R2_BUCKET
         sync: false
+      - key: CLAMAV_HOST
+        sync: false
+      - key: CLAMAV_PORT
+        sync: false
+      - key: MALWARE_SCAN_WEBHOOK_URL
+        sync: false
+      - key: MALWARE_SCAN_WEBHOOK_TOKEN
+        sync: false
+      - key: MALWARE_SCAN_FAIL_CLOSED
+        value: "false"
       - key: APP_PUBLIC_URL
         sync: false
       - key: LEGAL_BUSINESS_NAME
@@ -77,8 +97,9 @@ services:
         sync: false
       - key: FIREBASE_WEB_API_KEY
         sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
-

@@ -591,6 +591,21 @@
                   <button type="button" class="password-toggle-btn" data-target="teamMemberPasscode">Show</button>
                 </div>
               </div>
+              <div class="form-group">
+                <label for="teamMemberRole">Admin Role (Least Privilege) *</label>
+                <select id="teamMemberRole">
+                  <option value="kyc_reviewer" selected>KYC Reviewer (Review Only — No ID Photos by Default)</option>
+                  <option value="support">Support (Shifts &amp; Safety Reports Only)</option>
+                  <option value="finance">Finance (Payments &amp; Ledger Only)</option>
+                  <option value="admin">Operations Admin (Standard Ops + KYC Docs)</option>
+                </select>
+              </div>
+              <div class="form-group" style="display:flex; align-items:center; gap:8px; padding-top:20px;">
+                <input id="teamMemberCanViewDocs" type="checkbox" style="width:auto;" />
+                <label for="teamMemberCanViewDocs" style="margin:0; font-weight:600; font-size:0.84rem;">
+                  Grant ID Photo Viewing &amp; Audited Download (<span class="mono">kyc:view_docs</span>)
+                </label>
+              </div>
             </div>
             <button id="addTeamMemberBtn" type="button" class="btn btn-primary">
               Grant Admin Panel Access to Team Member
@@ -631,6 +646,8 @@
               Protect the Primary Owner account with a real 6-digit authenticator code (Google Authenticator, Authy, or 1Password).
             </p>
             <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
+              <input id="ownerTotpReauthPassword" type="password" placeholder="Confirm Owner Password" autocomplete="current-password" style="width:220px;" />
+              <input id="ownerTotpReauthCode" type="text" inputmode="numeric" maxlength="6" class="mono" placeholder="Current 6-digit 2FA (if on)" style="width:190px;" />
               <button id="setupOwnerTotpBtn" type="button" class="btn btn-indigo btn-sm">Generate 2FA Secret</button>
             </div>
             <div id="ownerTotpSetupBox" class="notice notice-brand hidden" style="margin-bottom:12px;">

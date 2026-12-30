@@ -11,17 +11,26 @@ import os
 import re
 import secrets
 import socket
+import struct
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from backend.config import get_data_dir
-from backend.security import resolve_safe_path
+from backend.config import allow_local_kyc_storage_in_prod, get_data_dir, is_production
+from backend.security import (
+    decrypt_bytes_if_encrypted,
+    encrypt_bytes_if_available,
+    resolve_safe_path,
+)
 
 MAX_KYC_PROOF_BYTES = 1_572_864  # 1.5 MB decoded image cap
+MIN_KYC_IMAGE_DIM = 32
+MAX_KYC_IMAGE_DIM = 6000
+MAX_KYC_IMAGE_PIXELS = 24_000_000  # decompression-bomb cap
 
 VERHOEFF_D = (
     (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
@@ -285,6 +294,145 @@ def mask_driving_license(dl: str | None) -> str | None:
     return f"XXXXXXXX{clean[-4:]}"
 
 
+def _parse_png_dimensions(buf: bytes) -> tuple[int, int] | None:
+    if len(buf) < 24 or buf[:8] != b"\x89PNG\r\n\x1a\n" or buf[12:16] != b"IHDR":
+        return None
+    w, h = struct.unpack(">II", buf[16:24])
+    return (int(w), int(h))
+
+
+def _parse_jpeg_dimensions(buf: bytes) -> tuple[int, int] | None:
+    if len(buf) < 4 or buf[:2] != b"\xff\xd8":
+        return None
+    idx = 2
+    n = len(buf)
+    while idx + 4 < n:
+        if buf[idx] != 0xFF:
+            idx += 1
+            continue
+        while idx < n and buf[idx] == 0xFF:
+            idx += 1
+        if idx >= n:
+            break
+        marker = buf[idx]
+        idx += 1
+        if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+            continue
+        if idx + 2 > n:
+            break
+        seg_len = struct.unpack(">H", buf[idx : idx + 2])[0]
+        if seg_len < 2 or idx + seg_len > n:
+            break
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            if idx + 7 <= n:
+                h, w = struct.unpack(">HH", buf[idx + 3 : idx + 7])
+                return (int(w), int(h))
+        idx += seg_len
+    return None
+
+
+def _parse_webp_dimensions(buf: bytes) -> tuple[int, int] | None:
+    if len(buf) < 30 or buf[:4] != b"RIFF" or buf[8:12] != b"WEBP":
+        return None
+    chunk = buf[12:16]
+    if chunk == b"VP8X" and len(buf) >= 30:
+        w = 1 + int.from_bytes(buf[24:27], "little")
+        h = 1 + int.from_bytes(buf[27:30], "little")
+        return (w, h)
+    if chunk == b"VP8L" and len(buf) >= 25 and buf[20] == 0x2F:
+        bits = int.from_bytes(buf[21:25], "little")
+        w = (bits & 0x3FFF) + 1
+        h = ((bits >> 14) & 0x3FFF) + 1
+        return (w, h)
+    if chunk == b"VP8 " and len(buf) >= 30 and buf[23:26] == b"\x9d\x01\x2a":
+        w, h = struct.unpack("<HH", buf[26:30])
+        return (w & 0x3FFF, h & 0x3FFF)
+    return None
+
+
+def extract_image_dimensions(buf: bytes, mime: str) -> tuple[int, int] | None:
+    """Extract and verify image dimensions using Pillow when available, plus pure-Python header parsers."""
+    dims: tuple[int, int] | None = None
+    if mime == "image/png":
+        dims = _parse_png_dimensions(buf)
+    elif mime == "image/jpeg":
+        dims = _parse_jpeg_dimensions(buf)
+    elif mime == "image/webp":
+        dims = _parse_webp_dimensions(buf)
+
+    try:
+        import io
+        from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = MAX_KYC_IMAGE_PIXELS
+        with Image.open(io.BytesIO(buf)) as im:
+            im.verify()
+        with Image.open(io.BytesIO(buf)) as im2:
+            dims = (int(im2.width), int(im2.height))
+    except ImportError:
+        pass
+    except Exception:
+        return None
+    return dims
+
+
+def scan_upload_for_malware(buf: bytes, mime: str) -> dict[str, Any]:
+    """Pluggable malware scanning hook (ClamAV TCP daemon or SSRF-validated HTTPS webhook)."""
+    # Fast static signature rejection for executables/scripts disguised inside uploads.
+    if buf[:2] in (b"MZ", b"#!") or buf[:4] == b"\x7fELF":
+        return {"clean": False, "error": "Executable file content detected and rejected."}
+    head_lower = buf[:512].lower()
+    if any(tok in head_lower for tok in (b"<script", b"<svg", b"<!doctype html", b"<html", b"<?php")):
+        return {"clean": False, "error": "Active script or HTML content is not permitted in uploads."}
+
+    fail_closed = os.environ.get("MALWARE_SCAN_FAIL_CLOSED", "").strip().lower() in ("1", "true", "yes")
+    clamav_host = os.environ.get("CLAMAV_HOST", "").strip()
+    if clamav_host:
+        try:
+            clamav_port = max(1, min(65535, int(os.environ.get("CLAMAV_PORT", "3310").strip() or "3310")))
+            with socket.create_connection((clamav_host, clamav_port), timeout=6) as sock:
+                sock.sendall(b"zINSTREAM\x00")
+                offset = 0
+                while offset < len(buf):
+                    chunk = buf[offset : offset + 16384]
+                    sock.sendall(struct.pack(">I", len(chunk)) + chunk)
+                    offset += len(chunk)
+                sock.sendall(struct.pack(">I", 0))
+                reply = sock.recv(1024).decode("utf-8", errors="replace").strip()
+            if "FOUND" in reply:
+                return {"clean": False, "error": "Uploaded file failed malware security screening."}
+            if "OK" not in reply and fail_closed:
+                return {"clean": False, "error": "Malware scanner returned an unexpected response."}
+        except Exception:
+            if fail_closed:
+                return {"clean": False, "error": "Security malware scanner is temporarily unavailable."}
+
+    webhook_url = os.environ.get("MALWARE_SCAN_WEBHOOK_URL", "").strip()
+    if webhook_url:
+        safe_url = validate_external_kyc_url(webhook_url)
+        if not safe_url:
+            if fail_closed:
+                return {"clean": False, "error": "Malware scanner endpoint rejected by security policy."}
+        else:
+            try:
+                sha256_hex = hashlib.sha256(buf).hexdigest()
+                payload = json.dumps({"sha256": sha256_hex, "mime": mime, "size": len(buf)}).encode("utf-8")
+                headers = {"Content-Type": "application/json"}
+                token = os.environ.get("MALWARE_SCAN_WEBHOOK_TOKEN", "").strip()
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+                req = urllib.request.Request(safe_url, data=payload, headers=headers, method="POST")
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    verdict = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if verdict.get("infected") is True or str(verdict.get("status", "")).lower() == "infected":
+                    return {"clean": False, "error": "Uploaded file flagged by security scanner."}
+            except Exception:
+                if fail_closed:
+                    return {"clean": False, "error": "Security malware scanner is temporarily unavailable."}
+
+    return {"clean": True}
+
+
 def validate_kyc_photo_proof_data_url(data_url: str) -> dict[str, Any]:
     raw = str(data_url or "").strip()
     match = re.match(r"^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\r\n]+)$", raw)
@@ -309,29 +457,58 @@ def validate_kyc_photo_proof_data_url(data_url: str) -> dict[str, Any]:
         }
 
     is_jpeg = buf[:3] == b"\xff\xd8\xff"
-    is_png = buf[:4] == b"\x89PNG"
+    is_png = buf[:8] == b"\x89PNG\r\n\x1a\n"
     is_webp = len(buf) >= 12 and buf[:4] == b"RIFF" and buf[8:12] == b"WEBP"
 
+    mime = ""
+    ext = ""
     if subtype in ("jpeg", "jpg") and is_jpeg:
-        return {"valid": True, "mime": "image/jpeg", "ext": "jpg", "buffer": buf}
-    if subtype == "png" and is_png:
-        return {"valid": True, "mime": "image/png", "ext": "png", "buffer": buf}
-    if subtype == "webp" and is_webp:
-        return {"valid": True, "mime": "image/webp", "ext": "webp", "buffer": buf}
+        mime, ext = "image/jpeg", "jpg"
+    elif subtype == "png" and is_png:
+        mime, ext = "image/png", "png"
+    elif subtype == "webp" and is_webp:
+        mime, ext = "image/webp", "webp"
+    else:
+        return {
+            "valid": False,
+            "error": "Photo proof file signature does not match JPEG, PNG, or WEBP format.",
+        }
 
-    return {
-        "valid": False,
-        "error": "Photo proof file signature does not match JPEG, PNG, or WEBP format.",
-    }
+    scan = scan_upload_for_malware(buf, mime)
+    if not scan.get("clean"):
+        return {"valid": False, "error": scan.get("error") or "Uploaded image rejected by security screening."}
+
+    dims = extract_image_dimensions(buf, mime)
+    if dims is None:
+        return {"valid": False, "error": "Unable to verify image dimensions. Please upload a valid uncorrupted photo."}
+    w, h = dims
+    if w < MIN_KYC_IMAGE_DIM or h < MIN_KYC_IMAGE_DIM:
+        return {
+            "valid": False,
+            "error": f"Photo proof image is too small ({w}x{h}). Upload a clear photo of at least {MIN_KYC_IMAGE_DIM}x{MIN_KYC_IMAGE_DIM} pixels.",
+        }
+    if w > MAX_KYC_IMAGE_DIM or h > MAX_KYC_IMAGE_DIM or (w * h) > MAX_KYC_IMAGE_PIXELS:
+        return {
+            "valid": False,
+            "error": f"Photo proof image dimensions ({w}x{h}) exceed the safe limit ({MAX_KYC_IMAGE_DIM}x{MAX_KYC_IMAGE_DIM}).",
+        }
+
+    return {"valid": True, "mime": mime, "ext": ext, "buffer": buf, "width": w, "height": h}
 
 
 def _is_valid_kyc_filename(filename: str | None) -> str | None:
     if not filename:
         return None
-    clean = os.path.basename(str(filename).strip())
-    if not re.fullmatch(r"(?:kyc|kycb|biz)_u\d+_\d+_[a-f0-9]{6}\.(jpg|png|webp)", clean):
+    raw = str(filename).strip()
+    if "/" in raw or "\\" in raw or ".." in raw or "\x00" in raw:
         return None
-    return clean
+    clean = os.path.basename(raw)
+    # Support both new opaque UUID object keys and legacy kyc_u... keys for backward compatibility.
+    if re.fullmatch(r"(?:kyc|kycb|biz)_[a-f0-9]{32}\.(jpg|png|webp)", clean):
+        return clean
+    if re.fullmatch(r"(?:kyc|kycb|biz)_u\d+_\d+_[a-f0-9]{6}\.(jpg|png|webp)", clean):
+        return clean
+    return None
 
 
 def resolve_safe_kyc_proof_path(filename: str | None) -> Path | None:
@@ -348,7 +525,8 @@ def validate_and_save_kyc_photo_proof(
     if not checked.get("valid"):
         return {"ok": False, "error": checked.get("error")}
     safe_prefix = prefix if prefix in ("kyc", "kycb", "biz") else "kyc"
-    safe_name = f"{safe_prefix}_u{user_id}_{int(time.time() * 1000)}_{secrets.token_hex(3)}.{checked['ext']}"
+    # Opaque random UUID key (does not leak user_id or upload timestamp in object keys)
+    safe_name = f"{safe_prefix}_{uuid.uuid4().hex}.{checked['ext']}"
 
     if r2_enabled():
         try:
@@ -360,19 +538,31 @@ def validate_and_save_kyc_photo_proof(
             )
             if 200 <= status < 300:
                 return {"ok": True, "fileName": safe_name, "mime": checked["mime"], "storage": "r2"}
+            return {"ok": False, "error": "Unable to upload KYC photo proof to private object storage."}
         except Exception:
-            return {"ok": False, "error": "Unable to upload KYC photo proof to persistent storage."}
+            return {"ok": False, "error": "Unable to upload KYC photo proof to private object storage."}
+
+    # In production, NEVER silently fall back to ephemeral local disk unless explicitly opted in.
+    if is_production() and not allow_local_kyc_storage_in_prod():
+        return {
+            "ok": False,
+            "error": "Private Cloudflare R2 KYC storage is not configured on this server. Uploads are disabled until storage is connected.",
+        }
 
     proofs_dir = get_kyc_proofs_dir()
     target = resolve_safe_path(proofs_dir, safe_name)
     if target is None:
         return {"ok": False, "error": "Unable to allocate secure storage path for photo proof."}
-    target.write_bytes(checked["buffer"])
+    try:
+        stored_bytes = encrypt_bytes_if_available(checked["buffer"])
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}
+    target.write_bytes(stored_bytes)
     try:
         os.chmod(target, 0o600)
     except OSError:
         pass
-    return {"ok": True, "fileName": safe_name, "mime": checked["mime"], "storage": "data_dir"}
+    return {"ok": True, "fileName": safe_name, "mime": checked["mime"], "storage": "data_dir_encrypted"}
 
 
 def read_kyc_photo_proof(filename: str | None, default_mime: str = "image/jpeg") -> tuple[bytes, str] | None:
@@ -388,17 +578,25 @@ def read_kyc_photo_proof(filename: str | None, default_mime: str = "image/jpeg")
             pass
     path = resolve_safe_kyc_proof_path(clean)
     if path and path.exists():
-        return path.read_bytes(), default_mime
+        try:
+            raw = decrypt_bytes_if_encrypted(path.read_bytes())
+            return raw, default_mime
+        except RuntimeError:
+            return None
     return None
 
 
 def has_kyc_photo_proof(filename: str | None) -> bool:
-    """Return True when a valid KYC proof filename is stored in R2 or exists in DATA_DIR."""
+    """Return True when a valid KYC proof object actually exists in R2 (via HEAD) or DATA_DIR."""
     clean = _is_valid_kyc_filename(filename)
     if not clean:
         return False
     if r2_enabled():
-        return True
+        try:
+            status, _, _ = _r2_signed_request("HEAD", f"kyc_proofs/{clean}")
+            return 200 <= status < 300
+        except Exception:
+            return False
     path = resolve_safe_kyc_proof_path(clean)
     return bool(path and path.exists())
 
@@ -425,6 +623,22 @@ def delete_kyc_photo_proof(filename: str | None) -> bool:
     return deleted
 
 
+def purge_user_kyc_proofs(user: Any) -> dict[str, bool]:
+    """Securely delete all stored KYC identity document files for a user (retention / deletion compliance)."""
+    results: dict[str, bool] = {}
+    for field, mime_field in (
+        ("kyc_photo_proof_file", "kyc_photo_proof_mime"),
+        ("kyc_back_photo_proof_file", "kyc_back_photo_proof_mime"),
+        ("business_proof_file", "business_proof_mime"),
+    ):
+        fname = getattr(user, field, None)
+        if fname:
+            results[field] = delete_kyc_photo_proof(fname)
+            setattr(user, field, None)
+            setattr(user, mime_field, None)
+    return results
+
+
 MAX_STUDENT_RESUME_BYTES = 15 * 1024 * 1024
 
 
@@ -437,10 +651,15 @@ def get_student_resumes_dir() -> Path:
 def _is_valid_resume_filename(filename: str | None) -> str | None:
     if not filename:
         return None
-    clean = str(filename).strip()
-    if not re.fullmatch(r"resume_u\d+_\d+_[a-f0-9]{6}\.pdf", clean):
+    raw = str(filename).strip()
+    if "/" in raw or "\\" in raw or ".." in raw or "\x00" in raw:
         return None
-    return clean
+    clean = os.path.basename(raw)
+    if re.fullmatch(r"resume_[a-f0-9]{32}\.pdf", clean):
+        return clean
+    if re.fullmatch(r"resume_u\d+_\d+_[a-f0-9]{6}\.pdf", clean):
+        return clean
+    return None
 
 
 def resolve_safe_student_resume_path(filename: str | None) -> Path | None:
@@ -483,6 +702,16 @@ def validate_student_resume_pdf_data_url(
             "valid": False,
             "error": "Invalid file format: file header is not a genuine PDF (%PDF). Only PDF resumes are allowed.",
         }
+    # Reject embedded active scripting / launch actions inside uploaded PDF resumes.
+    pdf_lower = buf.lower()
+    if any(tok in pdf_lower for tok in (b"/javascript", b"/js ", b"/launch", b"/embeddedfile")):
+        return {
+            "valid": False,
+            "error": "Uploaded PDF contains disallowed active scripts or embedded executables.",
+        }
+    scan = scan_upload_for_malware(buf, "application/pdf")
+    if not scan.get("clean"):
+        return {"valid": False, "error": scan.get("error") or "Uploaded PDF rejected by security screening."}
 
     safe_orig = re.sub(r"[^A-Za-z0-9._ -]+", "_", str(original_filename or "student_resume.pdf")).strip()
     if not safe_orig.lower().endswith(".pdf"):
@@ -497,7 +726,7 @@ def validate_and_save_student_resume_pdf(
     checked = validate_student_resume_pdf_data_url(data_url, original_filename)
     if not checked.get("valid"):
         return {"ok": False, "error": checked.get("error")}
-    safe_name = f"resume_u{user_id}_{int(time.time() * 1000)}_{secrets.token_hex(3)}.pdf"
+    safe_name = f"resume_{uuid.uuid4().hex}.pdf"
 
     if r2_enabled():
         try:

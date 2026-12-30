@@ -23,6 +23,135 @@ ARRIVAL_OTP_TTL_MINUTES = 30
 ARRIVAL_OTP_MAX_ATTEMPTS = 5
 ARRIVAL_OTP_LOCKOUT_MINUTES = 15
 
+# --- Granular Admin RBAC Matrix ---
+VALID_ADMIN_TEAM_ROLES = ("admin", "kyc_reviewer", "support", "finance")
+ALL_ADMIN_PERMISSIONS = frozenset(
+    {
+        "dashboard:read",
+        "customers:read",
+        "customers:read_pii",
+        "customers:suspend",
+        "shifts:read",
+        "shifts:manage",
+        "safety:read",
+        "safety:resolve",
+        "kyc:read_records",
+        "kyc:review",
+        "kyc:notes",
+        "kyc:view_docs",
+        "kyc:download_docs",
+        "kyc:reveal_id",
+        "kyc:purge_docs",
+        "payments:read",
+        "payments:approve",
+        "payments:reject",
+        "payments:refund",
+        "money:export",
+        "support_session:start",
+        "team:manage",
+        "audit:read",
+        "settings:manage",
+        "free_pass:manage",
+        "security:migrate",
+    }
+)
+ADMIN_ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
+    "owner": ALL_ADMIN_PERMISSIONS,
+    "admin": frozenset(
+        {
+            "dashboard:read",
+            "customers:read",
+            "customers:read_pii",
+            "customers:suspend",
+            "shifts:read",
+            "shifts:manage",
+            "safety:read",
+            "safety:resolve",
+            "kyc:read_records",
+            "kyc:review",
+            "kyc:notes",
+            "kyc:view_docs",
+            "kyc:download_docs",
+            "payments:read",
+            "payments:approve",
+            "payments:reject",
+            "money:export",
+        }
+    ),
+    # Legacy "team" role is preserved for backward compatibility with existing DB rows,
+    # scoped to standard ops without owner-only reveal/refund/team/audit/support-session powers.
+    "team": frozenset(
+        {
+            "dashboard:read",
+            "customers:read",
+            "shifts:read",
+            "safety:read",
+            "safety:resolve",
+            "kyc:read_records",
+            "kyc:review",
+            "kyc:notes",
+            "payments:read",
+            "payments:approve",
+            "payments:reject",
+        }
+    ),
+    # Separate KYC review from document viewing: kyc_reviewer CANNOT view/download ID photos
+    # unless explicitly granted "kyc:view_docs" in permissions_json.
+    "kyc_reviewer": frozenset(
+        {
+            "dashboard:read",
+            "customers:read",
+            "kyc:read_records",
+            "kyc:review",
+            "kyc:notes",
+        }
+    ),
+    "support": frozenset(
+        {
+            "dashboard:read",
+            "customers:read",
+            "shifts:read",
+            "safety:read",
+            "safety:resolve",
+        }
+    ),
+    "finance": frozenset(
+        {
+            "dashboard:read",
+            "customers:read",
+            "payments:read",
+            "payments:approve",
+            "payments:reject",
+            "money:export",
+        }
+    ),
+}
+GRANTABLE_EXTRA_PERMISSIONS = frozenset({"kyc:view_docs", "kyc:download_docs", "customers:read_pii", "money:export"})
+
+
+def normalize_admin_role(raw_role: str | None) -> str:
+    cleaned = str(raw_role or "").strip().lower()
+    if cleaned in ADMIN_ROLE_PERMISSIONS:
+        return cleaned
+    return "support"
+
+
+def has_admin_permission(
+    role: str | None,
+    permission: str,
+    extra_permissions: list[str] | set[str] | frozenset[str] | None = None,
+) -> bool:
+    norm_role = str(role or "").strip().lower()
+    if norm_role == "owner":
+        return permission in ALL_ADMIN_PERMISSIONS
+    base_perms = ADMIN_ROLE_PERMISSIONS.get(norm_role, frozenset())
+    if permission in base_perms:
+        return True
+    if extra_permissions and permission in GRANTABLE_EXTRA_PERMISSIONS and permission in extra_permissions:
+        return True
+    return False
+
+
 SUPPORTED_26_LANGUAGES: dict[str, str] = {
     "en": "English",
     "ml": "Malayalam (മലയാളം)",
@@ -93,6 +222,77 @@ def _is_valid_email(value: str) -> bool:
     return bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value.strip()))
 
 
+def is_r2_configured() -> bool:
+    endpoint = os.environ.get("R2_ENDPOINT_URL", "").strip()
+    account_id = os.environ.get("R2_ACCOUNT_ID", "").strip()
+    bucket = os.environ.get("R2_BUCKET", "").strip()
+    access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
+    secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
+    return bool((endpoint or account_id) and bucket and access_key and secret_key)
+
+
+def allow_local_kyc_storage_in_prod() -> bool:
+    return os.environ.get("ALLOW_LOCAL_KYC_STORAGE_IN_PROD", "").strip().lower() in ("1", "true", "yes")
+
+
+def get_redis_url() -> str:
+    return os.environ.get("REDIS_URL", "").strip()
+
+
+def get_google_client_id() -> str:
+    return os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+
+
+def get_firebase_project_id() -> str:
+    raw = os.environ.get("FIREBASE_PROJECT_ID", "").strip()
+    if raw:
+        return raw
+    cfg_path = PROJECT_ROOT / "firebase-applet-config.json"
+    if cfg_path.exists():
+        try:
+            import json
+
+            parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+            return str(parsed.get("projectId") or "").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def _parse_raw_key_material(raw: str) -> bytes | None:
+    """Accept 64-char hex, URL-safe/std base64 decoding to 32 bytes, or raw string >=32 bytes."""
+    import base64
+
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return None
+    if re.fullmatch(r"[0-9a-fA-F]{64}", cleaned):
+        return bytes.fromhex(cleaned)
+    try:
+        padded = cleaned + ("=" * ((4 - len(cleaned) % 4) % 4))
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+        if len(decoded) == 32:
+            return decoded
+    except Exception:
+        pass
+    try:
+        decoded = base64.b64decode(cleaned.encode("ascii"), validate=True)
+        if len(decoded) == 32:
+            return decoded
+    except Exception:
+        pass
+    return None
+
+
+def validate_encryption_key_strength(raw: str | None = None) -> tuple[bool, str | None]:
+    candidate = (os.environ.get("ENCRYPTION_KEY", "") if raw is None else raw).strip()
+    if not candidate:
+        return False, "ENCRYPTION_KEY must be set to a 32-byte key (64 hex chars or base64) in production."
+    if _parse_raw_key_material(candidate) is None:
+        return False, "ENCRYPTION_KEY must decode to exactly 32 bytes (64 hex chars or base64-encoded 32 bytes)."
+    return True, None
+
+
 def validate_production_config() -> None:
     """Refuse to start in production if mandatory security/database environment variables are missing or weak."""
     if not is_production():
@@ -103,6 +303,10 @@ def validate_production_config() -> None:
     secret_key = os.environ.get("SECRET_KEY", "").strip()
     if len(secret_key) < 40:
         errors.append("SECRET_KEY must be set and at least 40 characters long in production.")
+
+    enc_ok, enc_err = validate_encryption_key_strength()
+    if not enc_ok and enc_err:
+        errors.append(enc_err)
 
     admin_passcode = os.environ.get("ADMIN_PASSCODE", "").strip()
     if len(admin_passcode) < 12:
@@ -120,8 +324,33 @@ def validate_production_config() -> None:
     elif not db_url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
         errors.append("DATABASE_URL must use a PostgreSQL scheme (postgresql://) in production.")
 
+    if not is_r2_configured() and not allow_local_kyc_storage_in_prod():
+        errors.append(
+            "Private Cloudflare R2 storage (R2_ACCOUNT_ID/R2_ENDPOINT_URL, R2_BUCKET, R2_ACCESS_KEY_ID, "
+            "R2_SECRET_ACCESS_KEY) is required for KYC documents in production. Set "
+            "ALLOW_LOCAL_KYC_STORAGE_IN_PROD=true only if using an encrypted persistent volume."
+        )
+
     if errors:
         raise RuntimeError("Refusing to start in production due to missing/invalid configuration:\n- " + "\n- ".join(errors))
+
+
+def _ensure_pg_sslmode(url: str) -> str:
+    """Enforce sslmode=require for remote PostgreSQL URLs in production when omitted."""
+    if not is_production():
+        return url
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return url
+    host = (parsed.hostname or "").lower()
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return url
+    query = parsed.query or ""
+    if "sslmode=" in query.lower():
+        return url
+    sep = "&" if query else "?"
+    return f"{url}{sep}sslmode=require"
 
 
 def normalize_database_url(raw_url: str | None = None) -> str:
@@ -135,10 +364,13 @@ def normalize_database_url(raw_url: str | None = None) -> str:
     if candidate.lower().startswith("sqlite") and is_production():
         raise RuntimeError("SQLite DATABASE_URL is forbidden in production.")
     if candidate.startswith("postgres://"):
-        return "postgresql+psycopg://" + candidate[len("postgres://") :]
-    if candidate.startswith("postgresql://") and "+psycopg" not in candidate:
-        return "postgresql+psycopg://" + candidate[len("postgresql://") :]
+        candidate = "postgresql+psycopg://" + candidate[len("postgres://") :]
+    elif candidate.startswith("postgresql://") and "+psycopg" not in candidate:
+        candidate = "postgresql+psycopg://" + candidate[len("postgresql://") :]
+    if candidate.startswith("postgresql+psycopg://"):
+        candidate = _ensure_pg_sslmode(candidate)
     return candidate
+
 
 
 def resolve_configured_owner_email(raw_env: str | None = None) -> str:

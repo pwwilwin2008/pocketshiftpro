@@ -34,12 +34,16 @@ from backend.config import (
     ADMIN_JWT_EXPIRE_SECONDS,
     ADMIN_LOCKOUT_MAX_ATTEMPTS,
     ADMIN_LOCKOUT_MINUTES,
+    GRANTABLE_EXTRA_PERMISSIONS,
+    VALID_ADMIN_TEAM_ROLES,
     get_data_dir,
+    has_admin_permission,
     is_manual_payment_mode,
     is_production,
     mask_email as mask_email_hint,
     mask_phone as mask_phone_hint,
     normalize_admin_phone,
+    normalize_admin_role,
     resolve_configured_owner_email,
 )
 from backend.database import get_db
@@ -52,6 +56,7 @@ from backend.domain import (
     is_iso_date_in_range,
 )
 from backend.helpers import (
+    admin_has_perm,
     admin_rate_limiter,
     build_upi_id,
     client_ip,
@@ -63,7 +68,9 @@ from backend.helpers import (
     make_qr_data_url,
     read_json_body,
     record_transaction,
+    require_admin_permission,
     require_primary_owner,
+    resolve_admin_identity,
     resolve_admin_role,
     serialize_user,
     to_iso_z,
@@ -77,6 +84,7 @@ from backend.kyc import (
     mask_aadhaar,
     mask_driving_license,
     mask_pan,
+    purge_user_kyc_proofs,
     read_kyc_photo_proof,
 )
 from backend.models import (
@@ -91,6 +99,7 @@ from backend.models import (
     SafetyReport,
     Shift,
     ShiftApplication,
+    ShopReview,
     User,
     WalletTransaction,
     WorkProgressReport,
@@ -100,14 +109,17 @@ from backend.security import (
     KYC_SIGNED_LINK_TTL_SECONDS,
     SUPPORT_SESSION_TTL_SECONDS,
     build_totp_uri,
-    create_admin_handoff_code,
     create_jwt_token,
+    create_persistent_handoff_token,
     create_signed_doc_token,
     decode_jwt_token,
     decrypt_sensitive_value,
     encrypt_sensitive_value,
     generate_totp_secret,
     hash_password,
+    is_encrypted_envelope,
+    needs_encryption_migration,
+    reencrypt_legacy_value,
     resolve_safe_path,
     validate_password_strength,
     verify_firebase_id_token_via_rest,
@@ -171,9 +183,14 @@ def _verify_owner_passcode(settings: AdminSettings, passcode: str) -> dict[str, 
     return {"ok": False, "notConfigured": True}
 
 
-def _create_admin_token(email: str, admin_role: str) -> str:
+def _create_admin_token(email: str, admin_role: str, token_version: int = 1) -> str:
     return create_jwt_token(
-        {"sub": email.strip().lower(), "scope": "owner_admin_vault", "admin_role": admin_role},
+        {
+            "sub": email.strip().lower(),
+            "scope": "owner_admin_vault",
+            "admin_role": admin_role,
+            "sv": int(token_version or 1),
+        },
         expires_seconds=ADMIN_JWT_EXPIRE_SECONDS,
     )
 
@@ -262,12 +279,25 @@ def _resolve_user_kyc_summary(u: User) -> dict[str, str | None]:
     }
 
 
+def _parse_member_permissions(raw_json: str | None) -> list[str]:
+    if not raw_json:
+        return []
+    try:
+        parsed = json.loads(raw_json)
+        if isinstance(parsed, list):
+            return [str(p).strip() for p in parsed if str(p).strip() in GRANTABLE_EXTRA_PERMISSIONS]
+    except Exception:
+        pass
+    return []
+
+
 def _serialize_team_member(m: AdminTeamMember) -> dict[str, Any]:
     return {
         "email": m.email,
         "phone": mask_phone_hint(m.phone) if m.phone else "Not Set",
         "name": m.name,
-        "role": m.role,
+        "role": normalize_admin_role(m.role),
+        "permissions": _parse_member_permissions(getattr(m, "permissions_json", None)),
         "has_passcode": bool(m.passcode_hash),
         "active": bool(m.active),
         "added_by": m.added_by,
@@ -332,9 +362,15 @@ def _build_admin_overview_payload(
     db: Session,
     from_date_raw: str | None = None,
     to_date_raw: str | None = None,
+    admin: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from_date = _normalize_date_param(from_date_raw)
     to_date = _normalize_date_param(to_date_raw)
+    can_read_pii = admin is None or admin_has_perm(admin, "customers:read_pii")
+    can_read_payments = admin is None or admin_has_perm(admin, "payments:read")
+    can_view_kyc_docs = admin is None or admin_has_perm(admin, "kyc:view_docs")
+    can_manage_team = admin is None or admin_has_perm(admin, "team:manage")
+    can_manage_free_passes = admin is None or admin_has_perm(admin, "free_pass:manage")
 
     all_users_rows = db.scalars(select(User).order_by(desc(User.id))).all()
     user_by_id = {u.id: u for u in all_users_rows}
@@ -360,14 +396,23 @@ def _build_admin_overview_payload(
         if is_iso_date_in_range(r.created_at, from_date, to_date)
     ]
 
-    pending_orders_rows = db.scalars(
-        select(PaymentOrder)
-        .where(PaymentOrder.status == "pending_review")
-        .order_by(desc(PaymentOrder.created_at))
-    ).all()
+    pending_orders_rows = (
+        db.scalars(
+            select(PaymentOrder)
+            .where(PaymentOrder.status == "pending_review")
+            .order_by(desc(PaymentOrder.created_at))
+        ).all()
+        if can_read_payments
+        else []
+    )
     pending_payments = [
         _serialize_pending_payment(o, user_by_id.get(o.user_id)) for o in pending_orders_rows
     ]
+    if not can_read_pii:
+        for pp in pending_payments:
+            pp["phone"] = mask_phone_hint(pp.get("phone") or "") if pp.get("phone") else ""
+            pp["user_phone"] = pp["phone"]
+            pp["sender_upi_id"] = "Masked" if pp.get("sender_upi_id") else ""
 
     safety_rows = db.scalars(
         select(SafetyReport).order_by(desc(SafetyReport.id)).limit(100)
@@ -383,7 +428,7 @@ def _build_admin_overview_payload(
                 "category": sr.category,
                 "reporter_user_id": sr.reporter_user_id,
                 "reporter_name": rep.name if rep else f"User #{sr.reporter_user_id}",
-                "reporter_phone": rep.phone if rep else "",
+                "reporter_phone": (rep.phone if can_read_pii else mask_phone_hint(rep.phone)) if (rep and rep.phone) else "",
                 "target_user_id": sr.target_user_id,
                 "target_name": (tgt.business_name or tgt.name) if tgt else f"User #{sr.target_user_id}",
                 "target_role": tgt.role if tgt else "unknown",
@@ -425,18 +470,18 @@ def _build_admin_overview_payload(
                 "business_reg_type": getattr(u, "business_reg_type", None),
                 "business_reg_number": getattr(u, "business_reg_number", None),
                 "dob": getattr(u, "dob", None),
-                "phone": u.phone,
-                "email": u.email,
+                "phone": u.phone if can_read_pii else (mask_phone_hint(u.phone) if u.phone else ""),
+                "email": u.email if can_read_pii else (mask_email_hint(u.email) if u.email else None),
                 "location": u.location,
                 "institution_type": u.institution_type,
                 "skills": u.skills,
-                "upi_id": u.upi_id or build_upi_id(u.phone),
+                "upi_id": (u.upi_id or build_upi_id(u.phone)) if can_read_pii else "Masked",
                 "has_password": bool(u.password_hash),
                 "terms_accepted": bool(u.terms_accepted),
                 "terms_accepted_at": to_iso_z(u.terms_accepted_at),
                 "autopay_enabled": bool(u.autopay_enabled),
-                "autopay_mandate_id": u.autopay_mandate_id,
-                "autopay_upi_id": u.autopay_upi_id,
+                "autopay_mandate_id": u.autopay_mandate_id if can_read_pii else None,
+                "autopay_upi_id": u.autopay_upi_id if can_read_pii else None,
                 "autopay_upi_app": u.autopay_upi_app,
                 "autopay_next_charge_at": to_iso_z(u.autopay_next_charge_at),
                 "kyc_status": u.kyc_status,
@@ -444,11 +489,11 @@ def _build_admin_overview_payload(
                 "kyc_selected_doc_type": kyc_info["docType"],
                 "kyc_masked_number": kyc_info["maskedNumber"],
                 "has_photo_proof": has_proof,
-                "photo_proof_url": f"/api/admin/kyc/{u.id}/proof-image" if has_proof else None,
+                "photo_proof_url": f"/api/admin/kyc/{u.id}/proof-image" if (has_proof and can_view_kyc_docs) else None,
                 "has_back_photo_proof": has_back_proof,
-                "back_photo_proof_url": f"/api/admin/kyc/{u.id}/back-proof-image" if has_back_proof else None,
+                "back_photo_proof_url": f"/api/admin/kyc/{u.id}/back-proof-image" if (has_back_proof and can_view_kyc_docs) else None,
                 "has_business_proof": has_biz_proof,
-                "business_proof_url": f"/api/admin/kyc/{u.id}/business-proof-image" if has_biz_proof else None,
+                "business_proof_url": f"/api/admin/kyc/{u.id}/business-proof-image" if (has_biz_proof and can_view_kyc_docs) else None,
                 "photo_proof_uploaded_at": to_iso_z(u.kyc_photo_proof_uploaded_at),
                 "kyc_provider_ref": u.kyc_provider_ref,
                 "kyc_submitted_at": to_iso_z(u.kyc_submitted_at),
@@ -679,15 +724,15 @@ def _build_admin_overview_payload(
         },
         "latest_spreadsheet_snapshot": latest_snapshot_meta,
         "saved_snapshots": saved_snapshots,
-        "team_members": team_members,
+        "team_members": team_members if can_manage_team else [],
         "pending_payments": pending_payments,
         "safety_reports": safety_reports,
         "users": users,
         "kyc_queue": kyc_queue,
-        "money_transfers": money_transfers,
+        "money_transfers": money_transfers if can_read_payments else [],
         "shifts": shifts,
         "work_reports": work_reports,
-        "free_passes": free_passes,
+        "free_passes": free_passes if can_manage_free_passes else [],
     }
 
 
@@ -1017,6 +1062,11 @@ async def admin_firebase_login(
         raise HTTPException(
             status_code=403, detail=str(verified.get("error") or "Unauthorized admin account.")
         )
+    if verified.get("email_verified") is not True:
+        raise HTTPException(
+            status_code=403,
+            detail="Email verification is strictly required for Google/Firebase admin sign-in.",
+        )
 
     email = str(verified["email"]).strip().lower()
     _check_admin_lockout(db, email)
@@ -1038,11 +1088,16 @@ async def admin_firebase_login(
         _clear_admin_login_lockout(db, email)
         log_admin_audit(db, owner_email, "owner", "admin_login", ip_address=ip, details="firebase_google_2fa")
         db.commit()
-        token = _create_admin_token(owner_email, "owner")
+        token = _create_admin_token(
+            owner_email,
+            "owner",
+            token_version=int(getattr(settings, "owner_token_version", 1) or 1),
+        )
         return {
             "admin_token": token,
             "owner_email": owner_email,
             "admin_role": "owner",
+            "permissions": ["*"],
             "auth_mode": "google_firebase_2fa_verified",
         }
 
@@ -1064,14 +1119,17 @@ async def admin_firebase_login(
         )
 
     _clear_admin_login_lockout(db, email)
-    admin_role = resolve_admin_role(db, email) or "team"
+    identity = resolve_admin_identity(db, email)
+    admin_role = identity["role"] if identity else normalize_admin_role(member.role)
+    member_sv = int(getattr(member, "token_version", 1) or 1)
     log_admin_audit(db, email, admin_role, "admin_login", ip_address=ip, details="team_firebase_2fa")
     db.commit()
-    token = _create_admin_token(email, admin_role)
+    token = _create_admin_token(email, admin_role, token_version=member_sv)
     return {
         "admin_token": token,
         "owner_email": email,
         "admin_role": admin_role,
+        "permissions": _parse_member_permissions(getattr(member, "permissions_json", None)),
         "auth_mode": "google_firebase_2fa_verified",
     }
 
@@ -1120,7 +1178,11 @@ async def admin_claim_passcode(
     settings.claimed_at = datetime.now(timezone.utc)
     db.commit()
 
-    token = _create_admin_token(owner_email, "owner")
+    token = _create_admin_token(
+        owner_email,
+        "owner",
+        token_version=int(getattr(settings, "owner_token_version", 1) or 1),
+    )
     return {
         "admin_token": token,
         "owner_email": owner_email,
@@ -1207,11 +1269,16 @@ async def admin_passcode_login(
             details="totp_2fa" if totp_secret else "dev_passcode",
         )
         db.commit()
-        token = _create_admin_token(owner_email, "owner")
+        token = _create_admin_token(
+            owner_email,
+            "owner",
+            token_version=int(getattr(settings, "owner_token_version", 1) or 1),
+        )
         return {
             "admin_token": token,
             "owner_email": owner_email,
             "admin_role": "owner",
+            "permissions": ["*"],
             "auth_mode": "owner_totp_2fa_verified" if totp_secret else "dev_passcode_verified",
             "message": "Admin Panel unlocked (2-hour session).",
         }
@@ -1235,13 +1302,18 @@ async def admin_passcode_login(
         )
 
     _clear_admin_login_lockout(db, email)
-    log_admin_audit(db, member.email.lower(), "team", "admin_login", ip_address=ip, details="team_passcode")
+    admin_role = normalize_admin_role(member.role)
+    if admin_role == "owner":
+        admin_role = "admin"
+    member_sv = int(getattr(member, "token_version", 1) or 1)
+    log_admin_audit(db, member.email.lower(), admin_role, "admin_login", ip_address=ip, details="team_passcode")
     db.commit()
-    token = _create_admin_token(member.email.lower(), "team")
+    token = _create_admin_token(member.email.lower(), admin_role, token_version=member_sv)
     return {
         "admin_token": token,
         "owner_email": member.email.lower(),
-        "admin_role": "team",
+        "admin_role": admin_role,
+        "permissions": _parse_member_permissions(getattr(member, "permissions_json", None)),
         "auth_mode": "team_verified",
     }
 
@@ -1252,15 +1324,19 @@ async def admin_passcode_login(
 
 
 @router.post("/2fa/setup")
-def admin_2fa_setup(
-    admin: dict[str, str] = Depends(require_primary_owner),
+async def admin_2fa_setup(
+    request: Request,
+    admin: dict[str, Any] = Depends(require_primary_owner),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    body = await read_json_body(request)
+    _verify_owner_reauth(db, admin, body, client_ip(request))
     secret = generate_totp_secret()
     uri = build_totp_uri(secret, admin["email"], "PocketShift Admin")
     settings = get_or_init_admin_settings(db)
     settings.owner_totp_secret_enc = encrypt_sensitive_value(secret)
     settings.owner_totp_enabled = False
+    log_admin_audit(db, admin["email"], "owner", "setup_owner_totp_initiated", ip_address=client_ip(request))
     db.commit()
     return {
         "secret": secret,
@@ -1273,7 +1349,7 @@ def admin_2fa_setup(
 @router.post("/2fa/enable")
 async def admin_2fa_enable(
     request: Request,
-    admin: dict[str, str] = Depends(require_primary_owner),
+    admin: dict[str, Any] = Depends(require_primary_owner),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     body = await read_json_body(request)
@@ -1285,9 +1361,16 @@ async def admin_2fa_enable(
     if not verify_totp_code(secret, code):
         raise HTTPException(status_code=400, detail="Invalid 6-digit Authenticator code. Please try again.")
     settings.owner_totp_enabled = True
+    # Rotate owner token_version so any older sessions must re-authenticate with 2FA.
+    settings.owner_token_version = int(getattr(settings, "owner_token_version", 1) or 1) + 1
     log_admin_audit(db, admin["email"], "owner", "enable_owner_totp", ip_address=client_ip(request))
     db.commit()
-    return {"enabled": True, "message": "Owner Authenticator (TOTP) 2FA is now enabled!"}
+    fresh_token = _create_admin_token(admin["email"], "owner", token_version=settings.owner_token_version)
+    return {
+        "enabled": True,
+        "admin_token": fresh_token,
+        "message": "Owner Authenticator (TOTP) 2FA is now enabled! Other older owner sessions were revoked.",
+    }
 
 
 def _format_audit_details(raw_json: str | None) -> str:
@@ -1337,7 +1420,7 @@ def admin_audit_logs(
 
 @router.get("/payments/pending")
 def admin_list_pending_payments(
-    _admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("payments:read")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     orders = db.scalars(
@@ -1345,7 +1428,13 @@ def admin_list_pending_payments(
         .where(PaymentOrder.status == "pending_review")
         .order_by(desc(PaymentOrder.created_at))
     ).all()
+    can_read_pii = admin_has_perm(admin, "customers:read_pii")
     items = [_serialize_pending_payment(o, db.get(User, o.user_id)) for o in orders]
+    if not can_read_pii:
+        for pp in items:
+            pp["phone"] = mask_phone_hint(pp.get("phone") or "") if pp.get("phone") else ""
+            pp["user_phone"] = pp["phone"]
+            pp["sender_upi_id"] = "Masked" if pp.get("sender_upi_id") else ""
     return {"pending_payments": items, "orders": items}
 
 
@@ -1353,10 +1442,12 @@ def admin_list_pending_payments(
 async def admin_approve_payment(
     order_id: str,
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("payments:approve")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    order = db.get(PaymentOrder, order_id)
+    order = db.scalars(
+        select(PaymentOrder).where(PaymentOrder.order_id == order_id).with_for_update()
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Payment order not found.")
     if order.status != "pending_review":
@@ -1365,7 +1456,7 @@ async def admin_approve_payment(
             detail=f"Order cannot be approved because its status is '{order.status}'.",
         )
 
-    user = db.get(User, order.user_id)
+    user = db.scalars(select(User).where(User.id == order.user_id).with_for_update()).first()
     if not user:
         raise HTTPException(status_code=404, detail="User for this payment order was not found.")
 
@@ -1397,6 +1488,7 @@ async def admin_approve_payment(
         upi_app=upi_app,
         sender_upi_id=sender_upi_id,
         enable_autopay=enable_autopay,
+        commit_tx=False,
     )
     log_admin_audit(
         db,
@@ -1409,6 +1501,7 @@ async def admin_approve_payment(
         details=f"UTR={order.utr_number or ''} amount={order.amount}",
     )
     db.commit()
+    db.refresh(user)
 
     return {
         "status": "approved",
@@ -1422,10 +1515,12 @@ async def admin_approve_payment(
 async def admin_reject_payment(
     order_id: str,
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("payments:reject")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    order = db.get(PaymentOrder, order_id)
+    order = db.scalars(
+        select(PaymentOrder).where(PaymentOrder.order_id == order_id).with_for_update()
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Payment order not found.")
     if order.status != "pending_review":
@@ -1466,11 +1561,13 @@ async def admin_reject_payment(
 async def admin_refund_payment(
     order_id: str,
     request: Request,
-    admin: dict[str, str] = Depends(require_primary_owner),
+    admin: dict[str, Any] = Depends(require_admin_permission("payments:refund")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Record a manually verified duplicate-charge refund in the audit trail (bank refund executed externally)."""
-    order = db.get(PaymentOrder, order_id)
+    order = db.scalars(
+        select(PaymentOrder).where(PaymentOrder.order_id == order_id).with_for_update()
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Payment order not found.")
     if order.status not in ("paid", "pending_review"):
@@ -1519,7 +1616,7 @@ async def admin_refund_payment(
 async def admin_close_shift(
     shift_id: int,
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("shifts:manage")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Close/remove a fake, misleading, or unsafe job listing with audit logging."""
@@ -1550,9 +1647,10 @@ async def admin_close_shift(
 
 @router.get("/safety-reports")
 def admin_list_safety_reports(
-    _admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("safety:read")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    can_read_pii = admin_has_perm(admin, "customers:read_pii")
     rows = db.scalars(select(SafetyReport).order_by(desc(SafetyReport.id)).limit(150)).all()
     items = []
     for sr in rows:
@@ -1565,10 +1663,10 @@ def admin_list_safety_reports(
                 "category": sr.category,
                 "reporter_user_id": sr.reporter_user_id,
                 "reporter_name": rep.name if rep else f"User #{sr.reporter_user_id}",
-                "reporter_phone": rep.phone if rep else "",
+                "reporter_phone": (rep.phone if can_read_pii else mask_phone_hint(rep.phone)) if (rep and rep.phone) else "",
                 "target_user_id": sr.target_user_id,
                 "target_name": (tgt.business_name or tgt.name) if tgt else f"User #{sr.target_user_id}",
-                "target_phone": tgt.phone if tgt else "",
+                "target_phone": (tgt.phone if can_read_pii else mask_phone_hint(tgt.phone)) if (tgt and tgt.phone) else "",
                 "target_role": tgt.role if tgt else "unknown",
                 "target_suspended": bool(tgt and tgt.account_suspended),
                 "shift_id": sr.shift_id,
@@ -1587,7 +1685,7 @@ def admin_list_safety_reports(
 async def admin_resolve_safety_report(
     report_id: int,
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("safety:resolve")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     sr = db.get(SafetyReport, report_id)
@@ -1622,7 +1720,7 @@ async def admin_resolve_safety_report(
 async def admin_suspend_user(
     user_id: int,
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("customers:suspend")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     user = db.get(User, user_id)
@@ -1634,6 +1732,7 @@ async def admin_suspend_user(
 
     user.account_suspended = suspended
     if suspended:
+        user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
         user.suspension_public_notice = reason or "Account suspended by PocketShift Admin for safety review."
         if user.role == "shopkeeper":
             open_shifts = db.scalars(
@@ -1677,13 +1776,14 @@ async def admin_suspend_user(
 def admin_overview(
     from_date: str | None = Query(default=None, alias="from"),
     to_date: str | None = Query(default=None, alias="to"),
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("dashboard:read")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    payload = _build_admin_overview_payload(db, from_date, to_date)
+    payload = _build_admin_overview_payload(db, from_date, to_date, admin=admin)
     return {
         "admin_email": admin["email"],
         "admin_role": admin["role"],
+        "admin_permissions": admin.get("extra_permissions") or [],
         **payload,
     }
 
@@ -1828,13 +1928,16 @@ def _start_read_only_support_session(
     )
     db.add(sess)
 
-    handoff_code = create_admin_handoff_code(
+    handoff_code = create_persistent_handoff_token(
+        db=db,
         user_id=target_user.id,
         role=target_user.role,
         admin_email=admin["email"],
+        admin_role=admin["role"],
         ttl_seconds=60,
         support_session_id=session_id,
         read_only=True,
+        created_ip=ip,
     )
     portal_path = "/shopkeeper/" if target_user.role == "shopkeeper" else "/student/"
     display_label = (
@@ -1939,10 +2042,11 @@ def admin_list_customers(
     kyc_status: str = Query(default="all"),
     verified: str = Query(default="all"),
     suspended: str = Query(default="all"),
-    _admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("customers:read")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Filterable Customer Management directory with last_login_at and KYC status."""
+    can_read_pii = admin_has_perm(admin, "customers:read_pii")
     stmt = select(User).where(User.deleted_at.is_(None)).order_by(desc(User.id))
     role_clean = role.strip().lower()
     if role_clean in ("student", "shopkeeper"):
@@ -1979,8 +2083,8 @@ def admin_list_customers(
                 "role": u.role,
                 "name": u.name,
                 "business_name": u.business_name,
-                "email": u.email,
-                "phone": u.phone,
+                "email": u.email if can_read_pii else (mask_email_hint(u.email) if u.email else None),
+                "phone": u.phone if can_read_pii else (mask_phone_hint(u.phone) if u.phone else ""),
                 "location": u.location,
                 "kyc_status": u.kyc_status,
                 "kyc_verified": bool(u.kyc_verified and u.kyc_status == "verified"),
@@ -2001,7 +2105,7 @@ def admin_list_customers(
 @router.post("/team/add")
 async def admin_team_add(
     request: Request,
-    admin: dict[str, str] = Depends(require_primary_owner),
+    admin: dict[str, Any] = Depends(require_primary_owner),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     body = await read_json_body(request)
@@ -2009,6 +2113,24 @@ async def admin_team_add(
     email = str(body.get("email") or "").strip().lower()[:160]
     phone = normalize_admin_phone(str(body.get("phone") or ""))
     passcode = str(body.get("passcode") or "").strip()
+    raw_role = str(body.get("role") or "kyc_reviewer").strip().lower()
+    if raw_role == "owner" or raw_role not in VALID_ADMIN_TEAM_ROLES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid admin role. Choose one of: {', '.join(sorted(VALID_ADMIN_TEAM_ROLES))}.",
+        )
+
+    raw_perms = body.get("permissions")
+    extra_perms: list[str] = []
+    if isinstance(raw_perms, list):
+        extra_perms = sorted(
+            {str(p).strip() for p in raw_perms if str(p).strip() in GRANTABLE_EXTRA_PERMISSIONS}
+        )
+    if bool(body.get("can_view_kyc_docs")):
+        for p in ("kyc:view_docs", "kyc:download_docs"):
+            if p not in extra_perms:
+                extra_perms.append(p)
+        extra_perms.sort()
 
     if not name or len(name) < 2:
         raise HTTPException(status_code=400, detail="Enter the team member's full name.")
@@ -2030,12 +2152,15 @@ async def admin_team_add(
     if not pwd_valid:
         raise HTTPException(status_code=400, detail=pwd_err or "Invalid password.")
 
+    perms_json = json.dumps(extra_perms)
     existing = db.scalar(select(AdminTeamMember).where(func.lower(AdminTeamMember.email) == email))
     if existing:
         existing.name = name
         existing.phone = phone
-        existing.role = "team"
+        existing.role = raw_role
+        existing.permissions_json = perms_json
         existing.passcode_hash = hash_password(passcode)
+        existing.token_version = int(getattr(existing, "token_version", 1) or 1) + 1
         existing.active = True
         existing.added_by = admin["email"]
         existing.added_at = datetime.now(timezone.utc)
@@ -2045,7 +2170,9 @@ async def admin_team_add(
                 email=email,
                 phone=phone,
                 name=name,
-                role="team",
+                role=raw_role,
+                permissions_json=perms_json,
+                token_version=1,
                 passcode_hash=hash_password(passcode),
                 active=True,
                 added_by=admin["email"],
@@ -2058,12 +2185,13 @@ async def admin_team_add(
         "team_add",
         target_label=email,
         ip_address=client_ip(request),
+        details={"role": raw_role, "permissions": extra_perms},
     )
     db.commit()
 
     all_members = db.scalars(select(AdminTeamMember).order_by(AdminTeamMember.id)).all()
     return {
-        "message": f"Authorized Admin Team access granted to {name} ({email} · {mask_phone_hint(phone)}).",
+        "message": f"Authorized {raw_role} access granted to {name} ({email} · {mask_phone_hint(phone)}).",
         "team_members": [_serialize_team_member(m) for m in all_members],
     }
 
@@ -2100,7 +2228,9 @@ def _resolve_kyc_doc_actor(
     sig: str | None,
     download: bool,
 ) -> dict[str, str]:
-    """Authorize private KYC document access via Bearer admin JWT OR short-lived HMAC signed URL."""
+    """Authorize private KYC document access via Bearer admin JWT OR short-lived HMAC signed URL.
+    Enforces separate kyc:view_docs vs kyc:download_docs permissions (independent of kyc:review)."""
+    required_perm = "kyc:download_docs" if download else "kyc:view_docs"
     if sig:
         payload = verify_signed_doc_token(sig, user_id, doc_kind, require_download=download)
         if not payload:
@@ -2109,10 +2239,15 @@ def _resolve_kyc_doc_actor(
                 detail="Signed document link is invalid, expired, or not authorized for this action.",
             )
         adm_email = str(payload.get("adm") or "").strip().lower()
-        adm_role = resolve_admin_role(db, adm_email)
-        if not adm_role:
+        identity = resolve_admin_identity(db, adm_email)
+        if not identity:
             raise HTTPException(status_code=403, detail="Signer is no longer an authorized administrator.")
-        return {"email": adm_email, "role": adm_role, "via": "signed_link"}
+        if not has_admin_permission(identity["role"], required_perm, identity.get("extra_permissions")):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Forbidden: Signer lacks '{required_perm}' permission for KYC identity documents.",
+            )
+        return {"email": adm_email, "role": identity["role"], "via": "signed_link"}
 
     auth_hdr = request.headers.get("authorization", "")
     if not auth_hdr.lower().startswith("bearer "):
@@ -2121,13 +2256,21 @@ def _resolve_kyc_doc_actor(
     if not payload:
         raise HTTPException(status_code=401, detail="Invalid or expired Admin Panel session.")
     email = str(payload.get("sub") or "").strip().lower()
-    adm_role = resolve_admin_role(db, email)
-    if payload.get("scope") != "owner_admin_vault" or not adm_role:
+    identity = resolve_admin_identity(db, email)
+    if payload.get("scope") != "owner_admin_vault" or not identity:
         raise HTTPException(
             status_code=403,
             detail="Forbidden: KYC identity documents are restricted to authorized administrators.",
         )
-    return {"email": email, "role": adm_role, "via": "bearer"}
+    token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    if token_sv != int(identity.get("token_version", 1) or 1):
+        raise HTTPException(status_code=401, detail="Admin session has been revoked. Please sign in again.")
+    if not has_admin_permission(identity["role"], required_perm, identity.get("extra_permissions")):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Forbidden: Your admin role ({identity['role']}) lacks '{required_perm}' permission.",
+        )
+    return {"email": email, "role": identity["role"], "via": "bearer"}
 
 
 def _serve_audited_kyc_document(
@@ -2210,10 +2353,11 @@ def admin_kyc_records(
     q: str = Query(default=""),
     role: str = Query(default="all"),
     status: str = Query(default="all"),
-    _admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("kyc:read_records")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Search and filter KYC records across students and merchants."""
+    can_read_pii = admin_has_perm(admin, "customers:read_pii")
     stmt = select(User).where(User.deleted_at.is_(None))
     role_clean = role.strip().lower()
     if role_clean in ("student", "shopkeeper"):
@@ -2244,8 +2388,8 @@ def admin_kyc_records(
                 "user_name": u.name,
                 "business_name": u.business_name,
                 "role": u.role,
-                "phone": u.phone,
-                "email": u.email,
+                "phone": u.phone if can_read_pii else (mask_phone_hint(u.phone) if u.phone else ""),
+                "email": u.email if can_read_pii else (mask_email_hint(u.email) if u.email else None),
                 "dob": getattr(u, "dob", None),
                 "location": u.location,
                 "doc_type": kyc_info["docType"] or "aadhaar",
@@ -2268,25 +2412,28 @@ def admin_kyc_records(
 def admin_kyc_details(
     user_id: int,
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("kyc:read_records")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Return complete authorized KYC profile with masked ID by default, short-lived signed doc links, and history."""
+    """Return complete authorized KYC profile with masked ID by default, short-lived signed doc links (only if kyc:view_docs), and history."""
     user = db.get(User, user_id)
     if not user or user.deleted_at is not None:
         raise HTTPException(status_code=404, detail="User account not found.")
+
+    can_read_pii = admin_has_perm(admin, "customers:read_pii")
+    can_view_docs = admin_has_perm(admin, "kyc:view_docs")
 
     kyc_info = _resolve_user_kyc_summary(user)
     has_front = has_kyc_photo_proof(user.kyc_photo_proof_file)
     has_back = has_kyc_photo_proof(getattr(user, "kyc_back_photo_proof_file", None))
     has_biz = has_kyc_photo_proof(getattr(user, "business_proof_file", None))
 
-    front_links = _build_signed_doc_urls(user.id, "front", admin["email"]) if has_front else None
-    back_links = _build_signed_doc_urls(user.id, "back", admin["email"]) if has_back else None
-    biz_links = _build_signed_doc_urls(user.id, "business", admin["email"]) if has_biz else None
+    front_links = _build_signed_doc_urls(user.id, "front", admin["email"]) if (has_front and can_view_docs) else None
+    back_links = _build_signed_doc_urls(user.id, "back", admin["email"]) if (has_back and can_view_docs) else None
+    biz_links = _build_signed_doc_urls(user.id, "business", admin["email"]) if (has_biz and can_view_docs) else None
 
     history = load_user_kyc_history(user)
-    can_reveal = bool(user.kyc_original_number_enc and user.kyc_original_number_enc.startswith("enc2$"))
+    can_reveal = is_encrypted_envelope(user.kyc_original_number_enc)
 
     log_admin_audit(
         db,
@@ -2296,7 +2443,13 @@ def admin_kyc_details(
         target_user_id=user.id,
         target_label=f"{user.role}:{user.business_name or user.name}",
         ip_address=client_ip(request),
-        details={"status": user.kyc_status, "has_front": has_front, "has_back": has_back, "has_biz": has_biz},
+        details={
+            "status": user.kyc_status,
+            "has_front": has_front,
+            "has_back": has_back,
+            "has_biz": has_biz,
+            "docs_exposed": can_view_docs,
+        },
     )
     db.commit()
 
@@ -2308,12 +2461,13 @@ def admin_kyc_details(
         "business_reg_type": getattr(user, "business_reg_type", None),
         "business_reg_number": getattr(user, "business_reg_number", None),
         "dob": getattr(user, "dob", None),
-        "email": user.email,
-        "phone": user.phone,
+        "email": user.email if can_read_pii else (mask_email_hint(user.email) if user.email else None),
+        "phone": user.phone if can_read_pii else (mask_phone_hint(user.phone) if user.phone else ""),
         "address": user.location,
         "doc_type": kyc_info["docType"] or "not_submitted",
         "masked_number": kyc_info["maskedNumber"] or "N/A",
-        "can_reveal_full_id": can_reveal,
+        "can_reveal_full_id": can_reveal and admin_has_perm(admin, "kyc:reveal_id"),
+        "can_view_docs": can_view_docs,
         "has_profile_photo": False,
         "has_front_photo": has_front,
         "front_photo": front_links,
@@ -2337,14 +2491,15 @@ def admin_kyc_details(
 async def admin_kyc_reveal_id(
     user_id: int,
     request: Request,
-    admin: dict[str, str] = Depends(require_primary_owner),
+    admin: dict[str, Any] = Depends(require_admin_permission("kyc:reveal_id")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Audited reveal of lawfully retained encrypted ID number (never returned by default)."""
+    """Audited, re-authenticated reveal of lawfully retained encrypted ID number (owner-only)."""
     user = db.get(User, user_id)
     if not user or user.deleted_at is not None:
         raise HTTPException(status_code=404, detail="User account not found.")
     body = await read_json_body(request)
+    _verify_owner_reauth(db, admin, body, client_ip(request))
     reason = str(body.get("reason") or "Compliance verification review").strip()[:240]
 
     decrypted = decrypt_sensitive_value(user.kyc_original_number_enc) if user.kyc_original_number_enc else None
@@ -2379,7 +2534,7 @@ async def admin_kyc_reveal_id(
 async def admin_kyc_add_note(
     user_id: int,
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("kyc:notes")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Add an internal admin review note to a KYC record and its history."""
@@ -2453,7 +2608,7 @@ def admin_kyc_business_proof_image(
 async def admin_kyc_decision(
     user_id: int,
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("kyc:review")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     user = db.get(User, user_id)
@@ -2492,6 +2647,96 @@ async def admin_kyc_decision(
         "message": msg_map[decision],
         "user": serialize_user(user),
         "history": list(reversed(load_user_kyc_history(user))),
+    }
+
+
+@router.post("/kyc/{user_id}/purge-documents")
+async def admin_kyc_purge_documents(
+    user_id: int,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_primary_owner),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Owner-only audited retention purge for a user's stored KYC identity proof files."""
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    body = await read_json_body(request)
+    reason = str(body.get("reason") or "Data retention / privacy purge").strip()[:240]
+    purged = purge_user_kyc_proofs(user)
+    user.kyc_photo_proof_file = None
+    user.kyc_photo_proof_mime = None
+    user.kyc_back_photo_proof_file = None
+    user.kyc_back_photo_proof_mime = None
+    user.business_proof_file = None
+    user.business_proof_mime = None
+    log_admin_audit(
+        db,
+        admin["email"],
+        "owner",
+        "kyc_purge_documents",
+        target_user_id=user.id,
+        target_label=f"{user.role}:{user.business_name or user.name}",
+        ip_address=client_ip(request),
+        details={"reason": reason, "purged": purged},
+    )
+    db.commit()
+    return {"message": f"Stored KYC proof documents purged for user #{user.id}.", "purged": purged}
+
+
+@router.post("/security/migrate-encryption")
+async def admin_migrate_encryption(
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin_permission("security:migrate")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Owner-only zero-data-loss migration of legacy enc2$ envelopes to AES-256-GCM (enc3$)."""
+    migrated = {"admin_totp": 0, "user_kyc_id": 0, "shop_reviews": 0}
+    failed = {"admin_totp": 0, "user_kyc_id": 0, "shop_reviews": 0}
+
+    settings = get_or_init_admin_settings(db)
+    if settings.owner_totp_secret_enc and needs_encryption_migration(settings.owner_totp_secret_enc):
+        try:
+            new_val = reencrypt_legacy_value(settings.owner_totp_secret_enc)
+            if new_val:
+                settings.owner_totp_secret_enc = new_val
+                migrated["admin_totp"] += 1
+        except Exception:
+            failed["admin_totp"] += 1
+
+    for u in db.scalars(select(User).where(User.kyc_original_number_enc.is_not(None))).all():
+        if needs_encryption_migration(u.kyc_original_number_enc):
+            try:
+                new_val = reencrypt_legacy_value(u.kyc_original_number_enc)
+                if new_val:
+                    u.kyc_original_number_enc = new_val
+                    migrated["user_kyc_id"] += 1
+            except Exception:
+                failed["user_kyc_id"] += 1
+
+    for r in db.scalars(select(ShopReview).where(ShopReview.private_reason_enc.is_not(None))).all():
+        if needs_encryption_migration(r.private_reason_enc):
+            try:
+                new_val = reencrypt_legacy_value(r.private_reason_enc)
+                if new_val:
+                    r.private_reason_enc = new_val
+                    migrated["shop_reviews"] += 1
+            except Exception:
+                failed["shop_reviews"] += 1
+
+    log_admin_audit(
+        db,
+        admin["email"],
+        admin["role"],
+        "security_migrate_encryption",
+        ip_address=client_ip(request),
+        details={"migrated": migrated, "failed": failed},
+    )
+    db.commit()
+    return {
+        "message": "Encryption migration pass completed (legacy data preserved on any failure).",
+        "migrated": migrated,
+        "failed": failed,
     }
 
 
@@ -2663,7 +2908,7 @@ def admin_grant_free_pass(
 def admin_toggle_user_status(
     user_id: int,
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("customers:suspend")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     user = db.get(User, user_id)
@@ -2674,12 +2919,14 @@ def admin_toggle_user_status(
         user.permanently_banned = False
         user.vacancy_suspended_until = None
         user.suspension_public_notice = None
-    elif user.role == "shopkeeper":
-        open_shifts = db.scalars(
-            select(Shift).where(Shift.merchant_id == user.id, Shift.status == "open")
-        ).all()
-        for s in open_shifts:
-            s.status = "expired"
+    else:
+        user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
+        if user.role == "shopkeeper":
+            open_shifts = db.scalars(
+                select(Shift).where(Shift.merchant_id == user.id, Shift.status == "open")
+            ).all()
+            for s in open_shifts:
+                s.status = "expired"
     log_admin_audit(
         db,
         admin["email"],
@@ -2860,7 +3107,7 @@ def admin_free_passes_revoke(
 @router.post("/spreadsheet/save-snapshot")
 async def admin_save_spreadsheet_snapshot(
     request: Request,
-    admin: dict[str, str] = Depends(get_current_admin),
+    admin: dict[str, Any] = Depends(require_admin_permission("money:export")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     body = await read_json_body(request)
@@ -2974,7 +3221,7 @@ async def admin_save_spreadsheet_snapshot(
 def admin_download_spreadsheet_snapshot(
     snapshot_id: str,
     sheet: str = Query(default="all"),
-    _admin: dict[str, str] = Depends(get_current_admin),
+    _admin: dict[str, Any] = Depends(require_admin_permission("money:export")),
 ) -> FileResponse:
     clean_id = str(snapshot_id or "").strip()
     if not re.fullmatch(r"snap_[a-zA-Z0-9_-]+", clean_id):
@@ -3013,7 +3260,7 @@ def admin_export_spreadsheet(
     sheet: str = Query(default="all"),
     from_date: str | None = Query(default=None, alias="from"),
     to_date: str | None = Query(default=None, alias="to"),
-    _admin: dict[str, str] = Depends(get_current_admin),
+    _admin: dict[str, Any] = Depends(require_admin_permission("money:export")),
     db: Session = Depends(get_db),
 ) -> Response:
     sheet_key = sheet.lower()

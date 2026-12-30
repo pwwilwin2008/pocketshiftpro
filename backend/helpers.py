@@ -18,7 +18,9 @@ from sqlalchemy.orm import Session
 from backend.config import (
     get_ai_global_daily_limit,
     get_ai_user_daily_limit,
+    has_admin_permission,
     is_manual_payment_mode,
+    normalize_admin_role,
     resolve_configured_owner_email,
 )
 from backend.database import SessionLocal, get_db
@@ -42,13 +44,22 @@ from backend.models import (
     UserBlock,
     WalletTransaction,
 )
-from backend.security import SlidingWindowRateLimiter, decode_jwt_token, sanitize_json_payload
+from backend.security import (
+    ProgressiveAuthBackoff,
+    SlidingWindowRateLimiter,
+    decode_jwt_token,
+    sanitize_json_payload,
+)
 
-auth_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=20)
-admin_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=15)
-payment_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=20)
-otp_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=10)
-ai_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=30)
+auth_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=20, namespace="auth")
+password_reset_rate_limiter = SlidingWindowRateLimiter(window_seconds=300, max_requests=6, namespace="pw_reset")
+kyc_upload_rate_limiter = SlidingWindowRateLimiter(window_seconds=300, max_requests=8, namespace="kyc_upload")
+admin_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=15, namespace="admin")
+payment_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=20, namespace="payment")
+otp_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=10, namespace="otp")
+ai_rate_limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=30, namespace="ai")
+
+login_backoff = ProgressiveAuthBackoff(max_free_attempts=5, max_lockout_seconds=900)
 
 
 def client_ip(request: Request) -> str:
@@ -58,7 +69,6 @@ def client_ip(request: Request) -> str:
         if raw_xff:
             parts = [p.strip() for p in raw_xff.split(",") if p.strip()]
             if parts:
-                # Take the first hop added by the trusted reverse proxy chain
                 candidate = parts[0]
                 if re.fullmatch(r"[0-9a-fA-F:.]{3,45}", candidate):
                     return candidate
@@ -73,6 +83,25 @@ def enforce_rate_limit(limiter: SlidingWindowRateLimiter, request: Request, labe
             detail=f"Too many requests on {label}. Please wait {retry}s before trying again.",
             headers={"Retry-After": str(retry)},
         )
+
+
+def enforce_account_rate_limit(
+    limiter: SlidingWindowRateLimiter,
+    request: Request,
+    account_key: str,
+    label: str,
+) -> None:
+    """Apply both IP-level and account-level rate limits to defend against distributed credential stuffing."""
+    enforce_rate_limit(limiter, request, label)
+    clean_acct = str(account_key or "").strip().lower()[:160]
+    if clean_acct:
+        allowed, retry = limiter.allow(f"{label}:acct:{clean_acct}")
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many attempts for this account. Please wait {retry}s before trying again.",
+                headers={"Retry-After": str(retry)},
+            )
 
 
 def enforce_ai_daily_quota(db: Session, user_id: int, endpoint: str) -> None:
@@ -578,6 +607,9 @@ def get_optional_current_user(request: Request, db: Session = Depends(get_db)) -
         return user
     if user.permanently_banned or user.account_suspended:
         return None
+    token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    if token_sv != int(getattr(user, "token_version", 1) or 1):
+        return None
     request.state.is_support_session = False
     request.state.support_session = None
     return user
@@ -616,26 +648,65 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
                 else "This account has been suspended by the administrator. Please contact support."
             ),
         )
+    token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    if token_sv != int(getattr(user, "token_version", 1) or 1):
+        raise HTTPException(
+            status_code=401,
+            detail="Your session has expired after a security update. Please sign in again.",
+        )
     request.state.is_support_session = False
     request.state.support_session = None
     return user
 
 
-def resolve_admin_role(db: Session, email: str) -> str | None:
+def _parse_extra_permissions(raw_json: str | None) -> list[str]:
+    if not raw_json:
+        return []
+    try:
+        parsed = json.loads(raw_json)
+        if isinstance(parsed, list):
+            return [str(p).strip() for p in parsed if isinstance(p, str) and str(p).strip()]
+    except Exception:
+        pass
+    return []
+
+
+def resolve_admin_identity(db: Session, email: str) -> dict[str, Any] | None:
     clean = str(email or "").strip().lower()
     if not clean:
         return None
     owner_email = resolve_configured_owner_email()
     if owner_email and clean == owner_email:
-        return "owner"
+        settings = db.get(AdminSettings, 1)
+        return {
+            "email": clean,
+            "role": "owner",
+            "extra_permissions": [],
+            "token_version": int(getattr(settings, "owner_token_version", 1) or 1),
+        }
     member = db.scalar(
         select(AdminTeamMember).where(AdminTeamMember.email == clean, AdminTeamMember.active.is_(True))
     )
-    return "team" if member else None
+    if not member:
+        return None
+    norm_role = normalize_admin_role(member.role)
+    if norm_role == "owner":
+        norm_role = "admin"  # Only the configured owner email may hold owner role.
+    return {
+        "email": clean,
+        "role": norm_role,
+        "extra_permissions": _parse_extra_permissions(getattr(member, "permissions_json", None)),
+        "token_version": int(getattr(member, "token_version", 1) or 1),
+    }
 
 
-def get_current_admin(request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
-    """Missing/invalid token -> 401; valid student/merchant JWT or non-admin -> 403 Forbidden."""
+def resolve_admin_role(db: Session, email: str) -> str | None:
+    identity = resolve_admin_identity(db, email)
+    return str(identity["role"]) if identity else None
+
+
+def get_current_admin(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Missing/invalid token -> 401; valid student/merchant JWT, revoked session, or non-admin -> 401/403."""
     token = _extract_bearer(request)
     if not token:
         raise HTTPException(status_code=401, detail="Admin Panel authentication required.")
@@ -644,18 +715,51 @@ def get_current_admin(request: Request, db: Session = Depends(get_db)) -> dict[s
         raise HTTPException(status_code=401, detail="Invalid or expired Admin Panel session.")
 
     email = str(payload.get("sub") or "").strip().lower()
-    admin_role = resolve_admin_role(db, email)
-    if payload.get("scope") != "owner_admin_vault" or not admin_role:
+    identity = resolve_admin_identity(db, email)
+    if payload.get("scope") != "owner_admin_vault" or not identity:
         raise HTTPException(
             status_code=403,
             detail="Forbidden: Private Admin Panel restricted to Owner & authorized Admin Team.",
         )
-    return {"email": email, "role": admin_role}
+    token_sv = int(payload.get("sv") if payload.get("sv") is not None else 1)
+    if token_sv != int(identity.get("token_version", 1) or 1):
+        raise HTTPException(
+            status_code=401,
+            detail="Admin session has been revoked or rotated. Please sign in again.",
+        )
+    return {
+        "email": identity["email"],
+        "role": identity["role"],
+        "extra_permissions": identity["extra_permissions"],
+    }
 
 
-def require_primary_owner(admin: dict[str, str] = Depends(get_current_admin)) -> dict[str, str]:
+def admin_has_perm(admin: dict[str, Any], permission: str) -> bool:
+    return has_admin_permission(
+        admin.get("role"),
+        permission,
+        admin.get("extra_permissions") or [],
+    )
+
+
+def require_admin_permission(permission: str):
+    """FastAPI dependency enforcing granular RBAC permission on admin endpoints."""
+
+    def _checker(admin: dict[str, Any] = Depends(get_current_admin)) -> dict[str, Any]:
+        if not admin_has_perm(admin, permission):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Forbidden: Your admin role ({admin.get('role')}) does not have permission '{permission}'.",
+            )
+        return admin
+
+    return _checker
+
+
+def require_primary_owner(admin: dict[str, Any] = Depends(get_current_admin)) -> dict[str, Any]:
     if admin["role"] != "owner":
         raise HTTPException(
             status_code=403, detail="Only the Primary Owner can perform this action."
         )
     return admin
+

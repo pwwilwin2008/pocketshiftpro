@@ -51,7 +51,15 @@ from backend.helpers import (
     serialize_user,
     to_iso_z,
 )
-from backend.models import PaymentOrder, ReferralReward, UsedUtr, User, WalletTransaction
+from backend.models import (
+    IdempotencyKey,
+    PaymentOrder,
+    ReferralReward,
+    UsedUtr,
+    User,
+    WalletTransaction,
+    WebhookEvent,
+)
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
 
@@ -94,6 +102,7 @@ def _settle_order_for_user(
     upi_app: str,
     sender_upi_id: str,
     enable_autopay: bool = False,
+    commit_tx: bool = True,
 ) -> str:
     now_dt = datetime.now(timezone.utc)
     order.status = "paid"
@@ -165,9 +174,48 @@ def _settle_order_for_user(
         )
         msg = f"₹{credit_amt:.0f} verified & credited to your PocketShift UPI Wallet (UTR/Ref: {utr_or_payment_ref})."
 
-    db.commit()
-    db.refresh(user)
+    if commit_tx:
+        db.commit()
+        db.refresh(user)
+    else:
+        db.flush()
     return msg
+
+
+def _verify_razorpay_payment_via_api(
+    payment_id: str, expected_order_id: str, expected_amount_inr: float
+) -> tuple[bool, str]:
+    """Optional server-side Razorpay payment status & amount verification against provider API."""
+    if os.environ.get("RAZORPAY_VERIFY_PROVIDER_API", "").strip().lower() not in ("1", "true", "yes"):
+        return True, ""
+    rzp_id = (os.environ.get("RAZORPAY_KEY_ID") or "").strip()
+    rzp_secret = (os.environ.get("RAZORPAY_KEY_SECRET") or "").strip()
+    if not rzp_id or not rzp_secret:
+        return False, "Razorpay credentials missing for provider verification."
+    if not re.fullmatch(r"pay_[A-Za-z0-9]{6,40}", payment_id):
+        return False, "Invalid Razorpay payment ID format."
+    try:
+        auth_header = base64.b64encode(f"{rzp_id}:{rzp_secret}".encode("utf-8")).decode("ascii")
+        req = urllib.request.Request(
+            f"https://api.razorpay.com/v1/payments/{urllib.parse.quote(payment_id, safe='')}",
+            headers={"Authorization": f"Basic {auth_header}"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if str(data.get("order_id") or "") != expected_order_id:
+            return False, "Payment order ID mismatch with provider."
+        status = str(data.get("status") or "").lower()
+        if status not in ("captured", "authorized"):
+            return False, f"Payment is not captured at provider (status: {status or 'unknown'})."
+        expected_paise = int(round(float(expected_amount_inr) * 100))
+        if int(data.get("amount") or -1) != expected_paise:
+            return False, "Payment amount mismatch with provider."
+        if str(data.get("currency") or "").upper() != "INR":
+            return False, "Payment currency mismatch with provider."
+        return True, ""
+    except Exception:
+        return False, "Unable to verify payment status with payment provider."
 
 
 @router.get("/orders")
@@ -430,10 +478,25 @@ async def wallet_withdraw_referral(
         else "PocketShift Referral Wallet Withdrawal to Bank"
     )
 
-    user.pocket_shift_credits = max(
-        float(STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR),
-        round(float(user.pocket_shift_credits or 0.0) - clean_amount, 2),
+    locked_user = db.scalars(select(User).where(User.id == user.id).with_for_update()).first()
+    if not locked_user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    locked_breakdown = calculate_student_referral_wallet_breakdown(
+        float(locked_user.pocket_shift_credits or 0.0), STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR
     )
+    if clean_amount > locked_breakdown["withdrawable_available_inr"]:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Insufficient withdrawable balance (₹{locked_breakdown['withdrawable_available_inr']} available). "
+                "Please refresh and try again."
+            ),
+        )
+    locked_user.pocket_shift_credits = max(
+        float(STUDENT_MONTHLY_SUBSCRIPTION_FEE_INR),
+        round(float(locked_user.pocket_shift_credits or 0.0) - clean_amount, 2),
+    )
+    user = locked_user
 
     upi_intent_url = build_upi_payment_uri(
         pa=dest_upi,
@@ -492,6 +555,27 @@ async def gateway_create_order(
 ) -> dict[str, Any]:
     enforce_rate_limit(payment_rate_limiter, request, "payment gateway")
     body = await read_json_body(request)
+
+    raw_idem = (
+        request.headers.get("idempotency-key")
+        or request.headers.get("x-idempotency-key")
+        or body.get("idempotency_key")
+        or ""
+    ).strip()
+    idem_key = raw_idem[:120] if raw_idem and re.fullmatch(r"[A-Za-z0-9_.:-]{8,120}", raw_idem) else None
+    if idem_key:
+        cached = db.scalar(
+            select(IdempotencyKey).where(
+                IdempotencyKey.scope == "create_order",
+                IdempotencyKey.user_id == user.id,
+                IdempotencyKey.idem_key == idem_key,
+            )
+        )
+        if cached:
+            try:
+                return json.loads(cached.response_json)
+            except Exception:
+                pass
 
     raw_purpose = str(body.get("purpose") or "wallet_topup").strip()
     if raw_purpose == "merchant_annual_100":
@@ -622,11 +706,10 @@ async def gateway_create_order(
         merchant_upi_id=merchant_upi_id,
         upi_intent_url=upi_intent_url,
         status="pending",
+        idempotency_key=f"u{user.id}:{idem_key}" if idem_key else None,
     )
     db.add(record)
-    db.commit()
-
-    return {
+    resp_payload = {
         "mode": "upi_direct_checkout",
         "manual_review_required": True,
         "order_id": order_id,
@@ -638,6 +721,18 @@ async def gateway_create_order(
         "upi_qr_data_url": upi_qr_data_url,
         "app_links": _upi_app_links(upi_intent_url),
     }
+    if idem_key:
+        db.add(
+            IdempotencyKey(
+                scope="create_order",
+                user_id=user.id,
+                idem_key=idem_key,
+                response_json=json.dumps(resp_payload),
+                status_code=200,
+            )
+        )
+    db.commit()
+    return resp_payload
 
 
 @router.post("/gateway/verify")
@@ -660,7 +755,10 @@ async def gateway_verify(
     if not order_id:
         raise HTTPException(status_code=400, detail="Missing payment order reference.")
 
-    order = db.get(PaymentOrder, order_id)
+    # Atomic row lock prevents concurrent double-settlement / replay races.
+    order = db.scalar(
+        select(PaymentOrder).where(PaymentOrder.order_id == order_id).with_for_update()
+    )
     if not order or order.user_id != user.id:
         raise HTTPException(status_code=404, detail="Payment order not found for your account.")
     if order.status == "paid":
@@ -682,11 +780,15 @@ async def gateway_verify(
         ).hexdigest()
         if not hmac.compare_digest(expected, signature):
             raise HTTPException(status_code=400, detail="Invalid Razorpay payment signature.")
+        prov_ok, prov_err = _verify_razorpay_payment_via_api(payment_id, order_id, float(order.amount))
+        if not prov_ok:
+            raise HTTPException(status_code=400, detail=prov_err or "Provider payment verification failed.")
+        locked_user = db.scalar(select(User).where(User.id == user.id).with_for_update()) or user
         order.razorpay_payment_id = payment_id
         msg = _settle_order_for_user(
-            db, user, order, payment_id, "Razorpay", sender_upi_id, enable_autopay
+            db, locked_user, order, payment_id, "Razorpay", sender_upi_id, enable_autopay
         )
-        return {"status": "success", "message": msg, "user": serialize_user(user)}
+        return {"status": "success", "message": msg, "user": serialize_user(locked_user)}
 
     # Manual UPI path: validate 12-digit UTR + reject duplicates atomically,
     # then hold order in "pending_review" until an Admin verifies the bank credit and approves.
@@ -776,26 +878,61 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)) -> d
         raise HTTPException(status_code=401, detail="Invalid webhook signature.")
 
     event = str((parsed_body or {}).get("event") or "")
+    event_id = str(request.headers.get("x-razorpay-event-id") or "").strip()
     if event == "payment.captured":
         entity = (
             ((parsed_body or {}).get("payload") or {}).get("payment") or {}
         ).get("entity") or {}
-        order_id = entity.get("order_id")
-        payment_id = entity.get("id")
+        order_id = str(entity.get("order_id") or "").strip()
+        payment_id = str(entity.get("id") or "").strip()
         if order_id and payment_id:
-            order = db.get(PaymentOrder, str(order_id))
+            # Replay / duplicate webhook event protection
+            dedup_key = f"rzp:{event_id or f'{event}:{order_id}:{payment_id}'}"[:160]
+            try:
+                db.add(
+                    WebhookEvent(
+                        event_key=dedup_key,
+                        provider="razorpay",
+                        event_type=event,
+                        order_id=order_id,
+                    )
+                )
+                db.flush()
+            except IntegrityError:
+                db.rollback()
+                return {"received": True}
+
+            order = db.scalar(
+                select(PaymentOrder).where(PaymentOrder.order_id == order_id).with_for_update()
+            )
             if order and order.status == "pending":
-                owner = db.get(User, order.user_id)
+                # Verify captured amount & currency match the server-side order exactly.
+                expected_paise = int(round(float(order.amount) * 100))
+                paid_paise = entity.get("amount")
+                currency = str(entity.get("currency") or "INR").upper()
+                if paid_paise is not None and int(paid_paise) != expected_paise:
+                    db.rollback()
+                    raise HTTPException(status_code=400, detail="Webhook payment amount mismatch.")
+                if currency != "INR":
+                    db.rollback()
+                    raise HTTPException(status_code=400, detail="Webhook payment currency mismatch.")
+
+                owner = db.scalar(select(User).where(User.id == order.user_id).with_for_update())
                 if owner:
-                    order.razorpay_payment_id = str(payment_id)
+                    order.razorpay_payment_id = payment_id
                     _settle_order_for_user(
                         db,
                         owner,
                         order,
-                        str(payment_id),
+                        payment_id,
                         "Razorpay Webhook",
                         str(entity.get("vpa") or ""),
+                        commit_tx=True,
                     )
+                else:
+                    db.commit()
+            else:
+                db.commit()
 
     return {"received": True}
 

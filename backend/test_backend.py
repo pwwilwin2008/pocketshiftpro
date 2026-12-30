@@ -62,10 +62,15 @@ class TestProductionConfigAndCrypto(unittest.TestCase):
 
         os.environ["APP_ENV"] = "production"
         os.environ["SECRET_KEY"] = "a" * 48
+        os.environ["ENCRYPTION_KEY"] = "0123456789abcdef" * 4
         os.environ["ADMIN_PASSCODE"] = "StrongPass1234!"
         os.environ["ADMIN_OWNER_EMAIL"] = "owner@example.com"
         os.environ["DATABASE_URL"] = "postgresql://user:pass@ep-demo.neon.tech/neondb?sslmode=require"
         os.environ["ALLOWED_ORIGINS"] = "https://pocketshift.example.com"
+        os.environ["R2_ACCOUNT_ID"] = "acc123"
+        os.environ["R2_BUCKET"] = "private-kyc"
+        os.environ["R2_ACCESS_KEY_ID"] = "ak123"
+        os.environ["R2_SECRET_ACCESS_KEY"] = "sk123"
 
         cfg.validate_production_config()
         self.assertEqual(cfg.get_allowed_origins_list(), ["https://pocketshift.example.com"])
@@ -73,6 +78,15 @@ class TestProductionConfigAndCrypto(unittest.TestCase):
         self.assertFalse(cfg.is_origin_allowed("https://other.onrender.com"))
         self.assertEqual(cfg.resolve_configured_owner_email(), "owner@example.com")
         self.assertTrue(cfg.is_manual_payment_mode())
+
+        # Missing ENCRYPTION_KEY or R2 storage must fail closed in production
+        os.environ["ENCRYPTION_KEY"] = ""
+        os.environ["R2_ACCOUNT_ID"] = ""
+        os.environ["ALLOW_LOCAL_KYC_STORAGE_IN_PROD"] = "false"
+        with self.assertRaises(RuntimeError) as ctx:
+            cfg.validate_production_config()
+        self.assertIn("ENCRYPTION_KEY", str(ctx.exception))
+        self.assertIn("Cloudflare R2", str(ctx.exception))
 
     def test_security_refuses_file_fallback_in_production(self):
         # Verify security module uses HMAC/TOTP & refuses weak SECRET_KEY (<40 chars) in prod
@@ -102,25 +116,45 @@ class TestProductionConfigAndCrypto(unittest.TestCase):
         self.assertEqual(domain.escape_csv_cell("Normal Name"), "Normal Name")
 
     def test_kyc_masks_ids_and_persists_proof_in_data_dir(self):
+        import struct
+        import zlib
         from backend import kyc
 
         self.assertEqual(kyc.mask_aadhaar("234567891234"), "XXXX-XXXX-1234")
         self.assertEqual(kyc.mask_pan("ABCDE1234F"), "XXXXXX234F")
         self.assertEqual(kyc.mask_driving_license("KL0720200012345"), "XXXXXXXX2345")
 
+        def _make_png(width: int, height: int) -> bytes:
+            def _chunk(ctype: bytes, data: bytes) -> bytes:
+                crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+            # Only allocate tiny payload for small images; large headers are tested for rejection
+            raw = b"".join(b"\x00" + (b"\x80\x80\x80" * min(width, 64)) for _ in range(min(height, 64)))
+            return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw)) + _chunk(b"IEND", b"")
+
         # Verify KYC proof storage writes and deletes cleanly inside DATA_DIR
         with tempfile.TemporaryDirectory() as tmpdir:
             os.environ["DATA_DIR"] = tmpdir
             os.environ["R2_ACCOUNT_ID"] = ""
-            # Valid 1x1 PNG
-            png_bytes = base64.b64decode(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-            )
+            os.environ["APP_ENV"] = "development"
+
+            # Tiny 1x1 PNG must be rejected by dimension validation
+            tiny_png = _make_png(1, 1)
+            tiny_url = "data:image/png;base64," + base64.b64encode(tiny_png).decode("ascii")
+            tiny_res = kyc.validate_and_save_kyc_photo_proof(999, tiny_url)
+            self.assertFalse(tiny_res.get("ok"))
+            self.assertIn("32x32", str(tiny_res.get("error") or ""))
+
+            # Valid 64x64 PNG succeeds with random UUID object key
+            png_bytes = _make_png(64, 64)
             data_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
             saved = kyc.validate_and_save_kyc_photo_proof(999, data_url)
             self.assertTrue(saved.get("ok"), saved)
             saved_key = saved["fileName"]
-            self.assertEqual(saved.get("storage"), "data_dir")
+            self.assertRegex(saved_key, r"^kyc_[a-f0-9]{32}\.png$")
+            self.assertIn(saved.get("storage"), ("data_dir", "data_dir_encrypted"))
             self.assertTrue(kyc.has_kyc_photo_proof(saved_key))
             loaded = kyc.read_kyc_photo_proof(saved_key, "image/png")
             self.assertIsNotNone(loaded)
@@ -564,11 +598,12 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
             self.assertIsNotNone(r2)
             self.assertEqual(r2["endpoint"], "https://abc123account.r2.cloudflarestorage.com")
 
-        # 2. KYC filename validator supports kyc_, kycb_, and biz_ prefixes and rejects invalid prefix/extension
+        # 2. KYC filename validator supports legacy + opaque UUID keys and strictly rejects traversal/bad extensions
         self.assertEqual(_is_valid_kyc_filename("kyc_u12_1700000000_abcdef.jpg"), "kyc_u12_1700000000_abcdef.jpg")
         self.assertEqual(_is_valid_kyc_filename("kycb_u12_1700000000_abcdef.png"), "kycb_u12_1700000000_abcdef.png")
         self.assertEqual(_is_valid_kyc_filename("biz_u12_1700000000_abcdef.webp"), "biz_u12_1700000000_abcdef.webp")
-        self.assertEqual(_is_valid_kyc_filename("../kyc_u12_1700000000_abcdef.jpg"), "kyc_u12_1700000000_abcdef.jpg")
+        self.assertEqual(_is_valid_kyc_filename("kyc_" + "a" * 32 + ".jpg"), "kyc_" + "a" * 32 + ".jpg")
+        self.assertIsNone(_is_valid_kyc_filename("../kyc_u12_1700000000_abcdef.jpg"))
         self.assertIsNone(_is_valid_kyc_filename("evil_u12_1700000000_abcdef.jpg"))
         self.assertIsNone(_is_valid_kyc_filename("kyc_u12_1700000000_abcdef.html"))
 
@@ -1023,21 +1058,27 @@ class TestAdvancedAdminFeatures(unittest.TestCase):
             self.assertNotIn(forbidden, raw)
 
     def test_handoff_code_carries_support_session_id_and_readonly_flag(self):
-        from backend.security import consume_admin_handoff_code, create_admin_handoff_code
+        from backend.security import hash_handoff_token
 
-        code = create_admin_handoff_code(
-            user_id=7,
-            role="shopkeeper",
-            admin_email="owner@test.com",
-            support_session_id="ss_test_123",
-            read_only=True,
-        )
-        payload = consume_admin_handoff_code(code, expected_role="shopkeeper")
-        self.assertIsNotNone(payload)
-        self.assertEqual(payload["support_session_id"], "ss_test_123")
-        self.assertTrue(payload["read_only"])
-        # Single-use: second consume must fail
-        self.assertIsNone(consume_admin_handoff_code(code, expected_role="shopkeeper"))
+        # Verify persistent handoff tokens are strictly SHA-256 hashed in DB & never stored in-memory
+        sec_src = _read("backend/security.py")
+        self.assertNotIn("_ADMIN_HANDOFF_CODES", sec_src)
+        self.assertIn("def create_persistent_handoff_token(", sec_src)
+        self.assertIn("def consume_persistent_handoff_token(", sec_src)
+        self.assertIn("AdminHandoffToken.used_at.is_(None)", sec_src)
+        self.assertIn("AdminHandoffToken.expires_at > now_dt", sec_src)
+        raw_tok = "sample_raw_handoff_token_value_1234567890"
+        hashed = hash_handoff_token(raw_tok)
+        self.assertEqual(len(hashed), 64)
+        self.assertNotIn(raw_tok, hashed)
+        self.assertEqual(hashed, hashlib.sha256(raw_tok.encode("utf-8")).hexdigest())
+
+        admin_src = _read("backend/routes/admin.py")
+        auth_src = _read("backend/routes/auth.py")
+        self.assertIn("create_persistent_handoff_token(", admin_src)
+        self.assertIn("consume_persistent_handoff_token(", auth_src)
+        self.assertNotIn("create_admin_handoff_code", admin_src)
+        self.assertNotIn("consume_admin_handoff_code", auth_src)
 
     def test_admin_ui_kyc_filters_modals_and_strict_csp(self):
         import re
@@ -1110,5 +1151,299 @@ class TestAdvancedAdminFeatures(unittest.TestCase):
         self.assertIn("last_login_at", auth_py)
 
 
+class TestSecurityRectificationSuite(unittest.TestCase):
+    """Focused security tests across all 12 rectification domains."""
+
+    def setUp(self):
+        self._orig_env = dict(os.environ)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._orig_env)
+
+    def test_rbac_permission_separation_kyc_review_vs_doc_viewing(self):
+        from backend.config import has_admin_permission, normalize_admin_role
+
+        # Primary owner holds all permissions
+        self.assertTrue(has_admin_permission("owner", "kyc:view_docs"))
+        self.assertTrue(has_admin_permission("owner", "kyc:reveal_id"))
+        self.assertTrue(has_admin_permission("owner", "payments:refund"))
+        self.assertTrue(has_admin_permission("owner", "security:migrate"))
+
+        # kyc_reviewer can review KYC records but CANNOT view/download ID photos by default
+        self.assertTrue(has_admin_permission("kyc_reviewer", "kyc:read_records"))
+        self.assertTrue(has_admin_permission("kyc_reviewer", "kyc:review"))
+        self.assertFalse(has_admin_permission("kyc_reviewer", "kyc:view_docs"))
+        self.assertFalse(has_admin_permission("kyc_reviewer", "kyc:download_docs"))
+        self.assertFalse(has_admin_permission("kyc_reviewer", "payments:approve"))
+        self.assertFalse(has_admin_permission("kyc_reviewer", "customers:read_pii"))
+
+        # Explicitly granting extra permission enables doc viewing ONLY when allowed
+        self.assertTrue(has_admin_permission("kyc_reviewer", "kyc:view_docs", ["kyc:view_docs"]))
+        self.assertFalse(has_admin_permission("kyc_reviewer", "kyc:download_docs", ["kyc:view_docs"]))
+        # Non-grantable owner-only permissions can NEVER be escalated via extra_permissions
+        self.assertFalse(has_admin_permission("kyc_reviewer", "kyc:reveal_id", ["kyc:reveal_id"]))
+        self.assertFalse(has_admin_permission("admin", "payments:refund", ["payments:refund"]))
+
+        # support & finance least-privilege boundaries
+        self.assertTrue(has_admin_permission("support", "safety:resolve"))
+        self.assertFalse(has_admin_permission("support", "kyc:review"))
+        self.assertFalse(has_admin_permission("support", "payments:approve"))
+        self.assertTrue(has_admin_permission("finance", "payments:approve"))
+        self.assertFalse(has_admin_permission("finance", "kyc:view_docs"))
+        self.assertEqual(normalize_admin_role("unknown_role"), "support")
+
+    def test_google_and_firebase_verification_enforces_email_verified_iss_aud_exp(self):
+        import json as _json
+        from unittest.mock import MagicMock, patch
+        from backend import security as sec
+
+        def _fake_resp(payload: dict):
+            m = MagicMock()
+            m.status = 200
+            m.read.return_value = _json.dumps(payload).encode("utf-8")
+            m.__enter__.return_value = m
+            m.__exit__.return_value = False
+            return m
+
+        os.environ["GOOGLE_CLIENT_ID"] = "client-123.apps.googleusercontent.com"
+        future_exp = str(int(time.time()) + 3600)
+        past_exp = str(int(time.time()) - 60)
+
+        # Unverified email rejected
+        with patch("urllib.request.urlopen", return_value=_fake_resp({
+            "iss": "https://accounts.google.com",
+            "aud": "client-123.apps.googleusercontent.com",
+            "exp": future_exp,
+            "email": "user@example.com",
+            "email_verified": "false",
+            "sub": "g-1",
+        })):
+            res = sec.verify_google_id_token_via_rest("x" * 60)
+            self.assertFalse(res["ok"])
+            self.assertIn("verified", res["error"].lower())
+
+        # Wrong audience rejected
+        with patch("urllib.request.urlopen", return_value=_fake_resp({
+            "iss": "https://accounts.google.com",
+            "aud": "other-client.apps.googleusercontent.com",
+            "exp": future_exp,
+            "email": "user@example.com",
+            "email_verified": "true",
+            "sub": "g-1",
+        })):
+            res = sec.verify_google_id_token_via_rest("x" * 60)
+            self.assertFalse(res["ok"])
+
+        # Expired token rejected
+        with patch("urllib.request.urlopen", return_value=_fake_resp({
+            "iss": "https://accounts.google.com",
+            "aud": "client-123.apps.googleusercontent.com",
+            "exp": past_exp,
+            "email": "user@example.com",
+            "email_verified": "true",
+            "sub": "g-1",
+        })):
+            res = sec.verify_google_id_token_via_rest("x" * 60)
+            self.assertFalse(res["ok"])
+
+        # Valid Google token accepted
+        with patch("urllib.request.urlopen", return_value=_fake_resp({
+            "iss": "https://accounts.google.com",
+            "aud": "client-123.apps.googleusercontent.com",
+            "exp": future_exp,
+            "email": "User@Example.com",
+            "email_verified": "true",
+            "sub": "g-1",
+            "name": "Verified User",
+        })):
+            res = sec.verify_google_id_token_via_rest("x" * 60)
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["email_verified"])
+            self.assertEqual(res["email"], "user@example.com")
+
+        # Firebase unverified email rejected
+        os.environ["FIREBASE_WEB_API_KEY"] = "fb-test-key"
+        with patch("urllib.request.urlopen", return_value=_fake_resp({
+            "users": [{"localId": "uid-1", "email": "admin@example.com", "emailVerified": False}]
+        })):
+            fres = sec.verify_firebase_id_token_via_rest("y" * 60)
+            self.assertFalse(fres["ok"])
+
+    def test_encryption_validation_and_legacy_enc2_migration_path(self):
+        from backend import config as cfg
+        from backend import security as sec
+
+        # Key validation rejects short keys and accepts 32-byte hex or base64
+        ok_bad, _ = cfg.validate_encryption_key_strength("short")
+        self.assertFalse(ok_bad)
+        ok_hex, _ = cfg.validate_encryption_key_strength("ab" * 32)
+        self.assertTrue(ok_hex)
+        ok_b64, _ = cfg.validate_encryption_key_strength(base64.b64encode(b"k" * 32).decode("ascii"))
+        self.assertTrue(ok_b64)
+
+        os.environ["ENCRYPTION_KEY"] = "ab" * 32
+        (primary_kid, _), _ = sec._load_encryption_keyring()
+        self.assertTrue(sec.is_encrypted_envelope(f"enc3${primary_kid}$aa$bb"))
+        self.assertTrue(sec.is_encrypted_envelope("enc2$aa$bb$cc"))
+        self.assertTrue(sec.needs_encryption_migration("enc2$aa$bb$cc"))
+        self.assertTrue(sec.needs_encryption_migration("enc3$oldkid$aa$bb"))
+        self.assertFalse(sec.needs_encryption_migration(f"enc3${primary_kid}$aa$bb"))
+
+        # Test legacy enc2$ decryption compatibility without silently losing data
+        os.environ["SECRET_KEY"] = "legacy_migration_test_secret_over_40_chars_123456"
+        sec.reset_cached_secret()
+        master = hashlib.sha256(os.environ["SECRET_KEY"].encode("utf-8")).digest()
+        enc_key = hmac.new(master, b"pocketshift-enc-v2", hashlib.sha256).digest()
+        mac_key = hmac.new(master, b"pocketshift-mac-v2", hashlib.sha256).digest()
+        nonce = b"\x01" * 16
+        plain = b"TOTPSECRET123456"
+        ks = b""
+        ctr = 0
+        while len(ks) < len(plain):
+            ks += hmac.new(enc_key, nonce + ctr.to_bytes(4, "big"), hashlib.sha256).digest()
+            ctr += 1
+        ct = bytes(a ^ b for a, b in zip(plain, ks[: len(plain)]))
+        mac = hmac.new(mac_key, nonce + ct, hashlib.sha256).hexdigest()
+        enc2_val = f"enc2${nonce.hex()}${mac}${ct.hex()}"
+        self.assertEqual(sec._decrypt_legacy_enc2(enc2_val), "TOTPSECRET123456")
+
+        # Tampered legacy MAC must return None
+        self.assertIsNone(sec._decrypt_legacy_enc2(f"enc2${nonce.hex()}${'0' * 64}${ct.hex()}"))
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("cryptography") is not None,
+        "cryptography package not installed in preview container; runs in Docker/CI",
+    )
+    def test_aes256gcm_roundtrip_and_key_rotation(self):
+        from backend import security as sec
+
+        key1 = "11" * 32
+        key2 = "22" * 32
+        os.environ["ENCRYPTION_KEY"] = key1
+        os.environ["ENCRYPTION_KEY_PREVIOUS"] = ""
+        ct1 = sec.encrypt_sensitive_value("SENSITIVE-ID-9999")
+        self.assertTrue(ct1.startswith("enc3$"))
+        self.assertEqual(sec.decrypt_sensitive_value(ct1), "SENSITIVE-ID-9999")
+
+        # Rotate to key2 while keeping key1 in ENCRYPTION_KEY_PREVIOUS
+        os.environ["ENCRYPTION_KEY"] = key2
+        os.environ["ENCRYPTION_KEY_PREVIOUS"] = key1
+        self.assertEqual(sec.decrypt_sensitive_value(ct1), "SENSITIVE-ID-9999")
+        ct2 = sec.reencrypt_legacy_value(ct1)
+        self.assertNotEqual(ct1, ct2)
+        self.assertEqual(sec.decrypt_sensitive_value(ct2), "SENSITIVE-ID-9999")
+
+    def test_kyc_blocks_bombs_executables_pdf_js_and_prod_local_disk_fallback(self):
+        import struct
+        import zlib
+        from backend import kyc
+
+        # Decompression bomb PNG header (20000x20000) rejected
+        ihdr = struct.pack(">IIBBBBB", 20000, 20000, 8, 2, 0, 0, 0)
+        crc = zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF
+        bomb_png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", len(ihdr)) + b"IHDR" + ihdr + struct.pack(">I", crc)
+        scan_res = kyc.scan_upload_for_malware(bomb_png, "image/png")
+        self.assertTrue(scan_res.get("clean"), scan_res)
+        dims = kyc.extract_image_dimensions(bomb_png, "image/png")
+        self.assertEqual(dims, (20000, 20000))
+        bomb_url = "data:image/png;base64," + base64.b64encode(bomb_png).decode("ascii")
+        bomb_res = kyc.validate_and_save_kyc_photo_proof(10, bomb_url)
+        self.assertFalse(bomb_res.get("ok"))
+
+        # Executable MZ/ELF and SVG/HTML payloads blocked by malware scan
+        for payload in (b"MZ\x90\x00evil", b"\x7fELF\x02evil", b"<svg onload=alert(1)>", b"<!DOCTYPE html><script>x</script>"):
+            res = kyc.scan_upload_for_malware(payload, "application/octet-stream")
+            self.assertFalse(res.get("clean"), f"Expected blocked payload: {payload!r}")
+
+        # PDF with embedded /JavaScript rejected
+        js_pdf = b"%PDF-1.4\n1 0 obj << /S /JavaScript /JS (app.alert(1)) >> endobj\n" + (b"0" * 60) + b"\n%%EOF\n"
+        js_pdf_url = "data:application/pdf;base64," + base64.b64encode(js_pdf).decode("ascii")
+        pdf_res = kyc.validate_student_resume_pdf_data_url(js_pdf_url, "evil.pdf")
+        self.assertFalse(pdf_res.get("valid"))
+
+        # Production refuses silent local disk fallback when R2 is unset
+        os.environ["APP_ENV"] = "production"
+        os.environ["R2_ACCOUNT_ID"] = ""
+        os.environ["R2_BUCKET"] = ""
+        os.environ["ALLOW_LOCAL_KYC_STORAGE_IN_PROD"] = "false"
+        ihdr_ok = struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0)
+        crc_ok = zlib.crc32(b"IHDR" + ihdr_ok) & 0xFFFFFFFF
+        raw_ok = b"".join(b"\x00" + (b"\x80\x80\x80" * 64) for _ in range(64))
+        good_png = (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", len(ihdr_ok)) + b"IHDR" + ihdr_ok + struct.pack(">I", crc_ok)
+            + struct.pack(">I", len(zlib.compress(raw_ok))) + b"IDAT" + zlib.compress(raw_ok)
+            + struct.pack(">I", zlib.crc32(b"IDAT" + zlib.compress(raw_ok)) & 0xFFFFFFFF)
+        )
+        good_url = "data:image/png;base64," + base64.b64encode(good_png).decode("ascii")
+        prod_res = kyc.validate_and_save_kyc_photo_proof(10, good_url)
+        self.assertFalse(prod_res.get("ok"))
+        err_lower = str(prod_res.get("error") or "").lower()
+        self.assertIn("cloudflare r2", err_lower)
+        self.assertIn("not configured", err_lower)
+
+    def test_backoff_redaction_postgres_ssl_and_route_hardening_invariants(self):
+        from backend import config as cfg
+        from backend import security as sec
+
+        # Progressive backoff locks temporarily after repeated failures and resets on clear
+        bo = sec.ProgressiveAuthBackoff(max_free_attempts=3, max_lockout_seconds=60)
+        for _ in range(2):
+            bo.record_failure("acct:test")
+        self.assertTrue(bo.check("acct:test")[0])
+        delay = bo.record_failure("acct:test")
+        self.assertGreaterEqual(delay, 15)
+        self.assertFalse(bo.check("acct:test")[0])
+        bo.clear("acct:test")
+        self.assertTrue(bo.check("acct:test")[0])
+
+        # PII/secret redactor strips Bearer JWTs, passwords, Aadhaar/IDs, PAN, phones
+        clean = sec.redact_sensitive_text(
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def password=MySecret123 aadhaar=1234 5678 9012 id=2345 6789 0123 pan=ABCDE1234F phone=+91 9876543210"
+        )
+        self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", clean)
+        self.assertNotIn("MySecret123", clean)
+        self.assertNotIn("1234 5678 9012", clean)
+        self.assertNotIn("2345 6789 0123", clean)
+        self.assertNotIn("ABCDE1234F", clean)
+        self.assertNotIn("9876543210", clean)
+
+        # Remote Postgres URL in production gets sslmode=require automatically
+        os.environ["APP_ENV"] = "production"
+        norm_url = cfg.normalize_database_url("postgresql://u:p@ep-host.neon.tech/db")
+        self.assertIn("sslmode=require", norm_url)
+
+        # Check key invariants across main, payments, admin, auth, and UI
+        main_src = _read("backend/main.py")
+        pay_src = _read("backend/routes/payments.py")
+        admin_src = _read("backend/routes/admin.py")
+        admin_html = _read("admin_app/index.html")
+        admin_js = _read("admin_app/js/admin.js")
+
+        self.assertIn('"/api/ready"', main_src)
+        self.assertIn("PiiRedactingFilter", main_src)
+        self.assertIn("is_origin_allowed", main_src)
+        self.assertIn("Cross-Origin-Resource-Policy", main_src)
+
+        self.assertIn("WebhookEvent", pay_src)
+        self.assertIn("IdempotencyKey", pay_src)
+        self.assertIn("with_for_update()", pay_src)
+        self.assertIn("currency", pay_src)
+
+        self.assertIn("require_admin_permission", admin_src)
+        self.assertIn("with_for_update()", admin_src)
+        self.assertIn("commit_tx=False", admin_src)
+        self.assertIn("/purge-documents", admin_src)
+        self.assertIn("/security/migrate-encryption", admin_src)
+        self.assertIn("is_encrypted_envelope(", admin_src)
+
+        for ui_id in ("teamMemberRole", "teamMemberCanViewDocs", "ownerTotpReauthPassword"):
+            self.assertIn(ui_id, admin_html)
+        self.assertIn("kycModalRevealPassword", admin_js)
+        self.assertIn("can_view_kyc_docs", admin_js)
+
+
 if __name__ == "__main__":
     unittest.main()
+

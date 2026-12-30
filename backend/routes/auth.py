@@ -29,10 +29,14 @@ from backend.domain import (
 from backend.helpers import (
     auth_rate_limiter,
     build_upi_id,
+    enforce_account_rate_limit,
     enforce_rate_limit,
     get_current_user,
     get_or_init_admin_settings,
+    kyc_upload_rate_limiter,
     log_admin_audit,
+    login_backoff,
+    password_reset_rate_limiter,
     process_due_student_monthly_renewal,
     read_json_body,
     record_transaction,
@@ -59,7 +63,7 @@ from backend.models import (
     User,
 )
 from backend.security import (
-    consume_admin_handoff_code,
+    consume_persistent_handoff_token,
     create_jwt_token,
     decode_jwt_token,
     hash_password,
@@ -178,7 +182,7 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
 
     if cid:
         g_res = verify_google_id_token_via_rest(id_token, cid)
-        if not g_res.get("ok") or not g_res.get("email"):
+        if not g_res.get("ok") or not g_res.get("email") or not g_res.get("email_verified"):
             raise HTTPException(
                 status_code=401,
                 detail=str(g_res.get("error") or "Google ID token verification failed."),
@@ -190,7 +194,12 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
         if not fb_res.get("ok") or not fb_res.get("email"):
             raise HTTPException(
                 status_code=401,
-                detail="Google Sign-In is not configured on this server. Please log in with your mobile number and password.",
+                detail=str(fb_res.get("error") or "Google Sign-In verification failed."),
+            )
+        if not fb_res.get("email_verified"):
+            raise HTTPException(
+                status_code=403,
+                detail="Your Google account email must be verified before signing in.",
             )
         verified_email = str(fb_res["email"]).strip().lower()
         verified_sub = str(fb_res.get("uid") or "") or None
@@ -202,7 +211,7 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
         raise HTTPException(
             status_code=404,
             detail=(
-                f"No existing {role_label} account found for {verified_email}. Google Sign-In never creates "
+                f"No existing {role_label} account found for this verified Google account. Google Sign-In never creates "
                 f"new accounts — please register your {role_label} account first."
             ),
         )
@@ -212,7 +221,7 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
         raise HTTPException(
             status_code=403,
             detail=(
-                f"Role verification failed: {verified_email} is registered as a {actual_label} account, "
+                f"Role verification failed: this Google account is registered as a {actual_label} account, "
                 f"not a {role_label} account. Switch to the {actual_label} portal to sign in."
             ),
         )
@@ -227,8 +236,16 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
             ),
         )
 
+    # Prevent account takeover / silent rebinding to a different Google subject ID.
     if verified_sub:
-        user.google_sub = verified_sub
+        if user.google_sub and user.google_sub != verified_sub:
+            raise HTTPException(
+                status_code=409,
+                detail="This PocketShift account is already linked to a different Google account.",
+            )
+        if not user.google_sub:
+            user.google_sub = verified_sub
+    user.email_verified = True
     if preferred_lang:
         user.preferred_lang = preferred_lang
     user.last_login_at = datetime.now(timezone.utc)
@@ -237,7 +254,9 @@ async def google_signin(request: Request, db: Session = Depends(get_db)) -> dict
     db.commit()
     db.refresh(user)
 
-    token = create_jwt_token({"sub": str(user.id), "role": user.role})
+    token = create_jwt_token(
+        {"sub": str(user.id), "role": user.role, "sv": int(getattr(user, "token_version", 1) or 1)}
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -488,7 +507,9 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
     db.commit()
     db.refresh(user)
 
-    token = create_jwt_token({"sub": str(user.id), "role": "student"})
+    token = create_jwt_token(
+        {"sub": str(user.id), "role": "student", "sv": int(getattr(user, "token_version", 1) or 1)}
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -503,15 +524,24 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
 
 @router.post("/student-login")
 async def student_login(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
-    enforce_rate_limit(auth_rate_limiter, request, "authentication")
     body = await read_json_body(request)
 
     identifier = str(body.get("identifier") or body.get("phone") or body.get("email") or "").strip()
     password = str(body.get("password") or "")
+    enforce_account_rate_limit(auth_rate_limiter, request, f"student:{identifier}", "authentication")
 
     if not identifier or not password:
         raise HTTPException(
             status_code=400, detail="Enter your registered mobile number (or email) and password."
+        )
+
+    backoff_key = f"student:{identifier.lower()}"
+    ok_bo, wait_sec = login_backoff.check(backoff_key)
+    if not ok_bo:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed sign-in attempts. Please wait {wait_sec}s before trying again.",
+            headers={"Retry-After": str(wait_sec)},
         )
 
     user = (
@@ -520,8 +550,10 @@ async def student_login(request: Request, db: Session = Depends(get_db)) -> dict
         else _find_user_by_phone(db, identifier)
     )
     if not user or user.deleted_at is not None:
+        login_backoff.record_failure(backoff_key)
         raise HTTPException(status_code=401, detail="Invalid mobile/email or password.")
     if user.role != "student":
+        login_backoff.record_failure(backoff_key)
         raise HTTPException(
             status_code=403,
             detail="Role isolation block: This account belongs to a Merchant, not a Student.",
@@ -536,8 +568,11 @@ async def student_login(request: Request, db: Session = Depends(get_db)) -> dict
             detail="This legacy account does not have a password yet. Sign in with Google or contact admin to set a password.",
         )
     if not verify_password(password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid mobile/email or password.")
+        delay = login_backoff.record_failure(backoff_key)
+        headers = {"Retry-After": str(delay)} if delay else None
+        raise HTTPException(status_code=401, detail="Invalid mobile/email or password.", headers=headers)
 
+    login_backoff.clear(backoff_key)
     preferred_lang = str(body.get("preferred_lang") or "").strip()[:10]
     if preferred_lang:
         user.preferred_lang = preferred_lang
@@ -546,7 +581,9 @@ async def student_login(request: Request, db: Session = Depends(get_db)) -> dict
     process_due_student_monthly_renewal(db, user)
     db.refresh(user)
 
-    token = create_jwt_token({"sub": str(user.id), "role": "student"})
+    token = create_jwt_token(
+        {"sub": str(user.id), "role": "student", "sv": int(getattr(user, "token_version", 1) or 1)}
+    )
     return {"access_token": token, "token_type": "bearer", "user": serialize_user(user)}
 
 
@@ -683,7 +720,9 @@ async def merchant_register(request: Request, db: Session = Depends(get_db)) -> 
     db.commit()
     db.refresh(user)
 
-    token = create_jwt_token({"sub": str(user.id), "role": "shopkeeper"})
+    token = create_jwt_token(
+        {"sub": str(user.id), "role": "shopkeeper", "sv": int(getattr(user, "token_version", 1) or 1)}
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -694,14 +733,23 @@ async def merchant_register(request: Request, db: Session = Depends(get_db)) -> 
 
 @router.post("/merchant-login")
 async def merchant_login(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
-    enforce_rate_limit(auth_rate_limiter, request, "authentication")
     body = await read_json_body(request)
 
     identifier = str(body.get("identifier") or body.get("phone") or body.get("email") or "").strip()
     password = str(body.get("password") or "")
+    enforce_account_rate_limit(auth_rate_limiter, request, f"merchant:{identifier}", "authentication")
     if not identifier or not password:
         raise HTTPException(
             status_code=400, detail="Enter your registered business phone (or email) and password."
+        )
+
+    backoff_key = f"merchant:{identifier.lower()}"
+    ok_bo, wait_sec = login_backoff.check(backoff_key)
+    if not ok_bo:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed sign-in attempts. Please wait {wait_sec}s before trying again.",
+            headers={"Retry-After": str(wait_sec)},
         )
 
     user = (
@@ -710,8 +758,10 @@ async def merchant_login(request: Request, db: Session = Depends(get_db)) -> dic
         else _find_user_by_phone(db, identifier)
     )
     if not user or user.deleted_at is not None:
+        login_backoff.record_failure(backoff_key)
         raise HTTPException(status_code=401, detail="Invalid business phone/email or password.")
     if user.role != "shopkeeper":
+        login_backoff.record_failure(backoff_key)
         raise HTTPException(
             status_code=403,
             detail="Role isolation block: This account belongs to a Student, not a Merchant.",
@@ -726,8 +776,11 @@ async def merchant_login(request: Request, db: Session = Depends(get_db)) -> dic
             ),
         )
     if not user.password_hash or not verify_password(password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid business phone/email or password.")
+        delay = login_backoff.record_failure(backoff_key)
+        headers = {"Retry-After": str(delay)} if delay else None
+        raise HTTPException(status_code=401, detail="Invalid business phone/email or password.", headers=headers)
 
+    login_backoff.clear(backoff_key)
     preferred_lang = str(body.get("preferred_lang") or "").strip()[:10]
     if preferred_lang:
         user.preferred_lang = preferred_lang
@@ -735,25 +788,36 @@ async def merchant_login(request: Request, db: Session = Depends(get_db)) -> dic
     db.commit()
     db.refresh(user)
 
-    token = create_jwt_token({"sub": str(user.id), "role": "shopkeeper"})
+    token = create_jwt_token(
+        {"sub": str(user.id), "role": "shopkeeper", "sv": int(getattr(user, "token_version", 1) or 1)}
+    )
     return {"access_token": token, "token_type": "bearer", "user": serialize_user(user)}
 
 
 @router.post("/merchant-entry")
 async def merchant_entry(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
-    enforce_rate_limit(auth_rate_limiter, request, "authentication")
     body = await read_json_body(request)
 
     phone = str(body.get("phone") or "").strip()
     password = str(body.get("password") or "")
+    enforce_account_rate_limit(auth_rate_limiter, request, f"merchant:{phone}", "authentication")
     if not password:
         raise HTTPException(
             status_code=400,
             detail="Password is required. Please use Merchant Registration or Login.",
         )
+    backoff_key = f"merchant:{phone.lower()}"
+    ok_bo, wait_sec = login_backoff.check(backoff_key)
+    if not ok_bo:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed sign-in attempts. Please wait {wait_sec}s before trying again.",
+            headers={"Retry-After": str(wait_sec)},
+        )
     existing = _find_user_by_phone(db, phone)
     if existing and existing.deleted_at is None:
         if existing.role != "shopkeeper":
+            login_backoff.record_failure(backoff_key)
             raise HTTPException(
                 status_code=403, detail="Role isolation block: Phone belongs to a Student account."
             )
@@ -767,12 +831,18 @@ async def merchant_entry(request: Request, db: Session = Depends(get_db)) -> dic
                 ),
             )
         if not existing.password_hash or not verify_password(password, existing.password_hash):
-            raise HTTPException(status_code=401, detail="Invalid password for this merchant account.")
+            delay = login_backoff.record_failure(backoff_key)
+            headers = {"Retry-After": str(delay)} if delay else None
+            raise HTTPException(status_code=401, detail="Invalid password for this merchant account.", headers=headers)
+        login_backoff.clear(backoff_key)
         existing.last_login_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(existing)
-        token = create_jwt_token({"sub": str(existing.id), "role": "shopkeeper"})
+        token = create_jwt_token(
+            {"sub": str(existing.id), "role": "shopkeeper", "sv": int(getattr(existing, "token_version", 1) or 1)}
+        )
         return {"access_token": token, "token_type": "bearer", "user": serialize_user(existing)}
+    login_backoff.record_failure(backoff_key)
     raise HTTPException(
         status_code=404, detail="Merchant account not found. Please register with a password first."
     )
@@ -876,6 +946,7 @@ async def delete_my_account(
     user.resume_filename = None
     user.resume_uploaded_at = None
     user.account_suspended = True
+    user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
     user.deleted_at = now_dt
 
     db.commit()
@@ -894,7 +965,7 @@ def _exchange_support_session_code(
     if not code or len(code) < 16:
         raise HTTPException(status_code=400, detail="Invalid or missing admin support session code.")
 
-    handoff = consume_admin_handoff_code(code, expected_role)
+    handoff = consume_persistent_handoff_token(db, code, expected_role)
     if not handoff:
         raise HTTPException(
             status_code=401,
@@ -1166,7 +1237,7 @@ async def kyc_update(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    enforce_rate_limit(auth_rate_limiter, request, "authentication")
+    enforce_account_rate_limit(kyc_upload_rate_limiter, request, f"kyc:{user.id}", "KYC upload")
     body = await read_json_body(request)
 
     result = submit_kyc_verification(user, body)
@@ -1360,15 +1431,15 @@ def password_reset_status() -> dict[str, Any]:
 
 @router.post("/forgot-password")
 async def forgot_password(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
-    enforce_rate_limit(auth_rate_limiter, request, "password reset")
+    body = await read_json_body(request)
+    email = str(body.get("email") or "").strip().lower()
+    enforce_account_rate_limit(password_reset_rate_limiter, request, email or "anon", "password reset")
     if not is_smtp_configured():
         raise HTTPException(
             status_code=503,
             detail="Automated email password reset is not enabled yet (SMTP email service is not configured). If your account uses Google Sign-In, sign in with Google, or contact support.",
         )
 
-    body = await read_json_body(request)
-    email = str(body.get("email") or "").strip().lower()
     if not email or "@" not in email:
         raise HTTPException(status_code=400, detail="Enter a valid registered email address.")
 
@@ -1394,7 +1465,16 @@ async def forgot_password(request: Request, db: Session = Depends(get_db)) -> di
     )
     db.commit()
 
-    base_url = get_app_public_url(str(request.base_url).rstrip("/"))
+    # In production, NEVER fall back to untrusted Host headers (prevents password-reset link poisoning).
+    from backend.config import is_production
+
+    fallback_origin = "" if is_production() else str(request.base_url).rstrip("/")
+    base_url = get_app_public_url(fallback_origin)
+    if not base_url:
+        raise HTTPException(
+            status_code=503,
+            detail="Password reset links require APP_PUBLIC_URL to be configured on the server.",
+        )
     portal = "/shopkeeper/" if user.role == "shopkeeper" else "/student/"
     reset_link = f"{base_url}{portal}?reset_token={raw_token}"
     try:
@@ -1409,7 +1489,7 @@ async def forgot_password(request: Request, db: Session = Depends(get_db)) -> di
 
 @router.post("/reset-password")
 async def reset_password(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
-    enforce_rate_limit(auth_rate_limiter, request, "password reset")
+    enforce_rate_limit(password_reset_rate_limiter, request, "password reset")
     body = await read_json_body(request)
     raw_token = str(body.get("token") or "").strip()
     new_password = str(body.get("new_password") or "")
@@ -1421,22 +1501,37 @@ async def reset_password(request: Request, db: Session = Depends(get_db)) -> dic
         raise HTTPException(status_code=400, detail=pwd_err or "Password is too weak.")
 
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-    row = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash))
     now_dt = datetime.now(timezone.utc)
-    exp = row.expires_at if row and row.expires_at.tzinfo else (row.expires_at.replace(tzinfo=timezone.utc) if row else None)
-    if not row or row.used_at is not None or (exp and exp <= now_dt):
+    from sqlalchemy import update as sa_update
+
+    claimed = db.execute(
+        sa_update(PasswordResetToken)
+        .where(
+            PasswordResetToken.token_hash == token_hash,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now_dt,
+        )
+        .values(used_at=now_dt)
+    )
+    if not claimed or int(getattr(claimed, "rowcount", 0) or 0) != 1:
+        db.rollback()
         raise HTTPException(
             status_code=400,
             detail="This password reset link is invalid, expired, or has already been used.",
         )
+    row = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash))
+    if not row:
+        raise HTTPException(status_code=400, detail="Invalid or expired password reset link.")
 
     user = db.get(User, row.user_id)
     if not user or user.deleted_at is not None or user.permanently_banned:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Account is unavailable.")
 
     user.password_hash = hash_password(new_password)
-    row.used_at = now_dt
+    # Revoke all existing sessions immediately after a password reset.
+    user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
     db.commit()
-    return {"message": "Your password has been updated. You can now sign in with your new password."}
+    return {"message": "Your password has been updated. All previous sessions were signed out for security."}
 
 

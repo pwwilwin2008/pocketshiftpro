@@ -177,6 +177,12 @@
       const isOwner = currentAdminRole === "owner";
       const fmtTs = (v) => (v ? `${String(v).replace("T", " ").slice(0, 19)} UTC` : "—");
       const docCardHtml = (label, hasDoc, links, fname) => {
+        if (d.can_view_docs === false) {
+          return `<div class="kyc-doc-card">
+            <div class="kyc-detail-label">${window.escapeHtml(label)}</div>
+            <div style="height:150px; display:flex; align-items:center; justify-content:center; text-align:center; padding:12px; border:1px dashed var(--amber); border-radius:8px; color:var(--amber); font-size:0.78rem;">Restricted: requires <span class="mono" style="margin-left:4px;">kyc:view_docs</span> permission</div>
+          </div>`;
+        }
         if (!hasDoc || !links) {
           return `<div class="kyc-doc-card">
             <div class="kyc-detail-label">${window.escapeHtml(label)}</div>
@@ -220,7 +226,7 @@
             <div class="kyc-detail-label">ID Number (Masked by Default)</div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
               <span id="kycModalIdNumberVal" class="kyc-detail-val mono" style="color:var(--emerald);">${window.escapeHtml(d.masked_number || "N/A")}</span>
-              ${isOwner ? `<button type="button" class="btn btn-outline btn-sm" id="kycModalRevealIdBtn" style="padding:3px 8px; font-size:0.72rem;">Reveal Full ID (Audited)</button>` : ""}
+              ${isOwner ? `<input id="kycModalRevealPassword" type="password" placeholder="Owner password" autocomplete="current-password" style="width:130px; padding:4px 8px; font-size:0.74rem;" /><button type="button" class="btn btn-outline btn-sm" id="kycModalRevealIdBtn" style="padding:3px 8px; font-size:0.72rem;">Reveal Full ID (Audited)</button>` : ""}
             </div>
           </div>
           <div class="kyc-detail-field"><div class="kyc-detail-label">Provider Reference</div><div class="kyc-detail-val mono">${window.escapeHtml(d.provider_ref || "N/A")}</div></div>
@@ -289,14 +295,22 @@
 
       document.getElementById("kycModalRevealIdBtn")?.addEventListener("click", async (e) => {
         const btn = e.currentTarget;
+        const admin_password = (document.getElementById("kycModalRevealPassword")?.value || "").trim();
+        if (!admin_password) {
+          window.psToast("Enter your Primary Owner password to reveal the full ID number.", "warning");
+          return;
+        }
         const reason = (document.getElementById("kycModalNoteInput")?.value || "").trim() || "Authorized KYC compliance review";
         btn.disabled = true;
         try {
           const resp = await apiFetch(`/api/admin/kyc/${d.user_id}/reveal-id`, {
             method: "POST",
             headers: authHeaders(),
-            body: JSON.stringify({ reason }),
+            body: JSON.stringify({ reason, admin_password }),
           });
+          if (document.getElementById("kycModalRevealPassword")) {
+            document.getElementById("kycModalRevealPassword").value = "";
+          }
           const valEl = document.getElementById("kycModalIdNumberVal");
           const noticeEl = document.getElementById("kycModalRevealNotice");
           if (resp.available && resp.full_number && valEl) {
@@ -496,7 +510,15 @@
     applyRoleVisibility();
     const badge = document.getElementById("adminOwnerBadge");
     if (badge) {
-      const roleTag = currentAdminRole === "team" ? "Admin Team" : "Primary Owner";
+      const roleLabels = {
+        owner: "Primary Owner",
+        admin: "Operations Admin",
+        kyc_reviewer: "KYC Reviewer",
+        support: "Support",
+        finance: "Finance",
+        team: "Admin Team",
+      };
+      const roleTag = roleLabels[currentAdminRole] || currentAdminRole || "Admin";
       badge.textContent = `${ownerEmail || currentAdminEmail || "Verified"} · ${roleTag}`;
       badge.classList.remove("hidden");
     }
@@ -862,7 +884,11 @@
         <td><strong>${window.escapeHtml(m.name)}</strong></td>
         <td class="mono">${window.escapeHtml(m.email)}</td>
         <td class="mono">${window.escapeHtml(m.phone || "Not Set")}</td>
-        <td><span class="status-label brand">ADMIN TEAM</span></td>
+        <td><span class="status-label brand">${window.escapeHtml(String(m.role || "team").replace(/_/g, " ").toUpperCase())}</span>${
+          Array.isArray(m.permissions) && m.permissions.length
+            ? `<div style="font-size:0.7rem; color:var(--text-muted); margin-top:2px;">+${window.escapeHtml(m.permissions.join(", "))}</div>`
+            : ""
+        }</td>
         <td>Email + Phone + Password</td>
         <td class="mono">${window.escapeHtml(m.added_by || "Owner")}</td>
         <td class="mono">${window.escapeHtml(String(m.added_at || "").replace("T", " ").slice(0, 19))}</td>
@@ -1968,11 +1994,21 @@
     });
 
     document.getElementById("setupOwnerTotpBtn")?.addEventListener("click", async () => {
+      const admin_password = (document.getElementById("ownerTotpReauthPassword")?.value || "").trim();
+      const totp_code = (document.getElementById("ownerTotpReauthCode")?.value || "").trim();
+      if (!admin_password) {
+        window.psToast("Enter your Primary Owner password to generate a new 2FA secret.", "warning");
+        return;
+      }
       try {
         const resp = await apiFetch("/api/admin/2fa/setup", {
           method: "POST",
           headers: authHeaders(),
+          body: JSON.stringify({ admin_password, totp_code }),
         });
+        if (document.getElementById("ownerTotpReauthPassword")) {
+          document.getElementById("ownerTotpReauthPassword").value = "";
+        }
         const box = document.getElementById("ownerTotpSetupBox");
         const secEl = document.getElementById("ownerTotpSecretText");
         if (secEl) secEl.textContent = resp.secret || "";
@@ -1995,6 +2031,10 @@
           headers: authHeaders(),
           body: JSON.stringify({ totp_code }),
         });
+        if (resp.admin_token) {
+          adminToken = resp.admin_token;
+          sessionStorage.setItem(ADMIN_TOKEN_KEY, adminToken);
+        }
         window.psToast(resp.message || "Owner 2FA enabled.", "success");
         document.getElementById("ownerTotpSetupBox")?.classList.add("hidden");
         await loadOverview();
@@ -2207,6 +2247,8 @@
             email: document.getElementById("teamMemberEmail")?.value || "",
             phone: document.getElementById("teamMemberPhone")?.value || "",
             passcode: document.getElementById("teamMemberPasscode")?.value || "",
+            role: document.getElementById("teamMemberRole")?.value || "kyc_reviewer",
+            can_view_kyc_docs: Boolean(document.getElementById("teamMemberCanViewDocs")?.checked),
           }),
         });
         window.psToast(resp.message, "success");
@@ -2214,6 +2256,9 @@
           const el = document.getElementById(id);
           if (el) el.value = "";
         });
+        if (document.getElementById("teamMemberCanViewDocs")) {
+          document.getElementById("teamMemberCanViewDocs").checked = false;
+        }
         await loadOverview();
       } catch (err) {
         window.psToast(err.message, "error");

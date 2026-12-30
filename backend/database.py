@@ -54,6 +54,12 @@ def check_sql_connection() -> bool:
         return False
 
 
+def check_db_readiness() -> dict[str, object]:
+    """Return non-sensitive database readiness status for /api/ready."""
+    ok = check_sql_connection()
+    return {"connected": ok, "dialect": "sqlite" if IS_SQLITE else "postgresql"}
+
+
 def _ensure_missing_columns() -> None:
     """Safely add any newly introduced ORM columns to existing PostgreSQL / SQLite tables."""
     inspector = inspect(engine)
@@ -102,6 +108,7 @@ def _ensure_missing_columns() -> None:
             ("kyc_history_json", "TEXT"),
             ("last_login_at", "TIMESTAMP"),
             ("deleted_at", "TIMESTAMP"),
+            ("token_version", "INTEGER NOT NULL DEFAULT 1"),
         ],
         "shifts": [
             ("category", "VARCHAR(120) NOT NULL DEFAULT 'General'"),
@@ -130,6 +137,7 @@ def _ensure_missing_columns() -> None:
             ("reviewed_by", "VARCHAR(160)"),
             ("reviewed_at", "TIMESTAMP"),
             ("review_note", "VARCHAR(300)"),
+            ("idempotency_key", "VARCHAR(128)"),
         ],
         "free_registration_passes": [
             ("auto_approve_kyc", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
@@ -139,10 +147,15 @@ def _ensure_missing_columns() -> None:
         "admin_settings": [
             ("owner_totp_secret_enc", "TEXT"),
             ("owner_totp_enabled", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+            ("owner_token_version", "INTEGER NOT NULL DEFAULT 1"),
             ("free_test_auto_kyc", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
             ("total_platform_referrals", "INTEGER NOT NULL DEFAULT 0"),
             ("global_cycle_count", "INTEGER NOT NULL DEFAULT 0"),
             ("global_reset_threshold", "INTEGER NOT NULL DEFAULT 35"),
+        ],
+        "admin_team_members": [
+            ("permissions_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("token_version", "INTEGER NOT NULL DEFAULT 1"),
         ],
         "rtc_signals": [
             ("student_id", "INTEGER"),
@@ -160,6 +173,26 @@ def _ensure_missing_columns() -> None:
             for col_name, col_ddl in cols:
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}"))
+        # Safe additive indexes / constraints for PostgreSQL & SQLite
+        try:
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_orders_idempotency_key "
+                    "ON payment_orders (idempotency_key) WHERE idempotency_key IS NOT NULL"
+                )
+            )
+        except Exception:
+            pass
+        if not IS_SQLITE:
+            for constraint_sql in (
+                "ALTER TABLE users ADD CONSTRAINT ck_users_wallet_non_negative CHECK (wallet_balance >= 0)",
+                "ALTER TABLE users ADD CONSTRAINT ck_users_credits_non_negative CHECK (pocket_shift_credits >= 0)",
+            ):
+                try:
+                    conn.execute(text(constraint_sql))
+                except Exception:
+                    pass
+
 
 
 def init_db() -> None:

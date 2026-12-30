@@ -40,6 +40,11 @@ def _require_firebase_user(request: Request) -> dict[str, Any]:
             status_code=401,
             detail=str(verified.get("error") or "Invalid or expired Firebase ID token."),
         )
+    if not verified.get("email_verified"):
+        raise HTTPException(
+            status_code=403,
+            detail="Your email address must be verified before accessing cloud data.",
+        )
     return {
         "uid": str(verified["uid"]),
         "email": str(verified.get("email") or ""),
@@ -57,14 +62,33 @@ def _get_or_create_firebase_user(
     )
 
     user = db.scalar(select(User).where(User.firebase_uid == uid))
+    if not user and clean_email:
+        # Link existing account with the same verified email to prevent duplicate accounts.
+        candidates = db.scalars(
+            select(User).where(User.email == clean_email, User.deleted_at.is_(None))
+        ).all()
+        if candidates:
+            existing = next((c for c in candidates if c.role == "student"), candidates[0])
+            if existing.firebase_uid and existing.firebase_uid != uid:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This email address is already linked to a different Google/Firebase account.",
+                )
+            existing.firebase_uid = uid
+            existing.email_verified = True
+            user = existing
+            db.commit()
+            db.refresh(user)
+
     if user:
         if user.deleted_at is not None or user.permanently_banned or user.account_suspended:
             raise HTTPException(
                 status_code=403, detail="This account has been suspended or deleted."
             )
-        if clean_email:
+        if clean_email and not user.email:
             user.email = clean_email
-        if clean_name:
+            user.email_verified = True
+        if clean_name and not user.name:
             user.name = clean_name
         db.commit()
         db.refresh(user)
@@ -75,6 +99,7 @@ def _get_or_create_firebase_user(
         name=clean_name,
         phone=placeholder_phone,
         email=clean_email or None,
+        email_verified=bool(clean_email),
         firebase_uid=uid,
         role="student",
         location="Kerala",

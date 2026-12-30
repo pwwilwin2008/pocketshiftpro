@@ -74,6 +74,15 @@ from backend.routes.shifts import router as shifts_router  # noqa: E402
 from backend.routes.whatsapp import router as whatsapp_router  # noqa: E402
 from backend.whatsapp_service import process_weekly_whatsapp_reminders  # noqa: E402
 
+from backend.security import PiiRedactingFilter  # noqa: E402
+from backend.database import check_db_readiness  # noqa: E402
+from backend.security import check_redis_readiness  # noqa: E402
+
+# Attach PII & secret redaction filter to application and uvicorn loggers.
+_redactor = PiiRedactingFilter()
+for _lname in ("pocketshift", "uvicorn", "uvicorn.access", "uvicorn.error"):
+    logging.getLogger(_lname).addFilter(_redactor)
+
 SERVER_START_TIME = time.monotonic()
 
 # Fail fast in production if required secrets/database config are missing or weak.
@@ -133,7 +142,7 @@ if is_production():
         allow_origins=get_allowed_origins_list(),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
+        allow_headers=["Content-Type", "Authorization", "X-Requested-With", "Idempotency-Key", "X-Idempotency-Key"],
     )
 else:
     app.add_middleware(
@@ -142,7 +151,7 @@ else:
         allow_origins=get_allowed_origins_list(),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization", "X-Requested-With"],
+        allow_headers=["Content-Type", "Authorization", "X-Requested-With", "Idempotency-Key", "X-Idempotency-Key"],
     )
 
 
@@ -172,6 +181,13 @@ CONTENT_SECURITY_POLICY = _build_content_security_policy()
 async def security_headers_middleware(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+        # Defense-in-depth CSRF / cross-origin mutation guard (exempt server-to-server webhooks with no Origin header).
+        if origin and not is_origin_allowed(origin):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-origin request denied by security policy."},
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
         allowed_support_post_paths = (
             "/api/auth/support-session/exit",
             "/api/auth/support-session/exchange",
@@ -206,6 +222,8 @@ async def security_headers_middleware(request: Request, call_next):
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
     response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
     if request.url.path.startswith("/admin-vault"):
@@ -265,6 +283,30 @@ def api_health() -> dict[str, Any]:
         "razorpay_live": not is_manual_payment_mode(),
         "manual_payment_mode": is_manual_payment_mode(),
     }
+
+
+@app.get("/api/ready")
+def api_ready() -> JSONResponse:
+    """Deep readiness probe checking database connectivity, storage mode, and rate-limiter backend."""
+    from backend.config import allow_local_kyc_storage_in_prod, is_r2_configured
+    from backend.security import has_aesgcm_support
+
+    db_info = check_db_readiness()
+    redis_info = check_redis_readiness()
+    r2_ok = is_r2_configured()
+    storage_ok = r2_ok or (not is_production()) or allow_local_kyc_storage_in_prod()
+    crypto_ok = has_aesgcm_support() or (not is_production())
+    ready = bool(db_info["connected"] and storage_ok and crypto_ok)
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={
+            "status": "ready" if ready else "degraded",
+            "database": db_info,
+            "rate_limiter": redis_info,
+            "kyc_storage": {"mode": "r2" if r2_ok else "local_volume", "ready": storage_ok},
+            "authenticated_encryption": "aes-256-gcm" if has_aesgcm_support() else "unavailable",
+        },
+    )
 
 
 @app.get("/api/languages")
