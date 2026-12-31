@@ -2314,6 +2314,11 @@
         return;
       }
       const sendAutopay = autopayEnabled && autopayUpiId.includes("@") && autopayUpiId.length >= 5;
+      const waProof = window.psReverseOtp ? window.psReverseOtp.getProof("studentReverseOtpBox") : {};
+      if (waProof.required && !waProof.verified) {
+        window.psToast("Please verify your mobile number via WhatsApp before registering.", "warning");
+        return;
+      }
       try {
         const data = await apiFetch("/api/auth/student-register", {
           method: "POST",
@@ -2321,6 +2326,9 @@
           body: JSON.stringify({
             name: document.getElementById("regName").value,
             phone: document.getElementById("regPhone").value,
+            phone_country_code: waProof.phone_country_code || "IN",
+            wa_verify_id: waProof.wa_verify_id || "",
+            wa_claim_token: waProof.wa_claim_token || "",
             email: document.getElementById("regEmail").value,
             institution_type: document.getElementById("regInst").value,
             location: document.getElementById("regLocation").value,
@@ -2335,6 +2343,7 @@
             preferred_lang: window.psI18n.getCurrentLang(),
           }),
         });
+        if (window.psReverseOtp) window.psReverseOtp.reset("studentReverseOtpBox");
         token = data.access_token;
         localStorage.setItem(TOKEN_KEY, token);
         currentUser = data.user;
@@ -2362,6 +2371,14 @@
         window.psToast(err.message, "error");
       }
     });
+
+    if (window.psReverseOtp) {
+      window.psReverseOtp.init({
+        containerId: "studentReverseOtpBox",
+        phoneInputId: "regPhone",
+        role: "student",
+      });
+    }
 
     // Student Login (Mobile/Email + Password)
     document.getElementById("studentLoginBtn").addEventListener("click", async () => {

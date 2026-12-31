@@ -72,7 +72,10 @@ from backend.routes.reports import router as reports_router  # noqa: E402
 from backend.routes.rtc import router as rtc_router  # noqa: E402
 from backend.routes.safety import router as safety_router  # noqa: E402
 from backend.routes.shifts import router as shifts_router  # noqa: E402
-from backend.routes.whatsapp import router as whatsapp_router  # noqa: E402
+from backend.routes.whatsapp import (  # noqa: E402
+    public_webhook_router as whatsapp_public_webhook_router,
+    router as whatsapp_router,
+)
 from backend.whatsapp_service import process_weekly_whatsapp_reminders  # noqa: E402
 
 from backend.security import PiiRedactingFilter  # noqa: E402
@@ -254,6 +257,7 @@ app.include_router(reports_router)
 app.include_router(admin_router)
 app.include_router(cloud_router)
 app.include_router(whatsapp_router)
+app.include_router(whatsapp_public_webhook_router)
 
 
 def _resolve_safe_origin(request: Request) -> str:

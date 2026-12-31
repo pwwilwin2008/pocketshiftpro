@@ -17,8 +17,15 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.config import get_app_public_url, get_smtp_config, is_production, is_smtp_configured
+from backend.config import (
+    get_app_public_url,
+    get_smtp_config,
+    is_production,
+    is_smtp_configured,
+    is_whatsapp_reverse_otp_required,
+)
 from backend.database import get_db
+from backend.reverse_otp import consume_verified_reverse_otp_challenge, normalize_e164_phone
 from backend.domain import (
     calculate_student_referral_reward,
     compute_annual_expiry,
@@ -348,6 +355,43 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
             detail="This mobile number is already registered. Use Returning Student Login.",
         )
 
+    referrer: User | None = None
+    if referral_code_input:
+        referrer = _find_student_by_referral_code(db, referral_code_input)
+        if not referrer or referrer.deleted_at is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f'Referral code "{referral_code_input}" was not found. '
+                    "Double-check your friend's student referral code or leave it blank."
+                ),
+            )
+
+    wa_verify_id = str(body.get("wa_verify_id") or "").strip()[:64]
+    wa_claim_token = str(body.get("wa_claim_token") or "").strip()[:128]
+    phone_country_code = str(body.get("phone_country_code") or "IN").strip()[:8]
+    phone_e164 = normalize_e164_phone(phone, phone_country_code)
+    wa_phone_verified = False
+    if wa_verify_id or wa_claim_token:
+        wa_phone_verified = consume_verified_reverse_otp_challenge(
+            db,
+            challenge_id=wa_verify_id,
+            claim_token=wa_claim_token,
+            role="student",
+            phone_e164=phone_e164,
+        )
+        if not wa_phone_verified:
+            db.rollback()
+            raise HTTPException(
+                status_code=403,
+                detail="WhatsApp phone verification is invalid, expired, already used, or does not match this mobile number.",
+            )
+    elif is_whatsapp_reverse_otp_required():
+        raise HTTPException(
+            status_code=403,
+            detail="Please verify your mobile number via WhatsApp before creating your Student account.",
+        )
+
     admin_settings = get_or_init_admin_settings(db)
     # Free-registration test mode is disabled in production.
     test_mode_active = (not is_production()) and bool(admin_settings.free_registration_test_mode)
@@ -360,18 +404,6 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
         test_mode_auto_kyc=False,
         passes=_serialize_free_passes_for_matcher(db),
     )
-
-    referrer: User | None = None
-    if referral_code_input:
-        referrer = _find_student_by_referral_code(db, referral_code_input)
-        if not referrer or referrer.deleted_at is not None:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f'Referral code "{referral_code_input}" was not found. '
-                    "Double-check your friend's student referral code or leave it blank."
-                ),
-            )
 
     now_dt = datetime.now(timezone.utc)
     free_start, free_exp = compute_annual_expiry(None, now_dt) if free_match["waived"] else (None, None)
@@ -397,6 +429,9 @@ async def student_register(request: Request, db: Session = Depends(get_db)) -> d
         subscription_waived_by_admin=bool(free_match["waived"]),
         terms_accepted=True,
         terms_accepted_at=now_dt,
+        phone_verified=wa_phone_verified,
+        phone_verified_at=now_dt if wa_phone_verified else None,
+        phone_verification_method="whatsapp_reverse_otp" if wa_phone_verified else None,
         autopay_enabled=autopay_enabled,
         autopay_upi_id=autopay_upi_id if autopay_enabled else None,
         autopay_upi_app=autopay_upi_app if autopay_enabled else None,
@@ -659,6 +694,31 @@ async def merchant_register(request: Request, db: Session = Depends(get_db)) -> 
             status_code=409, detail="This email is already registered to another account."
         )
 
+    wa_verify_id = str(body.get("wa_verify_id") or "").strip()[:64]
+    wa_claim_token = str(body.get("wa_claim_token") or "").strip()[:128]
+    phone_country_code = str(body.get("phone_country_code") or "IN").strip()[:8]
+    phone_e164 = normalize_e164_phone(phone, phone_country_code)
+    wa_phone_verified = False
+    if wa_verify_id or wa_claim_token:
+        wa_phone_verified = consume_verified_reverse_otp_challenge(
+            db,
+            challenge_id=wa_verify_id,
+            claim_token=wa_claim_token,
+            role="shopkeeper",
+            phone_e164=phone_e164,
+        )
+        if not wa_phone_verified:
+            db.rollback()
+            raise HTTPException(
+                status_code=403,
+                detail="WhatsApp phone verification is invalid, expired, already used, or does not match this business phone.",
+            )
+    elif is_whatsapp_reverse_otp_required():
+        raise HTTPException(
+            status_code=403,
+            detail="Please verify your business phone via WhatsApp before creating your Merchant account.",
+        )
+
     admin_settings = get_or_init_admin_settings(db)
     test_mode_active = (not is_production()) and bool(admin_settings.free_registration_test_mode)
     free_match = match_free_registration_pass(
@@ -692,6 +752,9 @@ async def merchant_register(request: Request, db: Session = Depends(get_db)) -> 
         subscription_waived_by_admin=bool(free_match["waived"]),
         terms_accepted=True,
         terms_accepted_at=now_dt,
+        phone_verified=wa_phone_verified,
+        phone_verified_at=now_dt if wa_phone_verified else None,
+        phone_verification_method="whatsapp_reverse_otp" if wa_phone_verified else None,
         autopay_enabled=autopay_enabled,
         autopay_upi_id=autopay_upi_id if autopay_enabled else None,
         autopay_upi_app=autopay_upi_app if autopay_enabled else None,

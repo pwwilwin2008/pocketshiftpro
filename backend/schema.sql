@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS users (
     kyc_original_number_enc TEXT,
     dob VARCHAR(16),
     email_verified BOOLEAN NOT NULL DEFAULT 0,
+    phone_verified BOOLEAN NOT NULL DEFAULT 0,
+    phone_verified_at TIMESTAMP,
+    phone_verification_method VARCHAR(48),
     kyc_photo_proof_file VARCHAR(255),
     kyc_photo_proof_mime VARCHAR(64),
     kyc_back_photo_proof_file VARCHAR(255),
@@ -367,6 +370,30 @@ CREATE TABLE IF NOT EXISTS webhook_events (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_events_provider ON webhook_events (provider);
+
+CREATE TABLE IF NOT EXISTS whatsapp_otp_challenges (
+    id VARCHAR(64) PRIMARY KEY,
+    role VARCHAR(24) NOT NULL,
+    phone_e164 VARCHAR(20) NOT NULL,
+    code_hash VARCHAR(64) NOT NULL UNIQUE,
+    poll_token_hash VARCHAR(64) NOT NULL,
+    claim_token_hash VARCHAR(64) NOT NULL,
+    client_ip_hash VARCHAR(64) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP NOT NULL,
+    verified_at TIMESTAMP,
+    consumed_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_wa_otp_phone ON whatsapp_otp_challenges (phone_e164);
+CREATE INDEX IF NOT EXISTS idx_wa_otp_expires ON whatsapp_otp_challenges (expires_at);
+
+CREATE TABLE IF NOT EXISTS whatsapp_inbound_events (
+    message_id VARCHAR(180) PRIMARY KEY,
+    received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_wa_inbound_events_received ON whatsapp_inbound_events (received_at);
+
 
 
 

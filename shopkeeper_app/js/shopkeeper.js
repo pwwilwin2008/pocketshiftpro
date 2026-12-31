@@ -1442,6 +1442,11 @@
         window.psToast("Password and Confirm Password do not match.", "error");
         return;
       }
+      const waProof = window.psReverseOtp ? window.psReverseOtp.getProof("merchantReverseOtpBox") : {};
+      if (waProof.required && !waProof.verified) {
+        window.psToast("Please verify your business phone via WhatsApp before registering.", "warning");
+        return;
+      }
       try {
         const data = await apiFetch("/api/auth/merchant-register", {
           method: "POST",
@@ -1450,6 +1455,9 @@
             business_name: document.getElementById("shopBizName").value,
             name: document.getElementById("shopOwnerName").value,
             phone: document.getElementById("shopPhone").value,
+            phone_country_code: waProof.phone_country_code || "IN",
+            wa_verify_id: waProof.wa_verify_id || "",
+            wa_claim_token: waProof.wa_claim_token || "",
             email: document.getElementById("shopEmail").value,
             location: document.getElementById("shopLocation").value,
             password,
@@ -1460,6 +1468,7 @@
             preferred_lang: window.psI18n.getCurrentLang(),
           }),
         });
+        if (window.psReverseOtp) window.psReverseOtp.reset("merchantReverseOtpBox");
         token = data.access_token;
         localStorage.setItem(TOKEN_KEY, token);
         currentUser = data.user;
@@ -1474,6 +1483,14 @@
         window.psToast(err.message, "error");
       }
     });
+
+    if (window.psReverseOtp) {
+      window.psReverseOtp.init({
+        containerId: "merchantReverseOtpBox",
+        phoneInputId: "shopPhone",
+        role: "shopkeeper",
+      });
+    }
 
     // Merchant Returning Login (Phone/Email + Password)
     document.getElementById("merchantLoginBtn")?.addEventListener("click", async () => {

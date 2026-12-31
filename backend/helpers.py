@@ -411,6 +411,8 @@ def serialize_user(user: User) -> dict[str, Any]:
         "upi_outgoing_volume": outgoing_vol,
         "dob": getattr(user, "dob", None),
         "email_verified": bool(getattr(user, "email_verified", False)),
+        "phone_verified": bool(getattr(user, "phone_verified", False)),
+        "phone_verification_method": getattr(user, "phone_verification_method", None),
         "business_name": user.business_name,
         "business_reg_type": getattr(user, "business_reg_type", None),
         "business_reg_number": getattr(user, "business_reg_number", None),

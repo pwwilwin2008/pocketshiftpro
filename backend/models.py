@@ -83,6 +83,9 @@ class User(Base):
     kyc_original_number_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     dob: Mapped[str | None] = mapped_column(String(16), nullable=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    phone_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    phone_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    phone_verification_method: Mapped[str | None] = mapped_column(String(48), nullable=True)
     kyc_photo_proof_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
     kyc_photo_proof_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
     kyc_back_photo_proof_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -247,6 +250,35 @@ class UsedUtr(Base):
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     order_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class WhatsAppOtpChallenge(Base):
+    """Single-use inbound-only WhatsApp Reverse OTP challenge bound to pending signup role & E.164 phone."""
+
+    __tablename__ = "whatsapp_otp_challenges"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    role: Mapped[str] = mapped_column(String(24), nullable=False, index=True)  # student | shopkeeper
+    phone_e164: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    poll_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    claim_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    client_ip_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False, index=True)  # pending | verified | consumed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WhatsAppInboundEvent(Base):
+    """Atomic deduplication ledger for inbound Meta WhatsApp message IDs (prevents webhook replay)."""
+
+    __tablename__ = "whatsapp_inbound_events"
+
+    message_id: Mapped[str] = mapped_column(String(180), primary_key=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
 
 
 class ReferralReward(Base):
@@ -545,6 +577,7 @@ class WebhookEvent(Base):
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     order_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
 
 
 

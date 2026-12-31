@@ -584,6 +584,27 @@ def is_whatsapp_configured() -> bool:
     return bool(get_whatsapp_access_token() and get_whatsapp_phone_number_id())
 
 
+def get_whatsapp_waba_id() -> str:
+    raw = os.environ.get("WHATSAPP_WABA_ID", "").strip()
+    return raw if re.fullmatch(r"\d{5,30}", raw) else ""
+
+
+def is_whatsapp_reverse_otp_configured() -> bool:
+    """True when official Meta inbound webhook credentials + business number are set."""
+    return bool(
+        get_whatsapp_phone_number_id()
+        and get_whatsapp_app_secret()
+        and get_whatsapp_verify_token()
+        and get_whatsapp_sender_number()
+    )
+
+
+def is_whatsapp_reverse_otp_required() -> bool:
+    """Require verified inbound WhatsApp Reverse OTP on signup only when explicitly enabled and configured."""
+    flag = os.environ.get("WHATSAPP_REVERSE_OTP_REQUIRED", "").strip().lower() in ("1", "true", "yes")
+    return flag and is_whatsapp_reverse_otp_configured()
+
+
 def get_app_public_url(fallback_origin: str = "") -> str:
     raw = os.environ.get("APP_PUBLIC_URL", "").strip().rstrip("/")
     if raw and re.match(r"^https?://[a-zA-Z0-9.-]+(:\d+)?$", raw):

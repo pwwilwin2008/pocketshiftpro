@@ -1250,6 +1250,286 @@ class TestPocketShiftFastApiIntegration(unittest.TestCase):
         )
         self.assertEqual(rep_r.status_code, 403, rep_r.text)
 
+    def test_06_whatsapp_reverse_otp_end_to_end(self):
+        import hashlib
+        import hmac
+        import json
+        from datetime import datetime, timedelta, timezone
+        from urllib.parse import parse_qs, urlparse
+
+        from backend.models import WhatsAppOtpChallenge
+
+        os.environ["WHATSAPP_SENDER_NUMBER"] = "918078836082"
+        os.environ["WHATSAPP_PHONE_NUMBER_ID"] = "123456789012345"
+        os.environ["WHATSAPP_WABA_ID"] = "999888777666555"
+        os.environ["WHATSAPP_APP_SECRET"] = "test_meta_app_secret_for_hmac_checks"
+        os.environ["WHATSAPP_VERIFY_TOKEN"] = "test_meta_verify_token_123456"
+        os.environ["WHATSAPP_REVERSE_OTP_REQUIRED"] = "true"
+
+        def _sign(raw: bytes, secret: str = "test_meta_app_secret_for_hmac_checks") -> str:
+            return "sha256=" + hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+
+        def _webhook_payload(
+            *,
+            waba_id: str = "999888777666555",
+            phone_number_id: str = "123456789012345",
+            msg_id: str = "wamid.test.1",
+            sender: str | None = "919876543210",
+            user_id: str | None = None,
+            msg_type: str = "text",
+            text_body: str = "",
+            contacts: list | None = None,
+        ) -> bytes:
+            msg: dict = {"id": msg_id, "type": msg_type}
+            if sender is not None:
+                msg["from"] = sender
+            if user_id is not None:
+                msg["user_id"] = user_id
+            if msg_type == "text":
+                msg["text"] = {"body": text_body}
+            if contacts is not None:
+                msg["contacts"] = contacts
+            obj = {
+                "object": "whatsapp_business_account",
+                "entry": [
+                    {
+                        "id": waba_id,
+                        "changes": [
+                            {
+                                "field": "messages",
+                                "value": {
+                                    "metadata": {"phone_number_id": phone_number_id},
+                                    "messages": [msg],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+            return json.dumps(obj).encode("utf-8")
+
+        def _extract_code(wa_url: str) -> str:
+            text_val = parse_qs(urlparse(wa_url).query)["text"][0]
+            return text_val.split(" ", 1)[1]
+
+        try:
+            # 1. GET /webhook/whatsapp handshake
+            hs_ok = self.client.get(
+                "/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=test_meta_verify_token_123456&hub.challenge=hello_meta"
+            )
+            self.assertEqual(hs_ok.status_code, 200)
+            self.assertEqual(hs_ok.text, "hello_meta")
+            hs_bad = self.client.get(
+                "/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=hello_meta"
+            )
+            self.assertEqual(hs_bad.status_code, 403)
+
+            # 2. Forged signature & oversized (>1 MB) payload rejected
+            sample_body = _webhook_payload(text_body="VERIFY " + ("a" * 32))
+            self.assertEqual(
+                self.client.post(
+                    "/webhook/whatsapp",
+                    content=sample_body,
+                    headers={"X-Hub-Signature-256": _sign(sample_body, "wrong_secret")},
+                ).status_code,
+                403,
+            )
+            big_body = b"x" * (1024 * 1024 + 10)
+            self.assertEqual(
+                self.client.post(
+                    "/webhook/whatsapp",
+                    content=big_body,
+                    headers={"X-Hub-Signature-256": _sign(big_body)},
+                ).status_code,
+                413,
+            )
+
+            # 3. Start challenge & verify unauthorized polling returns 404
+            start_r = self.client.post(
+                "/api/whatsapp/reverse-otp/start",
+                json={"role": "student", "phone": "9876543210", "country_code": "IN"},
+            )
+            self.assertEqual(start_r.status_code, 200, start_r.text)
+            self.assertEqual(start_r.headers.get("cache-control"), "no-store")
+            ch = start_r.json()
+            code = _extract_code(ch["url"])
+            self.assertEqual(len(code), 32)
+            self.assertIn("VERIFY%20" + code, ch["url"])
+            self.assertEqual(self.client.get(f"/api/whatsapp/reverse-otp/status/{ch['id']}").status_code, 404)
+            self.assertEqual(
+                self.client.get(
+                    f"/api/whatsapp/reverse-otp/status/{ch['id']}",
+                    headers={"Authorization": "Bearer wrong-token"},
+                ).status_code,
+                404,
+            )
+            poll_hdr = {"Authorization": f"Bearer {ch['poll_token']}"}
+            self.assertEqual(
+                self.client.get(f"/api/whatsapp/reverse-otp/status/{ch['id']}", headers=poll_hdr).json()["status"],
+                "pending",
+            )
+
+            # 4. Wrong sender, BSUID-only, wrong phone_number_id, wrong WABA, non-exact, contact card stay pending
+            for idx, payload_bytes in enumerate(
+                [
+                    _webhook_payload(msg_id="wamid.wrong.sender", sender="919999999999", text_body=f"VERIFY {code}"),
+                    _webhook_payload(
+                        msg_id="wamid.bsuid.only",
+                        sender=None,
+                        user_id="BSUID.hidden.user.1",
+                        text_body=f"VERIFY {code}",
+                        contacts=[{"phones": [{"phone": "+919876543210"}]}],
+                    ),
+                    _webhook_payload(msg_id="wamid.wrong.pid", phone_number_id="000000000", text_body=f"VERIFY {code}"),
+                    _webhook_payload(msg_id="wamid.wrong.waba", waba_id="000000000", text_body=f"VERIFY {code}"),
+                    _webhook_payload(msg_id="wamid.non.exact", text_body=f"VERIFY {code} extra"),
+                    _webhook_payload(
+                        msg_id="wamid.contact.card",
+                        msg_type="contacts",
+                        contacts=[{"phones": [{"phone": "+919876543210"}]}],
+                    ),
+                ]
+            ):
+                r = self.client.post(
+                    "/webhook/whatsapp",
+                    content=payload_bytes,
+                    headers={"X-Hub-Signature-256": _sign(payload_bytes)},
+                )
+                self.assertEqual(r.status_code, 200, f"case {idx}: {r.text}")
+                self.assertEqual(
+                    self.client.get(f"/api/whatsapp/reverse-otp/status/{ch['id']}", headers=poll_hdr).json()["status"],
+                    "pending",
+                    f"case {idx} must stay pending",
+                )
+
+            # 5. Valid sender + exact code verifies, duplicate message replay ignored
+            ok_body = _webhook_payload(msg_id="wamid.valid.1", sender="919876543210", text_body=f"VERIFY {code}")
+            self.assertEqual(
+                self.client.post("/webhook/whatsapp", content=ok_body, headers={"X-Hub-Signature-256": _sign(ok_body)}).status_code,
+                200,
+            )
+            self.assertEqual(
+                self.client.get(f"/api/whatsapp/reverse-otp/status/{ch['id']}", headers=poll_hdr).json()["status"],
+                "verified",
+            )
+            # Replay same message_id and another message_id with same code
+            self.assertEqual(
+                self.client.post("/webhook/whatsapp", content=ok_body, headers={"X-Hub-Signature-256": _sign(ok_body)}).status_code,
+                200,
+            )
+            replay_body = _webhook_payload(msg_id="wamid.valid.replay", sender="919876543210", text_body=f"VERIFY {code}")
+            self.assertEqual(
+                self.client.post("/webhook/whatsapp", content=replay_body, headers={"X-Hub-Signature-256": _sign(replay_body)}).status_code,
+                200,
+            )
+
+            # 6. Role isolation: student claim MUST be rejected on merchant registration
+            bad_role = self.client.post(
+                "/api/auth/merchant/register",
+                json={
+                    "name": "Wrong Role Owner",
+                    "shop_name": "Wrong Role Shop",
+                    "phone": "9876543210",
+                    "phone_country_code": "IN",
+                    "email": "wrongrole@test.local",
+                    "password": "StrongPassword123",
+                    "confirm_password": "StrongPassword123",
+                    "location": "Thrissur",
+                    "accepted_terms": True,
+                    "wa_verify_id": ch["id"],
+                    "wa_claim_token": ch["claim_token"],
+                },
+            )
+            self.assertEqual(bad_role.status_code, 403, bad_role.text)
+
+            # 7. Missing proof blocked when WHATSAPP_REVERSE_OTP_REQUIRED=true
+            no_proof = self.client.post(
+                "/api/auth/student/register",
+                json={
+                    "name": "No Proof Student",
+                    "phone": "9876543210",
+                    "phone_country_code": "IN",
+                    "email": "noproof@test.local",
+                    "password": "StrongPassword123",
+                    "confirm_password": "StrongPassword123",
+                    "institution_type": "College",
+                    "location": "Thrissur",
+                    "accepted_terms": True,
+                },
+            )
+            self.assertEqual(no_proof.status_code, 403, no_proof.text)
+
+            # 8. Single-use consumption on Student registration succeeds once, fails on reuse
+            ok_stu = self.client.post(
+                "/api/auth/student/register",
+                json={
+                    "name": "Verified WA Student",
+                    "phone": "9876543210",
+                    "phone_country_code": "IN",
+                    "email": "verified_wa@test.local",
+                    "password": "StrongPassword123",
+                    "confirm_password": "StrongPassword123",
+                    "institution_type": "College",
+                    "location": "Thrissur",
+                    "accepted_terms": True,
+                    "wa_verify_id": ch["id"],
+                    "wa_claim_token": ch["claim_token"],
+                },
+            )
+            self.assertEqual(ok_stu.status_code, 200, ok_stu.text)
+            self.assertTrue(ok_stu.json()["user"]["phone_verified"])
+            reuse_stu = self.client.post(
+                "/api/auth/student/register",
+                json={
+                    "name": "Reuse Attempt",
+                    "phone": "9876543210",
+                    "phone_country_code": "IN",
+                    "email": "reuse_wa@test.local",
+                    "password": "StrongPassword123",
+                    "confirm_password": "StrongPassword123",
+                    "institution_type": "College",
+                    "location": "Thrissur",
+                    "accepted_terms": True,
+                    "wa_verify_id": ch["id"],
+                    "wa_claim_token": ch["claim_token"],
+                },
+            )
+            self.assertIn(reuse_stu.status_code, (403, 409))
+
+            # 9. Expired challenge stays expired
+            exp_r = self.client.post(
+                "/api/whatsapp/reverse-otp/start",
+                json={"role": "student", "phone": "9876543211", "country_code": "IN"},
+            )
+            self.assertEqual(exp_r.status_code, 200, exp_r.text)
+            exp_ch = exp_r.json()
+            db = self.SessionLocal()
+            try:
+                row = db.get(WhatsAppOtpChallenge, exp_ch["id"])
+                row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+                db.commit()
+            finally:
+                db.close()
+            self.assertEqual(
+                self.client.get(
+                    f"/api/whatsapp/reverse-otp/status/{exp_ch['id']}",
+                    headers={"Authorization": f"Bearer {exp_ch['poll_token']}"},
+                ).json()["status"],
+                "expired",
+            )
+
+            # 10. Rate limit triggers 429 on repeated starts for the same phone
+            statuses = [
+                self.client.post(
+                    "/api/whatsapp/reverse-otp/start",
+                    json={"role": "student", "phone": "9876543212", "country_code": "IN"},
+                ).status_code
+                for _ in range(7)
+            ]
+            self.assertIn(429, statuses, statuses)
+        finally:
+            os.environ["WHATSAPP_REVERSE_OTP_REQUIRED"] = "false"
+
 
 class TestAdvancedAdminFeatures(unittest.TestCase):
     """Pure-Python unit & static security tests for Advanced Admin Panel features."""
@@ -1797,6 +2077,190 @@ class TestSecurityRectificationSuite(unittest.TestCase):
         self.assertIn("func.lower(User.email)", cloud_src)
         self.assertIn("_check_sheet_export_permissions", admin_src)
         self.assertIn("spreadsheet_export", admin_src)
+
+
+class TestWhatsAppReverseOtp(unittest.TestCase):
+    """Pure-Python unit & static security tests for inbound-only WhatsApp Reverse OTP."""
+
+    def _load_pure_funcs(self, rel_path: str, names: tuple[str, ...]) -> dict:
+        import hashlib
+        import hmac
+        import re
+        from typing import Any
+        from urllib.parse import quote
+
+        src = _read(rel_path)
+        tree = ast.parse(src, filename=rel_path)
+        keep_nodes = []
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                if any(t in names for t in targets):
+                    keep_nodes.append(node)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                if node.target.id in names:
+                    keep_nodes.append(node)
+            elif isinstance(node, ast.FunctionDef) and node.name in names:
+                keep_nodes.append(node)
+        mod = ast.Module(body=keep_nodes, type_ignores=[])
+        ns: dict = {
+            "Any": Any,
+            "hashlib": hashlib,
+            "hmac": hmac,
+            "re": re,
+            "quote": quote,
+        }
+        exec(compile(mod, rel_path, "exec"), ns)
+        return ns
+
+    def test_e164_normalization_command_matching_and_wa_url(self):
+        ns = self._load_pure_funcs(
+            "backend/reverse_otp.py",
+            (
+                "E164_DIGITS_RE",
+                "VERIFY_COMMAND_RE",
+                "COUNTRY_OPTIONS",
+                "mask_e164_phone",
+                "normalize_meta_sender_digits",
+                "normalize_e164_phone",
+                "is_reverse_otp_command",
+                "build_reverse_otp_url",
+            ),
+        )
+        norm = ns["normalize_e164_phone"]
+        self.assertEqual(norm("9876543210", "IN"), "919876543210")
+        self.assertEqual(norm("09876543210", "IN"), "919876543210")
+        self.assertEqual(norm("+91 98765 43210", "IN"), "919876543210")
+        self.assertEqual(norm("501234567", "AE"), "971501234567")
+        self.assertEqual(norm("07700900123", "GB"), "447700900123")
+        self.assertIsNone(norm("12345", "IN"))
+        self.assertIsNone(norm("5123456789", "IN"))  # invalid Indian mobile start digit
+        self.assertIsNone(norm("abc9876543210", "IN"))
+        self.assertIsNone(norm("", "IN"))
+
+        self.assertEqual(ns["normalize_meta_sender_digits"]("+919876543210"), "919876543210")
+        self.assertIsNone(ns["normalize_meta_sender_digits"]("BSUID.12345"))
+        self.assertIsNone(ns["normalize_meta_sender_digits"](None))
+
+        code = "0123456789abcdef0123456789abcdef"
+        is_cmd = ns["is_reverse_otp_command"]
+        self.assertTrue(is_cmd(f"VERIFY {code}"))
+        self.assertTrue(is_cmd(f"  verify {code.upper()}  "))
+        self.assertFalse(is_cmd(f"VERIFY {code} extra"))
+        self.assertFalse(is_cmd(f"VERIFY {code[:-1]}"))
+        self.assertFalse(is_cmd("VERIFY " + ("z" * 32)))
+        self.assertFalse(is_cmd("Hello"))
+        self.assertFalse(is_cmd(None))
+
+        url = ns["build_reverse_otp_url"]("+91 80788 36082".replace(" ", ""), code)
+        self.assertEqual(url, f"https://wa.me/918078836082?text=VERIFY%20{code}")
+        with self.assertRaises(ValueError):
+            ns["build_reverse_otp_url"]("not-a-phone", code)
+
+        masked = ns["mask_e164_phone"]("919876543210")
+        self.assertNotIn("9876543210", masked)
+        self.assertTrue(masked.endswith("3210"))
+
+    def test_webhook_hmac_signature_and_handshake_crypto(self):
+        import hashlib
+        import hmac
+
+        ns = self._load_pure_funcs(
+            "backend/whatsapp_service.py",
+            ("verify_webhook_challenge", "verify_webhook_signature"),
+        )
+        verify_challenge = ns["verify_webhook_challenge"]
+        verify_sig = ns["verify_webhook_signature"]
+
+        self.assertEqual(verify_challenge("subscribe", "tok123", "chal_abc", "tok123"), "chal_abc")
+        self.assertIsNone(verify_challenge("subscribe", "wrong", "chal_abc", "tok123"))
+        self.assertIsNone(verify_challenge("unsubscribe", "tok123", "chal_abc", "tok123"))
+
+        raw = b'{"object":"whatsapp_business_account"}'
+        secret = "meta_app_secret_test"
+        good_sig = "sha256=" + hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+        self.assertTrue(verify_sig(raw, good_sig, secret))
+        self.assertFalse(verify_sig(raw + b" ", good_sig, secret))  # raw bytes sensitivity
+        self.assertFalse(verify_sig(raw, good_sig, "different_secret"))
+        self.assertFalse(verify_sig(raw, "sha256=deadbeef", secret))
+        self.assertFalse(verify_sig(raw, None, secret))
+
+    def test_reverse_otp_security_privacy_and_ui_invariants(self):
+        rev_src = _read("backend/reverse_otp.py")
+        wa_routes = _read("backend/routes/whatsapp.py")
+        auth_src = _read("backend/routes/auth.py")
+        models_src = _read("backend/models.py")
+        schema_src = _read("backend/schema.sql")
+        main_src = _read("backend/main.py")
+        env_ex = _read(".env.example")
+        setup_md = _read("REVERSE_OTP_SETUP.md")
+        widget_js = _read("shared/reverse_otp.js")
+        stu_html = _read("student_app/index.html")
+        stu_js = _read("student_app/js/student.js")
+        shop_html = _read("shopkeeper_app/index.html")
+        shop_js = _read("shopkeeper_app/js/shopkeeper.js")
+
+        # Zero outbound sending or auto-reply inside Reverse OTP service
+        self.assertNotIn("send_whatsapp_text", rev_src)
+        self.assertNotIn("urllib.request", rev_src)
+        self.assertNotIn("logger.", rev_src)
+        self.assertNotIn("print(", rev_src)
+        self.assertIn("secrets.token_hex(16)", rev_src)
+        self.assertIn("hmac.compare_digest", rev_src)
+        self.assertIn("poll_token_hash", rev_src)
+        self.assertIn("claim_token_hash", rev_src)
+        self.assertIn('WhatsAppOtpChallenge.status == "pending"', rev_src)
+        self.assertIn('WhatsAppOtpChallenge.status == "verified"', rev_src)
+        self.assertIn('WhatsAppOtpChallenge.role == clean_role', rev_src)
+        self.assertIn('msg.get("type") != "text"', rev_src)
+        self.assertIn('change.get("field") != "messages"', rev_src)
+        self.assertIn("expected_phone_number_id", rev_src)
+        self.assertIn("expected_waba_id", rev_src)
+        # Ensure BSUID user_id and contacts cards are never accessed as code logic
+        rev_tree = ast.parse(rev_src, filename="backend/reverse_otp.py")
+        str_consts = {n.value for n in ast.walk(rev_tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        self.assertNotIn("user_id", str_consts)
+        self.assertNotIn("contacts", str_consts)
+        self.assertNotIn("wa_id", str_consts)
+
+        # Routes: exact /webhook/whatsapp, signature before JSON parse, 1MB cap (413), no-store, distributed limiters
+        self.assertIn('@public_webhook_router.get("/webhook/whatsapp")', wa_routes)
+        self.assertIn('@public_webhook_router.post("/webhook/whatsapp")', wa_routes)
+        self.assertIn("whatsapp_public_webhook_router", main_src)
+        self.assertIn("MAX_WEBHOOK_BODY_BYTES", wa_routes)
+        self.assertIn("status_code=413", wa_routes)
+        self.assertIn("status_code=403", wa_routes)
+        self.assertIn('"Cache-Control": "no-store"', wa_routes)
+        self.assertIn("_wa_otp_ip_limiter", wa_routes)
+        self.assertIn("_wa_otp_phone_limiter", wa_routes)
+        self.assertIn("_wa_otp_poll_limiter", wa_routes)
+        self.assertIn("if is_reverse_otp_command(text):", wa_routes)
+        sig_idx = wa_routes.index("verify_webhook_signature(raw_body, sig_header, app_secret)", wa_routes.index("def public_whatsapp_webhook_receive"))
+        json_idx = wa_routes.index("json.loads(", wa_routes.index("def public_whatsapp_webhook_receive"))
+        self.assertLess(sig_idx, json_idx, "Signature check MUST happen before JSON parsing")
+
+        # Auth signup consumption, DB schema, docs & .env.example
+        self.assertEqual(auth_src.count("consume_verified_reverse_otp_challenge("), 2)
+        self.assertIn("whatsapp_otp_challenges", models_src)
+        self.assertIn("whatsapp_inbound_events", models_src)
+        self.assertIn("whatsapp_otp_challenges", schema_src)
+        self.assertIn("whatsapp_inbound_events", schema_src)
+        self.assertIn("WHATSAPP_WABA_ID=", env_ex)
+        self.assertIn("WHATSAPP_REVERSE_OTP_REQUIRED=false", env_ex)
+        self.assertIn("BSUID", setup_md)
+        self.assertIn("Live Meta Tests Still Required", setup_md)
+
+        # Student & Merchant UI integration (CSP-safe: no innerHTML, no inline handlers)
+        self.assertNotIn("innerHTML", widget_js)
+        self.assertIn("Authorization", widget_js)
+        self.assertIn("Bearer ", widget_js)
+        self.assertIn("3000", widget_js)
+        self.assertIn('id="studentReverseOtpBox"', stu_html)
+        self.assertIn("/shared/reverse_otp.js", stu_html)
+        self.assertIn("wa_claim_token", stu_js)
+        self.assertIn('id="merchantReverseOtpBox"', shop_html)
+        self.assertIn("/shared/reverse_otp.js", shop_html)
+        self.assertIn("wa_claim_token", shop_js)
 
 
 if __name__ == "__main__":
