@@ -447,6 +447,73 @@ def is_origin_allowed(origin: str | None, extra_csv: str | None = None) -> bool:
     return host in ("localhost", "127.0.0.1")
 
 
+def _normalize_host_header(raw_host: str | None, scheme: str) -> str | None:
+    if not raw_host:
+        return None
+    cleaned = raw_host.strip().lower()
+    if not cleaned or any(ch in cleaned for ch in (" ", "\t", "\r", "\n", ",", "/", "\\", "@", "?", "#")):
+        return None
+    try:
+        parsed = urlparse(f"{scheme}://{cleaned}")
+    except Exception:
+        return None
+    if not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+        return None
+    hostname = parsed.hostname.lower()
+    if ":" in hostname and not hostname.startswith("["):
+        hostname = f"[{hostname}]"
+    port = parsed.port
+    if port is None or (scheme == "https" and port == 443) or (scheme == "http" and port == 80):
+        return hostname
+    return f"{hostname}:{port}"
+
+
+def is_same_origin_request(
+    origin: str | None,
+    request_host: str | None,
+    request_scheme: str | None = None,
+    sec_fetch_site: str | None = None,
+) -> bool:
+    """Strictly verify that a browser Origin header matches this server's own Host and scheme."""
+    if not origin or not request_host:
+        return False
+    if sec_fetch_site and sec_fetch_site.strip().lower() == "cross-site":
+        return False
+
+    raw_origin = origin.strip()
+    if not raw_origin or raw_origin.lower() == "null":
+        return False
+    try:
+        parsed = urlparse(raw_origin)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        return False
+
+    origin_scheme = parsed.scheme.lower()
+    if is_production():
+        if origin_scheme != "https":
+            return False
+    elif request_scheme and origin_scheme != request_scheme.strip().lower():
+        return False
+
+    origin_host = parsed.hostname.lower()
+    if ":" in origin_host and not origin_host.startswith("["):
+        origin_host = f"[{origin_host}]"
+    port = parsed.port
+    if port is None or (origin_scheme == "https" and port == 443) or (origin_scheme == "http" and port == 80):
+        origin_netloc = origin_host
+    else:
+        origin_netloc = f"{origin_host}:{port}"
+
+    expected_host = _normalize_host_header(request_host, origin_scheme)
+    if not expected_host:
+        return False
+    return origin_netloc == expected_host
+
+
 def compute_annual_window(now: datetime | None = None) -> tuple[datetime, datetime]:
     start = now or datetime.now(timezone.utc)
     return start, start + timedelta(days=ANNUAL_SUBSCRIPTION_DAYS)

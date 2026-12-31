@@ -51,6 +51,7 @@ from backend.config import (  # noqa: E402
     is_manual_payment_mode,
     is_origin_allowed,
     is_production,
+    is_same_origin_request,
     validate_production_config,
 )
 from backend.database import SessionLocal, get_db, init_db  # noqa: E402
@@ -182,7 +183,13 @@ async def security_headers_middleware(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
         # Defense-in-depth CSRF / cross-origin mutation guard (exempt server-to-server webhooks with no Origin header).
-        if origin and not is_origin_allowed(origin):
+        same_origin_ok = is_same_origin_request(
+            origin,
+            request.headers.get("host"),
+            request.url.scheme,
+            request.headers.get("sec-fetch-site"),
+        )
+        if origin and not is_origin_allowed(origin) and not same_origin_ok:
             return JSONResponse(
                 status_code=403,
                 content={"detail": "Cross-origin request denied by security policy."},

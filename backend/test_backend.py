@@ -88,6 +88,36 @@ class TestProductionConfigAndCrypto(unittest.TestCase):
         self.assertIn("ENCRYPTION_KEY", str(ctx.exception))
         self.assertIn("Cloudflare R2", str(ctx.exception))
 
+    def test_same_origin_request_validation_in_production(self):
+        from backend import config as cfg
+
+        os.environ["APP_ENV"] = "production"
+        os.environ["ALLOWED_ORIGINS"] = ""
+        # Genuine same-origin HTTPS request succeeds even behind HTTP-terminating proxy
+        self.assertTrue(
+            cfg.is_same_origin_request(
+                "https://pocketshift.onrender.com",
+                "pocketshift.onrender.com",
+                "http",
+                "same-origin",
+            )
+        )
+        self.assertTrue(
+            cfg.is_same_origin_request(
+                "https://pocketshift.onrender.com:443",
+                "pocketshift.onrender.com",
+                "https",
+                None,
+            )
+        )
+        # Cross-origin, HTTP downgrade, subdomain suffix spoof, null, and cross-site Fetch Metadata fail closed
+        self.assertFalse(cfg.is_same_origin_request("https://evil.com", "pocketshift.onrender.com", "https", "same-origin"))
+        self.assertFalse(cfg.is_same_origin_request("https://pocketshift.onrender.com.evil.com", "pocketshift.onrender.com", "https", None))
+        self.assertFalse(cfg.is_same_origin_request("http://pocketshift.onrender.com", "pocketshift.onrender.com", "http", None))
+        self.assertFalse(cfg.is_same_origin_request("null", "pocketshift.onrender.com", "https", None))
+        self.assertFalse(cfg.is_same_origin_request("https://pocketshift.onrender.com", "pocketshift.onrender.com", "https", "cross-site"))
+        self.assertFalse(cfg.is_same_origin_request("https://pocketshift.onrender.com@evil.com", "pocketshift.onrender.com", "https", None))
+
     def test_security_refuses_file_fallback_in_production(self):
         # Verify security module uses HMAC/TOTP & refuses weak SECRET_KEY (<40 chars) in prod
         src = _read("backend/security.py")
