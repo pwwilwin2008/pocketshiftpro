@@ -38,6 +38,7 @@ from backend.config import (
     VALID_ADMIN_TEAM_ROLES,
     get_data_dir,
     has_admin_permission,
+    is_admin_strict_mode,
     is_manual_payment_mode,
     is_production,
     mask_email as mask_email_hint,
@@ -163,22 +164,30 @@ def _resolve_configured_owner_phone(settings: AdminSettings) -> str:
     return normalize_admin_phone(settings.owner_phone or "")
 
 
-def _resolve_owner_totp_secret(settings: AdminSettings) -> str:
+def _resolve_owner_totp_state(settings: AdminSettings) -> tuple[str, bool, bool]:
+    """Return (secret, is_enabled_or_env, decrypt_failed). Never silently disable 2FA on decrypt error."""
     env_secret = (os.environ.get("ADMIN_OWNER_TOTP_SECRET") or "").strip().replace(" ", "").upper()
     if env_secret:
-        return env_secret
-    if settings.owner_totp_enabled and settings.owner_totp_secret_enc:
-        dec = decrypt_sensitive_value(settings.owner_totp_secret_enc)
-        if dec:
-            return dec.strip().upper()
-    return ""
+        return env_secret, True, False
+    if bool(settings.owner_totp_enabled):
+        if settings.owner_totp_secret_enc:
+            dec = decrypt_sensitive_value(settings.owner_totp_secret_enc)
+            if dec and dec.strip():
+                return dec.strip().upper(), True, False
+        return "", True, True
+    return "", False, False
+
+
+def _resolve_owner_totp_secret(settings: AdminSettings) -> str:
+    secret, _enabled, _decrypt_failed = _resolve_owner_totp_state(settings)
+    return secret
 
 
 def _verify_owner_passcode(settings: AdminSettings, passcode: str) -> dict[str, Any]:
     env_pass = (os.environ.get("ADMIN_PASSCODE") or "").strip()
     if env_pass:
         return {"ok": hmac.compare_digest(passcode.encode("utf-8"), env_pass.encode("utf-8"))}
-    if not is_production() and settings.passcode_hash:
+    if not is_admin_strict_mode() and settings.passcode_hash:
         return {"ok": verify_password(passcode, settings.passcode_hash)}
     return {"ok": False, "notConfigured": True}
 
@@ -736,10 +745,12 @@ def _build_admin_overview_payload(
     free_admin_passes = sum(1 for u in users if u["subscription_waived_by_admin"])
     open_safety_count = sum(1 for sr in safety_reports if sr["status"] == "open")
 
+    _ov_totp_secret, _ov_totp_enabled, _ov_totp_decrypt_failed = _resolve_owner_totp_state(settings)
     return {
         "date_filter": {"from": from_date, "to": to_date},
         "manual_payment_mode": is_manual_payment_mode(),
-        "owner_totp_enabled": bool(_resolve_owner_totp_secret(settings)),
+        "owner_totp_enabled": bool(_ov_totp_enabled),
+        "owner_totp_decrypt_error": bool(_ov_totp_decrypt_failed),
         "summary": {
             "total_users": len(users),
             "total_students": total_students,
@@ -1057,7 +1068,8 @@ def admin_auth_status(db: Session = Depends(get_db)) -> dict[str, Any]:
     env_passcode_set = bool((os.environ.get("ADMIN_PASSCODE") or "").strip())
     claimed = bool(settings.passcode_hash)
     owner_phone = _resolve_configured_owner_phone(settings)
-    totp_configured = bool(_resolve_owner_totp_secret(settings))
+    totp_secret, totp_enabled, totp_decrypt_failed = _resolve_owner_totp_state(settings)
+    strict_mode = is_admin_strict_mode()
     active_team_count = (
         db.scalar(
             select(func.count())
@@ -1071,10 +1083,13 @@ def admin_auth_status(db: Session = Depends(get_db)) -> dict[str, Any]:
         "owner_phone_configured": bool(owner_phone),
         "owner_phone_hint": mask_phone_hint(owner_phone) if owner_phone else None,
         "requires_second_factor": True,
-        "owner_totp_configured": totp_configured,
+        "owner_totp_configured": bool(totp_secret or totp_enabled),
+        "owner_totp_required": bool(totp_secret or totp_enabled or strict_mode),
+        "owner_totp_decrypt_error": bool(totp_decrypt_failed),
+        "admin_strict_mode": strict_mode,
         "firebase_google_enabled": True,
-        "passcode_configured": env_passcode_set or (not is_production() and claimed),
-        "can_claim_first_run_passcode": (not is_production()) and (not env_passcode_set) and (not claimed),
+        "passcode_configured": env_passcode_set or (not strict_mode and claimed),
+        "can_claim_first_run_passcode": (not strict_mode) and (not env_passcode_set) and (not claimed),
         "team_members_count": int(active_team_count),
         "token_lifetime_hours": ADMIN_JWT_EXPIRE_SECONDS // 3600,
     }
@@ -1115,15 +1130,25 @@ async def admin_firebase_login(
     owner_email = resolve_configured_owner_email()
     settings = get_or_init_admin_settings(db)
 
-    if owner_email and email == owner_email:
+    strict_mode = is_admin_strict_mode()
+    if owner_email and hmac.compare_digest(email.encode("utf-8"), owner_email.encode("utf-8")):
         pass_check = _verify_owner_passcode(settings, passcode)
         configured_phone = _resolve_configured_owner_phone(settings)
-        if not pass_check["ok"] or (configured_phone and configured_phone != phone):
+        phone_ok = bool(configured_phone) and hmac.compare_digest(
+            phone.encode("utf-8"), configured_phone.encode("utf-8")
+        )
+        if not pass_check["ok"] or (configured_phone and not phone_ok):
             _record_admin_login_failure(db, email, ip)
             raise HTTPException(
                 status_code=403, detail="Invalid Admin Email, Phone Number, or Password."
             )
-        if not configured_phone and not is_production():
+        if not configured_phone:
+            if strict_mode:
+                _record_admin_login_failure(db, email, ip)
+                raise HTTPException(
+                    status_code=403,
+                    detail="Owner Admin Phone Number is not configured. Set ADMIN_OWNER_PHONE in environment variables.",
+                )
             settings.owner_phone = phone
             db.commit()
         _clear_admin_login_lockout(db, email)
@@ -1180,7 +1205,7 @@ async def admin_claim_passcode(
     request: Request, db: Session = Depends(get_db)
 ) -> dict[str, Any]:
     """Removed in production. In local dev only, allows setting an initial local passcode."""
-    if is_production():
+    if is_admin_strict_mode():
         raise HTTPException(
             status_code=404,
             detail="First-run passcode claim is permanently disabled in production. Set ADMIN_PASSCODE and ADMIN_OWNER_EMAIL in environment variables.",
@@ -1257,7 +1282,8 @@ async def admin_passcode_login(
     owner_email = resolve_configured_owner_email()
     settings = get_or_init_admin_settings(db)
 
-    if owner_email and email == owner_email:
+    strict_mode = is_admin_strict_mode()
+    if owner_email and hmac.compare_digest(email.encode("utf-8"), owner_email.encode("utf-8")):
         pass_check = _verify_owner_passcode(settings, passcode)
         if pass_check.get("notConfigured"):
             raise HTTPException(
@@ -1277,26 +1303,43 @@ async def admin_passcode_login(
                 raise HTTPException(
                     status_code=403, detail="Invalid Admin Email, Phone Number, or Password."
                 )
-        elif not is_production():
+        elif strict_mode:
+            _record_admin_login_failure(db, email, ip)
+            raise HTTPException(
+                status_code=403,
+                detail="Owner Admin Phone Number is not configured. Set ADMIN_OWNER_PHONE in environment variables.",
+            )
+        else:
             settings.owner_phone = phone
             db.commit()
 
-        # Real second factor (TOTP) required for owner password login in production
-        # (or whenever TOTP is configured in any environment).
-        totp_secret = _resolve_owner_totp_secret(settings)
+        # Real second factor (TOTP) required for owner password login in production / Vercel
+        # (or whenever TOTP is enabled in any environment). Always fails closed on decrypt error.
+        totp_secret, _totp_enabled, totp_decrypt_failed = _resolve_owner_totp_state(settings)
+        if totp_decrypt_failed:
+            _record_admin_login_failure(db, email, ip)
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Owner 2FA is enabled, but the stored Authenticator secret cannot be decrypted. "
+                    "Restore the original ENCRYPTION_KEY or set ADMIN_OWNER_TOTP_SECRET in environment variables."
+                ),
+            )
         if totp_secret:
-            if not totp_code or not verify_totp_code(totp_secret, totp_code):
+            if not totp_code or not re.fullmatch(r"\d{6}", totp_code) or not verify_totp_code(totp_secret, totp_code):
                 _record_admin_login_failure(db, email, ip)
                 raise HTTPException(
                     status_code=403,
                     detail="Invalid or missing 6-digit Authenticator (TOTP) code.",
                 )
-        elif is_production():
+        elif strict_mode:
+            _record_admin_login_failure(db, email, ip)
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    "Owner password login requires a real second factor in production. "
-                    "Sign in with Google Sign-In (/firebase-login) or set ADMIN_OWNER_TOTP_SECRET and enter your 6-digit Authenticator code."
+                    "Owner password login strictly requires a 6-digit Authenticator (2FA) code. "
+                    "Set ADMIN_OWNER_TOTP_SECRET in environment variables and enter your 6-digit code, "
+                    "or sign in with verified Google Sign-In (/firebase-login)."
                 ),
             )
 
@@ -1329,10 +1372,11 @@ async def admin_passcode_login(
             func.lower(AdminTeamMember.email) == email, AdminTeamMember.active.is_(True)
         )
     )
+    member_phone_norm = normalize_admin_phone(member.phone) if (member and member.phone) else ""
     if (
         not member
-        or not member.phone
-        or normalize_admin_phone(member.phone) != phone
+        or not member_phone_norm
+        or not hmac.compare_digest(phone.encode("utf-8"), member_phone_norm.encode("utf-8"))
         or not member.passcode_hash
         or not verify_password(passcode, member.passcode_hash)
     ):
@@ -1852,7 +1896,13 @@ def _verify_owner_reauth(
     if not pass_check.get("ok"):
         _record_admin_login_failure(db, admin["email"], ip)
         raise HTTPException(status_code=403, detail="Invalid administrator password. Support session denied.")
-    totp_secret = _resolve_owner_totp_secret(settings)
+    totp_secret, _totp_enabled, totp_decrypt_failed = _resolve_owner_totp_state(settings)
+    if totp_decrypt_failed:
+        _record_admin_login_failure(db, admin["email"], ip)
+        raise HTTPException(
+            status_code=403,
+            detail="Owner 2FA secret cannot be decrypted. Restore ENCRYPTION_KEY or set ADMIN_OWNER_TOTP_SECRET.",
+        )
     if totp_secret:
         if not verify_totp_code(totp_secret, totp_code):
             _record_admin_login_failure(db, admin["email"], ip)

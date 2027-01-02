@@ -257,6 +257,42 @@ class TestSecurityInvariantsStaticAudit(unittest.TestCase):
         # No plaintext original_number returned in admin overview or CSV
         self.assertNotIn('"original_number":', src)
 
+    def test_admin_strict_mode_and_fail_closed_2fa_invariants(self):
+        from backend import config as cfg
+
+        saved = {k: os.environ.get(k) for k in ("APP_ENV", "PYTHON_ENV", "NODE_ENV", "VERCEL_ENV", "VERCEL", "ADMIN_STRICT_2FA")}
+        try:
+            for k in saved:
+                os.environ.pop(k, None)
+            self.assertFalse(cfg.is_admin_strict_mode())
+            os.environ["VERCEL"] = "1"
+            self.assertTrue(cfg.is_admin_strict_mode())
+            os.environ.pop("VERCEL", None)
+            os.environ["VERCEL_ENV"] = "production"
+            self.assertTrue(cfg.is_admin_strict_mode())
+        finally:
+            for k, val in saved.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+
+        admin_py = _read("backend/routes/admin.py")
+        self.assertIn("def _resolve_owner_totp_state(", admin_py)
+        self.assertIn("if totp_decrypt_failed:", admin_py)
+        self.assertIn("if is_admin_strict_mode():", admin_py)
+        self.assertIn("hmac.compare_digest(email.encode", admin_py)
+        self.assertIn("hmac.compare_digest(phone.encode", admin_py)
+
+        admin_js = _read("admin_app/js/admin.js")
+        self.assertIn("ownerTotpRequired", admin_js)
+        self.assertIn("ownerTotpDecryptError", admin_js)
+        self.assertIn("!/^\\d{6}$/.test(totp_code)", admin_js)
+        self.assertIn('await loadOverview(false, { throwOnError: true });', admin_js)
+        verify_idx = admin_js.index("await loadOverview(false, { throwOnError: true });", admin_js.index("async function submitAdminLogin()"))
+        show_idx = admin_js.index("showDashboard(resp.owner_email, resp.admin_role);", admin_js.index("async function submitAdminLogin()"))
+        self.assertLess(verify_idx, show_idx, "Overview MUST succeed before showing Admin Dashboard")
+
     def test_auth_google_bypass_closed_and_delete_account_present(self):
         src = _read("backend/routes/auth.py")
         self.assertIn("verify_google_id_token_via_rest", src)
@@ -1529,6 +1565,158 @@ class TestPocketShiftFastApiIntegration(unittest.TestCase):
             self.assertIn(429, statuses, statuses)
         finally:
             os.environ["WHATSAPP_REVERSE_OTP_REQUIRED"] = "false"
+
+    def test_07_admin_4factor_strict_login_and_fail_closed_totp(self):
+        from backend.database import SessionLocal
+        from backend.models import AdminLoginLockout, AdminSettings
+        from backend.security import generate_totp_code, generate_totp_secret
+
+        secret = generate_totp_secret()
+        orig_vercel = os.environ.get("VERCEL")
+        orig_totp = os.environ.get("ADMIN_OWNER_TOTP_SECRET")
+        orig_phone = os.environ.get("ADMIN_OWNER_PHONE")
+        try:
+            def _clear_lockout():
+                with SessionLocal() as db:
+                    row = db.get(AdminLoginLockout, "admin:owner@pocketshift.test")
+                    if row:
+                        db.delete(row)
+                        db.commit()
+
+            os.environ["VERCEL"] = "1"
+            os.environ["ADMIN_OWNER_TOTP_SECRET"] = secret
+            os.environ["ADMIN_OWNER_PHONE"] = "9876543210"
+            _clear_lockout()
+
+            # 1. Wrong email -> 403
+            r = self.client.post(
+                "/api/admin/passcode-login",
+                json={
+                    "owner_email": "wrong@pocketshift.test",
+                    "owner_phone": "9876543210",
+                    "passcode": "OwnerStrongPass123!",
+                    "totp_code": generate_totp_code(secret),
+                },
+            )
+            self.assertEqual(r.status_code, 403, r.text)
+
+            # 2. Wrong phone -> 403
+            r = self.client.post(
+                "/api/admin/passcode-login",
+                json={
+                    "owner_email": "owner@pocketshift.test",
+                    "owner_phone": "9999999999",
+                    "passcode": "OwnerStrongPass123!",
+                    "totp_code": generate_totp_code(secret),
+                },
+            )
+            self.assertEqual(r.status_code, 403, r.text)
+
+            # 3. Wrong password -> 403
+            r = self.client.post(
+                "/api/admin/passcode-login",
+                json={
+                    "owner_email": "owner@pocketshift.test",
+                    "owner_phone": "9876543210",
+                    "passcode": "WrongPassword123!",
+                    "totp_code": generate_totp_code(secret),
+                },
+            )
+            self.assertEqual(r.status_code, 403, r.text)
+
+            # 4. Missing TOTP -> 403
+            r = self.client.post(
+                "/api/admin/passcode-login",
+                json={
+                    "owner_email": "owner@pocketshift.test",
+                    "owner_phone": "9876543210",
+                    "passcode": "OwnerStrongPass123!",
+                    "totp_code": "",
+                },
+            )
+            self.assertEqual(r.status_code, 403, r.text)
+
+            # 5. Wrong TOTP -> 403
+            _clear_lockout()
+            r = self.client.post(
+                "/api/admin/passcode-login",
+                json={
+                    "owner_email": "owner@pocketshift.test",
+                    "owner_phone": "9876543210",
+                    "passcode": "OwnerStrongPass123!",
+                    "totp_code": "000000" if generate_totp_code(secret) != "000000" else "111111",
+                },
+            )
+            self.assertEqual(r.status_code, 403, r.text)
+
+            # 6. Valid 4-factor login -> 200
+            r = self.client.post(
+                "/api/admin/passcode-login",
+                json={
+                    "owner_email": "owner@pocketshift.test",
+                    "owner_phone": "9876543210",
+                    "passcode": "OwnerStrongPass123!",
+                    "totp_code": generate_totp_code(secret),
+                },
+            )
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["auth_mode"], "owner_totp_2fa_verified")
+
+            # 7. Unconfigured TOTP in Vercel strict mode -> 403 (never bypasses)
+            os.environ.pop("ADMIN_OWNER_TOTP_SECRET", None)
+            _clear_lockout()
+            r = self.client.post(
+                "/api/admin/passcode-login",
+                json={
+                    "owner_email": "owner@pocketshift.test",
+                    "owner_phone": "9876543210",
+                    "passcode": "OwnerStrongPass123!",
+                    "totp_code": "",
+                },
+            )
+            self.assertEqual(r.status_code, 403, r.text)
+
+            # 8. Corrupted/undecryptable DB TOTP secret -> 403 even outside Vercel strict mode
+            os.environ.pop("VERCEL", None)
+            with SessionLocal() as db:
+                st = db.get(AdminSettings, 1)
+                orig_enabled = bool(st.owner_totp_enabled)
+                orig_enc = st.owner_totp_secret_enc
+                st.owner_totp_enabled = True
+                st.owner_totp_secret_enc = "enc3$bad$corrupt"
+                db.commit()
+            try:
+                _clear_lockout()
+                r = self.client.post(
+                    "/api/admin/passcode-login",
+                    json={
+                        "owner_email": "owner@pocketshift.test",
+                        "owner_phone": "9876543210",
+                        "passcode": "OwnerStrongPass123!",
+                        "totp_code": "123456",
+                    },
+                )
+                self.assertEqual(r.status_code, 403, r.text)
+            finally:
+                with SessionLocal() as db:
+                    st = db.get(AdminSettings, 1)
+                    st.owner_totp_enabled = orig_enabled
+                    st.owner_totp_secret_enc = orig_enc
+                    db.commit()
+                _clear_lockout()
+        finally:
+            if orig_vercel is None:
+                os.environ.pop("VERCEL", None)
+            else:
+                os.environ["VERCEL"] = orig_vercel
+            if orig_totp is None:
+                os.environ.pop("ADMIN_OWNER_TOTP_SECRET", None)
+            else:
+                os.environ["ADMIN_OWNER_TOTP_SECRET"] = orig_totp
+            if orig_phone is None:
+                os.environ.pop("ADMIN_OWNER_PHONE", None)
+            else:
+                os.environ["ADMIN_OWNER_PHONE"] = orig_phone
 
 
 class TestAdvancedAdminFeatures(unittest.TestCase):

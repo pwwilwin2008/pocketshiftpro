@@ -202,6 +202,16 @@ def is_production() -> bool:
     )
 
 
+def is_admin_strict_mode() -> bool:
+    """Enforce fail-closed Admin Panel authentication in production and Vercel deployments."""
+    return (
+        is_production()
+        or os.environ.get("VERCEL_ENV", "").strip().lower() == "production"
+        or os.environ.get("VERCEL", "").strip() == "1"
+        or os.environ.get("ADMIN_STRICT_2FA", "").strip().lower() in ("1", "true", "yes")
+    )
+
+
 def is_manual_payment_mode() -> bool:
     """True when Razorpay keys are not configured (manual UPI review mode)."""
     key_id = os.environ.get("RAZORPAY_KEY_ID", "").strip()

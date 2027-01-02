@@ -15,6 +15,9 @@
   let currentAdminRole = "owner";
   let currentAdminEmail = "";
   let ownerTotpEnabled = false;
+  let ownerTotpRequired = false;
+  let ownerTotpDecryptError = false;
+  let teamMembersCount = 0;
   let pendingSupportPayload = null;
   let canClaimFirstRunPasscode = false;
   let proofBlobUrls = [];
@@ -525,32 +528,72 @@
   }
 
   async function loadAuthStatus() {
+    const errNotice = document.getElementById("adminAuthErrorNotice");
+    if (errNotice) {
+      errNotice.classList.add("hidden");
+      errNotice.textContent = "";
+    }
     try {
       const status = await apiFetch("/api/admin/auth-status");
       const emailHintEl = document.getElementById("ownerEmailHint");
       const phoneHintEl = document.getElementById("ownerPhoneHint");
+      const totpLabelEl = document.getElementById("adminTotpLabel");
+      const totpInputEl = document.getElementById("adminTotpInput");
       if (emailHintEl) emailHintEl.textContent = status.owner_hint || "owner@***";
       if (phoneHintEl) {
-        phoneHintEl.textContent = status.owner_phone_hint || "Bind your 10-digit phone on sign-in";
+        phoneHintEl.textContent = status.owner_phone_hint || "Not configured (ADMIN_OWNER_PHONE required)";
       }
-      canClaimFirstRunPasscode = Boolean(status.can_claim_first_run_passcode);
+      teamMembersCount = Number(status.team_members_count || 0);
+      ownerTotpRequired = Boolean(status.owner_totp_configured || status.owner_totp_required || status.admin_strict_mode);
+      ownerTotpDecryptError = Boolean(status.owner_totp_decrypt_error);
+      canClaimFirstRunPasscode = Boolean(status.can_claim_first_run_passcode && !status.admin_strict_mode);
+
+      if (totpLabelEl) {
+        totpLabelEl.textContent = ownerTotpRequired
+          ? "Owner 2FA Authenticator Code (6-Digit TOTP) *"
+          : "Owner 2FA Authenticator Code (6-Digit TOTP)";
+      }
+      if (totpInputEl) {
+        totpInputEl.required = ownerTotpRequired && teamMembersCount === 0;
+        totpInputEl.placeholder = ownerTotpRequired
+          ? "Enter 6-digit code from Google Authenticator / Authy"
+          : "6-digit code from Google Authenticator / Authy (if enabled)";
+      }
+
+      if (ownerTotpDecryptError && errNotice) {
+        errNotice.textContent =
+          "Owner 2FA is enabled, but the saved Authenticator secret cannot be decrypted. Restore the original ENCRYPTION_KEY or set ADMIN_OWNER_TOTP_SECRET in server environment variables.";
+        errNotice.classList.remove("hidden");
+      }
+
       if (canClaimFirstRunPasscode) {
         document.getElementById("passcodeModeEyebrow").textContent = "First-Run 3-Credential Setup";
         document.getElementById("passcodeModeTitle").textContent = "Set Admin Email, Phone & Password";
         document.getElementById("passcodeModeDesc").textContent =
-          "First-time setup: bind your authorized Owner Email, 10-digit Admin Phone Number, and a strong Password (min 10 chars with letters & numbers).";
+          "First-time local setup: bind your authorized Owner Email, 10-digit Admin Phone Number, and a strong Password (min 12 chars with letters & numbers).";
         document.getElementById("adminPasscodeSubmitBtn").textContent =
           "Lock Admin Credentials & Unlock";
+      } else if (ownerTotpRequired) {
+        document.getElementById("passcodeModeEyebrow").textContent = "Strict 4-Credential Admin Gate";
+        document.getElementById("passcodeModeTitle").textContent = "Sign In with Admin Email, Phone, Password & 2FA";
+        document.getElementById("passcodeModeDesc").textContent = status.owner_phone_configured
+          ? "Enter your authorized Admin Email, 10-digit Admin Phone Number, Private Password, and 6-digit Authenticator (2FA) Code."
+          : "Set ADMIN_OWNER_PHONE and ADMIN_OWNER_TOTP_SECRET in environment variables before unlocking.";
+        document.getElementById("adminPasscodeSubmitBtn").textContent =
+          "Verify & Unlock Admin Panel";
       } else {
         document.getElementById("passcodeModeEyebrow").textContent = "Strict 3-Credential Admin Gate";
         document.getElementById("passcodeModeTitle").textContent = "Sign In with Admin Email, Phone & Password";
         document.getElementById("passcodeModeDesc").textContent = status.owner_phone_configured
           ? "Enter your authorized Admin Email, 10-digit Admin Phone Number, and Private Password to enter."
-          : "Enter your authorized Admin Email, your 10-digit Admin Phone Number (to lock it permanently), and your Private Password.";
+          : "Enter your authorized Admin Email, your 10-digit Admin Phone Number, and your Private Password.";
         document.getElementById("adminPasscodeSubmitBtn").textContent =
           "Verify & Unlock Admin Panel";
       }
-    } catch {}
+    } catch {
+      canClaimFirstRunPasscode = false;
+      ownerTotpRequired = true;
+    }
   }
 
   // --- BUILD ALL 6 INDIVIDUAL SPREADSHEETS FOR STACKED ONE-BY-ONE VIEW ---
@@ -1481,6 +1524,11 @@
       const data = await apiFetch(`/api/admin/overview${buildDateQueryString()}`, {
         headers: authHeaders(),
       });
+      if (!data || typeof data !== "object" || !data.summary || typeof data.summary !== "object") {
+        const shapeErr = new Error("Invalid Admin Panel overview response.");
+        shapeErr.status = 401;
+        throw shapeErr;
+      }
       overviewData = data;
       lastOverviewLoadedAt = Date.now();
       if (data.admin_role) currentAdminRole = data.admin_role;
@@ -1900,30 +1948,71 @@
     window.psWirePasswordToggles();
     await loadAuthStatus();
 
-    // Strict Admin Gate: Admin Email + Admin Phone + Admin Password (+ Owner 2FA TOTP when enabled)
+    // Strict Admin Gate: Admin Email + 10-digit Admin Phone + Admin Password + 6-digit Owner 2FA TOTP
     async function submitAdminLogin() {
+      const errNotice = document.getElementById("adminAuthErrorNotice");
+      const showGateErr = (msg) => {
+        if (errNotice) {
+          errNotice.textContent = msg;
+          errNotice.classList.remove("hidden");
+        }
+        window.psToast(msg, "error");
+      };
+      if (errNotice) {
+        errNotice.classList.add("hidden");
+        errNotice.textContent = "";
+      }
+
       const owner_email = (document.getElementById("adminEmailInput")?.value || "").trim();
-      const owner_phone = (document.getElementById("adminPhoneInput")?.value || "").trim();
+      const owner_phone_raw = (document.getElementById("adminPhoneInput")?.value || "").trim();
+      const owner_phone_digits = owner_phone_raw.replace(/\D/g, "");
+      const owner_phone_norm =
+        owner_phone_digits.length === 12 && owner_phone_digits.startsWith("91")
+          ? owner_phone_digits.slice(2)
+          : owner_phone_digits.length === 11 && owner_phone_digits.startsWith("0")
+            ? owner_phone_digits.slice(1)
+            : owner_phone_digits;
       const passcode = document.getElementById("adminPasscodeInput")?.value || "";
-      const totp_code = (document.getElementById("adminTotpInput")?.value || "").trim();
-      if (!owner_email || !owner_phone || !passcode) {
-        window.psToast(
-          "Enter your authorized Admin Email, 10-digit Admin Phone Number, and Private Password.",
-          "warning"
+      const totp_code = (document.getElementById("adminTotpInput")?.value || "").replace(/\s+/g, "");
+
+      if (!owner_email || !owner_email.includes("@") || owner_phone_norm.length !== 10 || !passcode) {
+        showGateErr(
+          "Enter your authorized Admin Email, valid 10-digit Admin Phone Number, and Private Password."
         );
         return;
       }
+      if (totp_code && !/^\d{6}$/.test(totp_code)) {
+        showGateErr("Owner 2FA Authenticator code must be exactly 6 digits.");
+        return;
+      }
+      if (ownerTotpRequired && !canClaimFirstRunPasscode && teamMembersCount === 0 && !/^\d{6}$/.test(totp_code)) {
+        showGateErr("Enter your 6-digit Owner 2FA Authenticator (TOTP) code to unlock the Admin Panel.");
+        return;
+      }
+
       const endpoint = canClaimFirstRunPasscode
         ? "/api/admin/claim-passcode"
         : "/api/admin/passcode-login";
+      const submitBtn = document.getElementById("adminPasscodeSubmitBtn");
+      if (submitBtn) submitBtn.disabled = true;
       try {
         const resp = await apiFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ owner_email, owner_phone, passcode, totp_code }),
+          body: JSON.stringify({
+            owner_email,
+            owner_phone: owner_phone_norm,
+            passcode,
+            totp_code,
+          }),
         });
+        if (!resp || typeof resp.admin_token !== "string" || resp.admin_token.trim().length < 20) {
+          throw new Error("Server did not issue a valid Admin session token.");
+        }
         adminToken = resp.admin_token;
         sessionStorage.setItem(ADMIN_TOKEN_KEY, adminToken);
+        // Strictly verify the issued token against /api/admin/overview BEFORE unlocking the dashboard UI.
+        await loadOverview(false, { throwOnError: true });
         document.getElementById("adminPasscodeInput").value = "";
         if (document.getElementById("adminTotpInput")) {
           document.getElementById("adminTotpInput").value = "";
@@ -1931,9 +2020,14 @@
         canClaimFirstRunPasscode = false;
         showDashboard(resp.owner_email, resp.admin_role);
         window.psToast(resp.message || "Private Admin Panel unlocked.", "success");
-        await loadOverview();
       } catch (err) {
-        window.psToast(err.message, "error");
+        sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+        adminToken = "";
+        overviewData = null;
+        showAuthGate();
+        showGateErr(err?.message || "Invalid Admin credentials.");
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     }
 

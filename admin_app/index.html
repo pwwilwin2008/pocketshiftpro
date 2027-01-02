@@ -56,30 +56,32 @@
       </div>
 
       <div class="panel">
-        <span class="eyebrow" id="passcodeModeEyebrow">Strict 3-Credential Admin Gate</span>
-        <h2 id="passcodeModeTitle" style="font-size:1.4rem; margin:6px 0 8px;">Sign In with Admin Email, Phone &amp; Password</h2>
+        <span class="eyebrow" id="passcodeModeEyebrow">Strict 4-Credential Admin Gate</span>
+        <h2 id="passcodeModeTitle" style="font-size:1.4rem; margin:6px 0 8px;">Sign In with Admin Email, Phone, Password &amp; 2FA</h2>
         <p id="passcodeModeDesc" style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:16px;">
-          Entry inside the Admin Panel is strictly locked to verified Admin Email, 10-digit Admin Phone Number, and Private Admin Password.
+          Entry inside the Admin Panel is strictly locked to verified Admin Email, 10-digit Admin Phone Number, Private Admin Password, and Owner 6-digit Authenticator Code (2FA).
         </p>
+
+        <div id="adminAuthErrorNotice" class="notice notice-danger hidden" style="margin-bottom:14px; font-size:0.82rem;"></div>
 
         <div class="form-group">
           <label for="adminEmailInput">Authorized Admin Email *</label>
-          <input id="adminEmailInput" type="email" placeholder="Enter authorized admin email" autocomplete="username" />
+          <input id="adminEmailInput" type="email" required placeholder="Enter authorized admin email" autocomplete="username" />
         </div>
         <div class="form-group">
           <label for="adminPhoneInput">Authorized Admin Phone Number *</label>
-          <input id="adminPhoneInput" type="tel" placeholder="10-digit admin mobile number" autocomplete="tel" />
+          <input id="adminPhoneInput" type="tel" required placeholder="10-digit admin mobile number" autocomplete="tel" />
         </div>
         <div class="form-group">
           <label for="adminPasscodeInput" id="adminPasscodeLabel">Private Admin Password *</label>
           <div class="password-wrap">
-            <input id="adminPasscodeInput" type="password" placeholder="Min 12 chars with letters &amp; numbers" autocomplete="current-password" />
+            <input id="adminPasscodeInput" type="password" required placeholder="Min 12 chars with letters &amp; numbers" autocomplete="current-password" />
             <button type="button" class="password-toggle-btn" data-target="adminPasscodeInput">Show</button>
           </div>
         </div>
         <div class="form-group" id="adminTotpGroup">
-          <label for="adminTotpInput">Owner 2FA Authenticator Code (6-Digit TOTP)</label>
-          <input id="adminTotpInput" type="text" inputmode="numeric" maxlength="6" class="mono" placeholder="6-digit code from Google Authenticator / Authy (if enabled)" autocomplete="one-time-code" />
+          <label for="adminTotpInput" id="adminTotpLabel">Owner 2FA Authenticator Code (6-Digit TOTP) *</label>
+          <input id="adminTotpInput" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" class="mono" placeholder="6-digit code from Google Authenticator / Authy" autocomplete="one-time-code" />
         </div>
 
         <button id="adminPasscodeSubmitBtn" type="button" class="btn btn-primary btn-lg" style="width:100%;">
@@ -791,6 +793,6 @@
   <script src="/shared/ui.js"></script>
   <script src="/shared/ai_fx.js"></script>
   <script src="/shared/firebase-bundle.js"></script>
-  <script src="js/admin.js?v=4"></script>
+  <script src="js/admin.js?v=5"></script>
 </body>
 </html>

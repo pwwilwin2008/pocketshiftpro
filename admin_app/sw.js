@@ -1,5 +1,5 @@
-const CACHE_NAME = "ps-admin-vault-v2";
-const STATIC_ASSETS = ["./", "./index.html", "./js/admin.js?v=2", "./manifest.json"];
+const CACHE_NAME = "ps-admin-vault-v3";
+const STATIC_ASSETS = ["./", "./index.html", "./js/admin.js?v=5", "./manifest.json"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
