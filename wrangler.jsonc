@@ -3,33 +3,23 @@
   "name": "pocketshift",
   "main": "cloudflare/worker.ts",
   "compatibility_date": "2026-12-01",
-  "containers": [
-    {
-      "class_name": "PocketShiftContainer",
-      "image": "./Dockerfile",
-      "max_instances": 2
-    }
-  ],
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "POCKETSHIFT_CONTAINER",
-        "class_name": "PocketShiftContainer"
-      }
+  "build": {
+    "command": "node scripts/build_cf_pages.mjs"
+  },
+  "assets": {
+    "directory": "./cf_pages_dist",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*",
+      "/webhook/*",
+      "/legal/*",
+      "/.well-known/*",
+      "/robots.txt",
+      "/sitemap.xml"
     ]
   },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["PocketShiftContainer"]
-    }
-  ],
   "vars": {
-    "APP_ENV": "production",
-    "PORT": "8000",
-    "TRUST_PROXY": "true",
-    "ALLOW_LOCAL_KYC_STORAGE_IN_PROD": "false",
-    "RAZORPAY_VERIFY_PROVIDER_API": "true"
+    "BACKEND_ORIGIN": "https://pocketshiftpro.vercel.app"
   },
   "observability": {
     "enabled": true
