@@ -4,7 +4,7 @@ This architecture keeps **all frontend requests same-origin** under your single 
 
 - **Frontend:** Cloudflare Pages (`cf_pages_dist/` built by `scripts/build_cf_pages.mjs`)
 - **Reverse Proxy:** Cloudflare Pages Functions (`functions/api/[[path]].ts`, `functions/webhook/[[path]].ts`, `functions/legal/[[path]].ts`, `functions/.well-known/[[path]].ts`, `functions/robots.txt.ts`, `functions/sitemap.xml.ts`) — preserves **exact raw request bytes** for Meta `X-Hub-Signature-256` and Razorpay webhook HMAC verification!
-- **Backend API:** Vercel Python Function (`api/index.py` + `vercel.json`)
+- **Backend API:** Vercel Python FastAPI app (`pyproject.toml` `[tool.vercel] entrypoint = "backend.main:app"` + `vercel.json` cron)
 - **Database:** Neon PostgreSQL (`DATABASE_URL`)
 - **KYC / Resume File Storage:** **Cloudflare R2** *(required on Vercel because Vercel's filesystem is read-only)*
 
@@ -25,7 +25,7 @@ Because Vercel does **not** have persistent disk storage, `ALLOW_LOCAL_KYC_STORA
 ## Step 2: Deploy the Backend to Vercel
 1. Push your latest repo to GitHub.
 2. Go to [vercel.com/new](https://vercel.com/new), import your GitHub repository, and keep Framework Preset as **Other**.
-   - Vercel automatically detects `api/index.py` and `vercel.json` (which routes all traffic to FastAPI and schedules the daily cron at `/api/internal/cron-hourly`).
+   - Vercel automatically detects `pyproject.toml` (`[tool.vercel] entrypoint = "backend.main:app"`) and `vercel.json` (which schedules the daily cron at `/api/internal/cron-hourly`).
 3. Under **Project Settings → Environment Variables**, add all required production variables from `.env.example`:
    ```env
    APP_ENV=production
