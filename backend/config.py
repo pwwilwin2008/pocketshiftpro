@@ -184,7 +184,12 @@ SUPPORTED_26_LANGUAGES: dict[str, str] = {
 
 def get_data_dir() -> Path:
     raw = os.environ.get("DATA_DIR", "").strip()
-    data_dir = Path(raw).resolve() if raw else (PROJECT_ROOT / "data").resolve()
+    if raw:
+        data_dir = Path(raw).resolve()
+    elif os.environ.get("VERCEL", "").strip():
+        data_dir = Path("/tmp/pocketshift_data")
+    else:
+        data_dir = (PROJECT_ROOT / "data").resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     return data_dir
 

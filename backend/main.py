@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import html as html_lib
 import logging
 import os
@@ -14,7 +15,6 @@ from typing import Any
 
 logger = logging.getLogger("pocketshift")
 
-from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
@@ -29,7 +29,12 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-load_dotenv()
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
 
 from backend.ai_service import (  # noqa: E402
     draft_vacancy_with_ai,
@@ -120,6 +125,10 @@ async def _hourly_renewal_loop() -> None:
 async def lifespan(_app: FastAPI):
     validate_production_config()
     init_db()
+    if os.environ.get("VERCEL", "").strip():
+        # Serverless functions freeze between requests; scheduled jobs run via /api/internal/cron-hourly.
+        yield
+        return
     try:
         run_scheduled_student_auto_renewals()
     except Exception:
@@ -317,6 +326,40 @@ def api_ready() -> JSONResponse:
             "kyc_storage": {"mode": "r2" if r2_ok else "local_volume", "ready": storage_ok},
             "authenticated_encryption": "aes-256-gcm" if has_aesgcm_support() else "unavailable",
         },
+    )
+
+
+@app.get("/api/internal/cron-hourly")
+def api_internal_cron_hourly(request: Request) -> JSONResponse:
+    """Secret-protected endpoint for Vercel Cron / external schedulers on serverless hosts."""
+    expected = (os.environ.get("CRON_SECRET") or "").strip()
+    if len(expected) < 16:
+        raise HTTPException(
+            status_code=503,
+            detail="CRON_SECRET (min 16 characters) must be configured on the server.",
+        )
+    auth_hdr = request.headers.get("authorization", "")
+    provided = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=403, detail="Invalid cron authorization token.")
+
+    init_db()
+    renewals_ran = True
+    try:
+        run_scheduled_student_auto_renewals()
+    except Exception:
+        renewals_ran = False
+
+    wa_result: dict[str, Any] = {"ok": False}
+    try:
+        with SessionLocal() as db:
+            wa_result = process_weekly_whatsapp_reminders(db)
+    except Exception:
+        wa_result = {"ok": False}
+
+    return JSONResponse(
+        content={"ok": True, "renewals_ran": renewals_ran, "whatsapp": wa_result},
+        headers={"Cache-Control": "no-store"},
     )
 
 
